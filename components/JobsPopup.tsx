@@ -18,8 +18,8 @@ export interface PhotoSimilarityJob {
 export const JobsButton: React.FC<{ language: Language; onClick: () => void; expanded: boolean }> = ({ language, onClick, expanded }) => (
   <button type="button" onClick={onClick} title={translations[language].jobs} aria-label={translations[language].jobs}
     aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? 'jobs-popup' : undefined}
-    className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sepia-400">
-    <ListTodo size={20} aria-hidden="true" />
+    className="inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:bg-vellum hover:text-ink sm:h-10 sm:w-10">
+    <ListTodo size={20} strokeWidth={1.5} aria-hidden="true" />
   </button>
 );
 
@@ -76,7 +76,7 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
       const bounds = event.currentTarget.getBoundingClientRect();
       if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
     } }}
-    className="fixed inset-auto right-4 top-20 m-0 max-h-[calc(100dvh-6rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-0 text-slate-200 shadow-2xl backdrop:bg-black/50 sm:right-6 lg:right-8">
+    className="fixed inset-auto right-4 top-[calc(var(--header-height)+8px)] m-0 max-h-[calc(100dvh-6rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto border border-hairline bg-paper p-0 text-ink shadow-float backdrop:bg-[var(--scrim)] sm:right-6 lg:right-8">
     <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
       <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><ListTodo size={20} aria-hidden="true" />{t.jobs}</h2>
       <button type="button" onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sepia-400"><X size={20} aria-hidden="true" /></button>

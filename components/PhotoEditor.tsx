@@ -323,13 +323,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   }, [isTaggingMode, activeImage, photo.id, isRecognizingThisPhoto, recognitionResult]);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-sm animate-in fade-in duration-200">
+    <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-[var(--scrim)] animate-in fade-in duration-200">
       <PhotoNavigation {...navigation} disabled={isDeleting || isReplacing} />
-      <div className="bg-slate-900 w-full max-w-6xl h-[90vh] rounded-2xl flex flex-col md:flex-row overflow-y-auto md:overflow-hidden border border-slate-700 shadow-2xl">
+      <div className="bg-paper border border-hairline shadow-float w-full max-w-6xl h-[100dvh] sm:h-[90vh] flex flex-col md:flex-row overflow-y-auto md:overflow-hidden border border-slate-700 shadow-2xl">
         <fieldset disabled={isDeleting || isReplacing} className="contents" aria-busy={isDeleting || isReplacing}>
         
         {/* Left: Image View */}
-        <div className="relative min-h-[35vh] shrink-0 md:shrink md:min-h-0 md:flex-1 bg-black flex items-center justify-center overflow-hidden bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTEgMWgydjJIMUMxeiIgZmlsbD0iIzMzMyIgZmlsbC1vcGFjaXR5PSIwLjEiLz48L3N2Zz4=')]">
+        <div className="rk-plate relative min-h-[35vh] shrink-0 md:shrink md:min-h-0 md:flex-1 bg-black flex items-center justify-center overflow-hidden bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTEgMWgydjJIMUMxeiIgZmlsbD0iIzMzMyIgZmlsbC1vcGFjaXR5PSIwLjEiLz48L3N2Zz4=')]">
             
             {/* Image Wrapper for relative positioning of tags */}
             <div 
@@ -377,11 +377,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     </div>
                 ))}
 
-                {pendingTag && <div aria-hidden="true" className="absolute z-20 w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-sepia-500" style={{ left: `${pendingTag.x}%`, top: `${pendingTag.y}%` }} />}
+                {pendingTag && <div aria-hidden="true" className="absolute z-20 w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-paper border-2 border-sepia-500" style={{ left: `${pendingTag.x}%`, top: `${pendingTag.y}%` }} />}
             </div>
 
             {pendingTag && (
-              <div className="absolute z-40 bottom-24 left-4 right-4 mx-auto max-w-sm rounded-xl border border-slate-600 bg-slate-800 p-3 shadow-xl" onClick={event => event.stopPropagation()}>
+              <div className="absolute z-40 bottom-24 left-4 right-4 mx-auto max-w-sm rounded border border-hairline shadow-float bg-slate-800 p-3 shadow-xl" onClick={event => event.stopPropagation()}>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-sm font-medium text-white">{t.whoIsThis}</p>
                   <button type="button" onClick={() => setPendingTag(null)} aria-label={t.cancelTag} className="rounded p-1 text-slate-300 hover:text-white"><X size={16} /></button>
@@ -400,7 +400,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                         setIsTaggingMode(!isTaggingMode);
                         setPendingTag(null);
                     }}
-                    className={`p-2 rounded-full transition-colors flex items-center gap-2 ${isTaggingMode ? 'bg-sepia-600 text-white' : 'hover:bg-slate-700 text-white'}`}
+                    className={`p-2 rounded-full transition-colors flex items-center gap-2 ${isTaggingMode ? 'bg-sepia-600 text-on-oxblood' : 'hover:bg-slate-700 text-white'}`}
                     title={t.tagPeopleBtn}
                     aria-label={t.tagPeopleBtn}
                     aria-pressed={isTaggingMode}
@@ -480,7 +480,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     className={`flex items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium transition-all ${
                         photo.isRestoring 
                         ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
-                        : 'bg-gradient-to-r from-sepia-500 to-sepia-600 text-white hover:from-sepia-400 hover:to-sepia-500 shadow-lg shadow-sepia-900/20'
+                        : 'bg-sepia-600 text-on-oxblood hover:bg-sepia-500'
                     }`}
                 >
                     {photo.isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
@@ -501,7 +501,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 </button>
             </div>
 
-            <section aria-label={t.faceRecognition} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/40 p-3">
+            <section aria-label={t.faceRecognition} className="space-y-3 rounded border border-hairline shadow-float bg-slate-900/40 p-3">
               <h3 className="text-sm font-semibold text-white">{t.faceRecognition}</h3>
               <p className="text-xs text-slate-300">{t.recognitionHelp}</p>
               <p className="text-xs text-slate-400">{t.recognitionStorage}</p>
@@ -514,7 +514,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
                     setViewOriginal(true); setIsTaggingMode(true); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
                   }}>{t.detectedFace} {index + 1}{match ? ` · ${match.name}` : ` · ${t.recognitionUnknown}`}</button>
-                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${match.name}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-white hover:bg-sepia-600" onClick={() => {
+                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${match.name}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
                     const current = getCurrentPhoto(photo.id);
                     if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); setIsTaggingMode(true); saveFaceTag(match.name, { x: face.x + face.width / 2, y: face.y + face.height / 2 }, match.personId); }
                   }}>{t.confirmRecognition}</button>}

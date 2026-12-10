@@ -13,7 +13,7 @@ export const hasAiSuggestions = (photo: Photo) =>
 
 export const AiSuggestionBadge: React.FC<{ language: Language; compact?: boolean }> = ({ language, compact = false }) => {
   const t = aiSuggestionTranslations[language];
-  return <span aria-label={t.badge} title={t.reviewHelp} className="inline-flex shrink-0 items-center gap-1 rounded border border-dashed border-violet-400/80 bg-violet-950/80 px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-violet-200">
+  return <span aria-label={t.badge} title={t.reviewHelp} className="inline-flex shrink-0 items-center gap-1 rounded-none border border-river-ink bg-paper px-1.5 py-0.5 text-xs font-semibold uppercase leading-none tracking-[0.06em] text-river-ink">
     <Sparkles size={11} aria-hidden="true" />{compact ? 'AI' : t.badge}
   </span>;
 };

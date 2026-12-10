@@ -11,58 +11,161 @@
     <link rel="apple-touch-icon" href="/brand/icon-180.png" />
     <meta name="application-name" content="Family Time Box" />
     <meta name="apple-mobile-web-app-title" content="Family Time Box" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#fbf7ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1f1912" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+
+    <!-- Rieky fonts (Crimson Text, Cardo, Source Sans 3) are bundled from @fontsource in index.tsx. -->
 
     <script src="/vendor/tailwind.js"></script>
     <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            colors: {
-              sepia: {
-                50: '#fdfbf7',
-                100: '#fbf6ef',
-                200: '#f5ead6',
-                300: '#eddab6',
-                400: '#e0bf8b',
-                500: '#d1a062',
-                600: '#c2864b',
-                700: '#a26a3c',
-                800: '#855636',
-                900: '#6d482f',
+      // Rieky tokens are CSS variables (see <style> below); the app's existing
+      // Tailwind colour names are remapped onto them so every view follows the
+      // system: slate = page/ink scale, sepia = oxblood accent, violet = machine
+      // suggestions (river-ink), emerald = poplar, red/amber = oxblood.
+      (function () {
+        const c = (name) => `rgb(var(--rk-${name}) / <alpha-value>)`;
+        const scale = (map) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k, c(v)]));
+        const all = (token, deep) => scale({ 50: token, 100: token, 200: token, 300: token, 400: token, 500: token, 600: token, 700: token, 800: deep || token, 900: deep || token, 950: deep || token });
+        tailwind.config = {
+          theme: {
+            extend: {
+              colors: {
+                white: c('ink'),
+                black: c('plate'),
+                slate: scale({ 50: 'ink', 100: 'ink', 200: 'ink', 300: 'ink-mid', 400: 'ink-soft', 500: 'sepia', 600: 'brace', 700: 'hairline', 750: 'vellum-2', 800: 'vellum', 900: 'paper', 950: 'paper' }),
+                sepia: scale({ 50: 'paper', 100: 'oxblood', 200: 'oxblood', 300: 'oxblood', 400: 'oxblood', 500: 'oxblood-deep', 600: 'oxblood', 700: 'oxblood', 800: 'vellum', 900: 'vellum-2', 950: 'vellum' }),
+                violet: all('river-ink', 'river-tint'),
+                cyan: all('river-ink', 'river-tint'),
+                blue: all('oxblood', 'vellum'),
+                red: all('oxblood', 'vellum'),
+                amber: all('oxblood', 'vellum'),
+                emerald: all('poplar', 'vellum'),
+                paper: c('paper'),
+                vellum: c('vellum'),
+                hairline: c('hairline'),
+                edge: c('edge'),
+                'vellum-deep': c('vellum-2'),
+                brace: c('brace'),
+                ink: c('ink'),
+                'ink-soft': c('ink-soft'),
+                oxblood: c('oxblood'),
+                'on-oxblood': c('on-oxblood'),
+                river: c('river'),
+                'river-ink': c('river-ink'),
+                poplar: c('poplar'),
+                plate: c('plate'),
+                'on-plate': c('on-plate'),
               },
-            },
-            fontFamily: {
-              sans: ['Arial', 'Helvetica', 'sans-serif'],
-              serif: ['Georgia', 'Times New Roman', 'serif'],
+              fontFamily: {
+                sans: ['"Source Sans 3"', '"Segoe UI"', 'system-ui', 'sans-serif'],
+                ui: ['"Source Sans 3"', '"Segoe UI"', 'system-ui', 'sans-serif'],
+                serif: ['"Crimson Text"', '"Cardo"', 'Georgia', 'serif'],
+                display: ['"Crimson Text"', '"Cardo"', 'Georgia', 'serif'],
+                text: ['"Cardo"', '"Crimson Text"', 'Georgia', 'serif'],
+              },
+              // Square, flat, still: controls 3px, prints 2px, panels square.
+              borderRadius: { none: '0', sm: '2px', DEFAULT: '3px', md: '3px', lg: '3px', xl: '0', '2xl': '0', '3xl': '0', print: '2px', control: '3px' },
+              // Prints cast shadow-print; floating layers (dialogs, menus, toasts) cast shadow-float.
+              boxShadow: { sm: 'none', DEFAULT: 'none', md: 'none', lg: 'none', xl: 'none', '2xl': 'none', inner: 'none', print: 'var(--shadow-print)', float: 'var(--shadow-float)' },
+              transitionTimingFunction: { DEFAULT: 'cubic-bezier(0.2, 0, 0, 1)' },
+              ringColor: { DEFAULT: c('oxblood') },
             },
           },
-        },
-      };
+        };
+      })();
+    </script>
+    <script>
+      // Theme choice from Settings (light / dark / system); set before first paint.
+      (function () {
+        try {
+          var choice = localStorage.getItem('ftb-theme');
+          if (choice === 'light' || choice === 'dark') document.documentElement.setAttribute('data-theme', choice);
+        } catch (e) {}
+      })();
     </script>
     <style>
+      /* Rieky v2 tokens as RGB channels. Page (light) by default. */
+      :root {
+        --rk-paper: 251 247 239; --rk-vellum: 241 232 214; --rk-vellum-2: 231 220 198;
+        --rk-hairline: 217 209 196; --rk-brace: 205 191 159; --rk-edge: 149 135 112;
+        --rk-ink: 43 36 28; --rk-ink-mid: 61 53 44; --rk-ink-soft: 91 84 76; --rk-sepia: 115 101 80;
+        --rk-oxblood: 139 46 31; --rk-oxblood-deep: 112 36 24; --rk-on-oxblood: 251 247 239;
+        --rk-river: 138 163 176; --rk-river-ink: 78 107 122; --rk-river-tint: 230 236 238;
+        --rk-poplar: 79 93 58; --rk-plate: 31 25 18; --rk-on-plate: 239 230 214;
+        --shadow-print: 0 2px 6px rgba(43,36,28,0.22);
+        --shadow-float: 0 12px 32px rgba(43,36,28,0.16), 0 1px 3px rgba(43,36,28,0.12);
+        --scrim: rgba(31,25,18,0.55);
+        color-scheme: light;
+      }
+      /* Plate (dark): system dark unless Light is chosen, Dark when chosen, and always inside .rk-plate. */
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --rk-paper: 31 25 18; --rk-vellum: 42 34 25; --rk-vellum-2: 51 41 31;
+          --rk-hairline: 59 49 39; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
+          --rk-ink: 239 230 214; --rk-ink-mid: 221 211 193; --rk-ink-soft: 194 182 163; --rk-sepia: 163 148 120;
+          --rk-oxblood: 217 128 107; --rk-oxblood-deep: 232 154 134; --rk-on-oxblood: 31 25 18;
+          --rk-river: 138 163 176; --rk-river-ink: 169 192 204; --rk-river-tint: 31 41 46;
+          --rk-poplar: 163 179 138; --rk-plate: 18 14 10; --rk-on-plate: 239 230 214;
+          --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
+          --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
+          --scrim: rgba(0,0,0,0.6);
+          color-scheme: dark;
+        }
+      }
+      :root[data-theme="dark"], .rk-plate {
+        --rk-paper: 31 25 18; --rk-vellum: 42 34 25; --rk-vellum-2: 51 41 31;
+        --rk-hairline: 59 49 39; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
+        --rk-ink: 239 230 214; --rk-ink-mid: 221 211 193; --rk-ink-soft: 194 182 163; --rk-sepia: 163 148 120;
+        --rk-oxblood: 217 128 107; --rk-oxblood-deep: 232 154 134; --rk-on-oxblood: 31 25 18;
+        --rk-river: 138 163 176; --rk-river-ink: 169 192 204; --rk-river-tint: 31 41 46;
+        --rk-poplar: 163 179 138; --rk-plate: 18 14 10; --rk-on-plate: 239 230 214;
+        --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
+        --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
+        --scrim: rgba(0,0,0,0.6);
+        color-scheme: dark;
+      }
+      :root, .rk-plate {
+        --paper: rgb(var(--rk-paper)); --vellum: rgb(var(--rk-vellum)); --vellum-2: rgb(var(--rk-vellum-2)); --vellum-deep: rgb(var(--rk-vellum-2));
+        --hairline: rgb(var(--rk-hairline)); --brace: rgb(var(--rk-brace)); --edge: rgb(var(--rk-edge));
+        --ink: rgb(var(--rk-ink)); --ink-mid: rgb(var(--rk-ink-mid)); --ink-soft: rgb(var(--rk-ink-soft)); --sepia: rgb(var(--rk-sepia));
+        --oxblood: rgb(var(--rk-oxblood)); --oxblood-deep: rgb(var(--rk-oxblood-deep)); --on-oxblood: rgb(var(--rk-on-oxblood));
+        --river: rgb(var(--rk-river)); --river-ink: rgb(var(--rk-river-ink)); --river-tint: rgb(var(--rk-river-tint));
+        --poplar: rgb(var(--rk-poplar)); --plate: rgb(var(--rk-plate)); --on-plate: rgb(var(--rk-on-plate));
+      }
+      .rk-plate { color: var(--ink); }
+      :root {
+        --font-display: "Crimson Text", "Cardo", Georgia, serif;
+        --font-text: "Cardo", "Crimson Text", Georgia, serif;
+        --font-ui: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+        --radius-print: 2px; --radius-control: 3px;
+        --header-height: 56px; --toolbar-height: 52px; --touch-target: 44px;
+        --grid-row: 220px; --grid-row-compact: 140px; --gutter-wide: 32px;
+        --ease: cubic-bezier(0.2, 0, 0, 1);
+      }
+      @media (max-width: 639px) { :root { --header-height: 52px; } }
       body {
-        font-family: Arial, Helvetica, sans-serif;
-        background-color: #0f172a; /* Slate 900 */
-        color: #e2e8f0; /* Slate 200 */
+        font-family: var(--font-ui);
+        background-color: var(--paper);
+        color: var(--ink);
+        -webkit-font-smoothing: antialiased;
       }
-      /* Custom Scrollbar */
-      ::-webkit-scrollbar {
-        width: 8px;
-        height: 8px;
+      @keyframes rk-fade { from { opacity: 0; } to { opacity: 1; } }
+      ::selection { background: rgb(var(--rk-oxblood) / .18); }
+      /* Focus: a solid 2px oxblood ring with 2px offset on every surface. */
+      :focus-visible { outline: 2px solid var(--oxblood); outline-offset: 2px; }
+      input, select, textarea { accent-color: var(--oxblood); }
+      ::placeholder { color: var(--sepia); opacity: 1; }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
       }
-      ::-webkit-scrollbar-track {
-        background: #1e293b; 
-      }
-      ::-webkit-scrollbar-thumb {
-        background: #475569; 
-        border-radius: 4px;
-      }
-      ::-webkit-scrollbar-thumb:hover {
-        background: #64748b; 
-      }
+      /* Scrollbar */
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-track { background: var(--paper); }
+      ::-webkit-scrollbar-thumb { background: var(--hairline); border-radius: 0; }
+      ::-webkit-scrollbar-thumb:hover { background: var(--brace); }
     </style>
 <link rel="stylesheet" href="/brand/brand-lockup.css">
 <link rel="stylesheet" href="/brand/typography.css">

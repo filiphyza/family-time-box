@@ -204,7 +204,7 @@ export const PhotoMetadataSuggestions: React.FC<PhotoMetadataSuggestionsProps> =
     return <article key={`${field}:${suggestion.value}`} className="min-w-0 space-y-2 rounded-lg border border-slate-700 bg-slate-950/50 p-3">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="min-w-0"><p className="break-words text-sm font-semibold text-sepia-100">{value}</p><p className="mt-0.5 text-xs text-slate-400">{suggestion.confidence === 'strong' ? t.strong : t.possible}</p></div>
-        <button type="button" disabled={disabled || loading || aiLoading} onClick={() => apply(field, suggestion)} aria-label={`${action}: ${value}`} className="shrink-0 rounded-md bg-sepia-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sepia-600 disabled:opacity-50">{action}</button>
+        <button type="button" disabled={disabled || loading || aiLoading} onClick={() => apply(field, suggestion)} aria-label={`${action}: ${value}`} className="shrink-0 rounded-md bg-sepia-700 px-2.5 py-1.5 text-xs font-medium text-on-oxblood hover:bg-sepia-600 disabled:opacity-50">{action}</button>
       </div>
       <p className="text-xs text-slate-300">{suggestion.reasons.map(reason => t.reasons[reason]).filter(Boolean).join(' · ')}</p>
       <details className="text-xs" open={index === 0}>

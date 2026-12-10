@@ -10,7 +10,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Shuffle, Users, Filter, Settings, RefreshCw, Download, AlertTriangle, Edit3, GitBranch, LogIn, LogOut, Lock } from 'lucide-react';
+import { Search, LayoutGrid, PlusCircle, Shuffle, Users, Filter, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -49,6 +49,13 @@ const App: React.FC = () => {
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number } | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  // Passing news fades after 4s; failures stay until dismissed (Rieky v2 Toast).
+  useEffect(() => {
+    if (!uploadSummary || uploadSummary.failed > 0) return;
+    const timer = setTimeout(() => setUploadSummary(null), 4000);
+    return () => clearTimeout(timer);
+  }, [uploadSummary]);
   const uploadingRef = useRef(false);
   const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean>>({});
   const photoSaveVersions = useRef(new Map<string, number>());
@@ -533,95 +540,89 @@ const App: React.FC = () => {
     }
   };
 
+  const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:bg-vellum hover:text-ink disabled:text-sepia sm:h-10 sm:w-10';
+  const pageTabs = [
+    { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
+    { mode: 'tree', label: t.familyTree, Icon: GitBranch },
+  ] as const;
+  const activeFilterCount = (filters.person ? 1 : 0) + (filters.tag ? 1 : 0);
+  const selectClass = 'h-10 w-full appearance-none rounded border border-edge bg-paper pl-3 pr-8 text-sm text-ink focus:border-oxblood focus:outline-none sm:h-9 sm:w-auto sm:min-w-[150px]';
+  const filterSelects = (
+    <>
+      <div className="relative">
+        <select aria-label={t.allPeople} className={selectClass} value={filters.person || ''}
+          onChange={(e) => setFilters(prev => ({...prev, person: e.target.value || null}))}>
+          <option value="">{t.allPeople}</option>
+          {uniquePeople.map(p => <option key={p} value={p}>{p}</option>)}
+        </select>
+        <Users size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
+      </div>
+      <div className="relative">
+        <select aria-label={t.allTags} className={selectClass} value={filters.tag || ''}
+          onChange={(e) => setFilters(prev => ({...prev, tag: e.target.value || null}))}>
+          <option value="">{t.allTags}</option>
+          {uniqueTags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+        </select>
+        <Filter size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
+      </div>
+    </>
+  );
+
   return (
-    <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-slate-900 text-slate-200 font-sans`}>
-      {/* App header */}
-      <header className="app-header sticky top-0 z-30 shrink-0 bg-slate-900/80 backdrop-blur-md border-b border-slate-800">
-        <div className="w-full px-4 sm:px-6 lg:px-8">
-          <div className="app-header-row flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3 lg:h-16 lg:flex-nowrap lg:py-0">
-            <div className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={() => setViewMode('gallery')}>
-              <img src={`${import.meta.env.BASE_URL}brand/family-time-box.svg`} alt="" aria-hidden="true" className="ftb-brand-symbol cursor-pointer" />
-              <span className="ftb-brand-wordmark cursor-pointer">{t.appTitle}</span>
-            </div>
-            
-            <nav className="app-nav order-last flex w-full items-center justify-end gap-2 lg:order-none lg:ml-auto lg:w-auto" aria-label={t.appTitle}>
-              {([
-                { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
-                { mode: 'tree', label: t.familyTree, Icon: GitBranch },
-              ] as const).map(({ mode, label, Icon }) => (
-                <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined} title={label}
-                  className={`flex items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sepia-400 ${viewMode === mode ? 'bg-slate-700 text-white hover:bg-slate-600' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
-                  <Icon size={16} aria-hidden="true" /><span className="app-nav-label">{label}</span>
-                </button>
-              ))}
-            </nav>
+    <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-paper pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
+      {/* App header (Rieky v2 AppHeader): brand, underlined page tabs, quiet icon buttons */}
+      <header className="app-header sticky top-0 z-30 shrink-0 border-b border-hairline bg-paper/90 backdrop-blur-md">
+        <div className="flex h-[var(--header-height)] items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
+          <button type="button" className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={() => setViewMode('gallery')} aria-label={t.appTitle}>
+            <span aria-hidden="true" className="ftb-brand-symbol" />
+            <span className="ftb-brand-wordmark">{t.appTitle}</span>
+          </button>
 
-            <div className="app-header-actions ml-auto flex shrink-0 items-center gap-1 sm:gap-4 lg:ml-0">
-               {(isLoading || uploadProgress) && <RefreshCw className="animate-spin text-sepia-400" size={20} />}
-               
-               <button 
-                 onClick={() => setShowSettings(true)}
-                 className="p-2 text-slate-400 hover:text-white transition-colors"
-                 title={t.settings}
-                 aria-label={t.settings}
-                 disabled={Boolean(uploadProgress) || treeSaving}
-               >
-                 <Settings size={20} />
-               </button>
-               <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs} />
-               {cloudEmail && (
-                 <button type="button" onClick={handleSignOut} className="p-2 text-slate-400 hover:text-white transition-colors"
-                   title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress) || treeSaving}>
-                   <LogOut size={20} />
-                 </button>
-               )}
-               <button 
-                onClick={shuffleGallery}
-                className="app-shuffle p-2 text-slate-400 hover:text-sepia-400 transition-colors hidden sm:block"
-                title="View Random Photo"
-               >
-                 <Shuffle size={20} />
-               </button>
-               <div className="flex items-center gap-1 sm:gap-4">
+          <nav className="ml-auto hidden h-full items-stretch gap-1 sm:flex" aria-label={t.appTitle}>
+            {pageTabs.map(({ mode, label, Icon }) => (
+              <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+                className={`flex items-center gap-2 border-b-2 px-3 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
+                <Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}
+              </button>
+            ))}
+          </nav>
 
-                 {/* Install Button (PWA) */}
-                 <button 
-                   onClick={handleInstallClick}
-                   disabled={!deferredPrompt}
-                   className={`app-install hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm border transition-colors ${
-                       deferredPrompt 
-                       ? 'bg-slate-800 hover:bg-slate-700 text-sepia-400 border-sepia-900 cursor-pointer' 
-                       : 'bg-slate-800/50 text-slate-600 border-slate-800 cursor-not-allowed opacity-50'
-                   }`}
-                   title={deferredPrompt ? t.installDesc : "Already installed or not supported"}
-                 >
-                     <svg viewBox="0 0 88 88" width="16" height="16" fill="currentColor">
-                         <path d="M0 12.402l35.687-4.86.016 34.423-35.67.219zm35.67 33.529l.028 34.253L0 74.597V41.31zm4.326-39.02L87.961 0v41.527l-47.965.344zm0 39.513l47.965.419V88l-47.935-6.575z" />
-                     </svg>
-                     {t.installApp}
-                 </button>
-               </div>
-            </div>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
+            {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
+            <button type="button" onClick={shuffleGallery} className={`${iconButton} app-shuffle hidden sm:inline-flex`} title={t.randomPhoto} aria-label={t.randomPhoto} disabled={photos.length === 0}>
+              <Shuffle size={20} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+            <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs} />
+            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
+              <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+            {cloudEmail && (
+              <button type="button" onClick={handleSignOut} className={iconButton}
+                title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress) || treeSaving}>
+                <LogOut size={20} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            )}
+            {deferredPrompt && (
+              <button type="button" onClick={handleInstallClick} title={t.installDesc}
+                className="app-install ml-2 hidden items-center gap-2 rounded border border-edge bg-paper px-3 py-1.5 text-sm font-semibold text-ink transition-colors hover:bg-vellum md:inline-flex">
+                <Download size={16} strokeWidth={1.5} aria-hidden="true" />
+                {t.installApp}
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className={viewMode === 'tree' ? 'flex min-h-0 flex-1 flex-col' : 'w-full px-4 sm:px-6 lg:px-8 py-8'}>
+      <main className={viewMode === 'tree' ? 'flex min-h-0 flex-1 flex-col' : 'w-full px-4 pb-8 pt-6 sm:px-6 sm:pt-8 lg:px-8'}>
         
         {uploadProgress && viewMode !== 'upload' && (
-          <div className="mb-6 rounded-xl border border-sepia-700/70 bg-slate-800/60 p-5 flex justify-center">
+          <div className="mb-6 flex justify-center border border-hairline bg-vellum p-5">
             <UploadProgressPanel progress={uploadProgress} language={language} />
           </div>
         )}
-        {uploadSummary && (
-          <div role="status" className="mb-6 rounded-xl border border-slate-700 bg-slate-800/60 p-4 text-slate-200">
-            {t.uploadComplete} · {t.uploadSaved}: {uploadSummary.saved} / {uploadSummary.total}
-            {uploadSummary.failed > 0 && ` · ${t.uploadFailedCount}: ${uploadSummary.failed}`}
-          </div>
-        )}
         {uploadErrors.length > 0 && (
-          <div role="alert" className="mb-6 rounded-xl border border-red-800 bg-red-950/40 p-4 text-red-200">
+          <div role="alert" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">
             {uploadErrors.map((message, index) => <p key={index}>{message}</p>)}
           </div>
         )}
@@ -637,7 +638,7 @@ const App: React.FC = () => {
                 </div>
                 <button 
                     onClick={handleReconnectDrive}
-                    className="bg-amber-700 hover:bg-amber-600 text-white px-6 py-2 rounded-lg font-medium transition-colors shadow-lg"
+                    className="bg-amber-700 hover:bg-amber-600 text-on-oxblood px-6 py-2 rounded-lg font-medium transition-colors shadow-lg"
                 >
                     {t.reconnectDrive}
                 </button>
@@ -653,7 +654,7 @@ const App: React.FC = () => {
                     {cloudGate === 'denied' && cloudEmail && <p className="mt-2 text-sm text-slate-300">{t.signedInAs} {cloudEmail}</p>}
                 </div>
                 {cloudGate === 'signin' ? (
-                  <button type="button" onClick={handleSignIn} className="flex items-center gap-2 rounded-lg bg-sepia-700 px-6 py-2 font-medium text-white shadow-lg transition-colors hover:bg-sepia-600">
+                  <button type="button" onClick={handleSignIn} className="flex items-center gap-2 rounded-lg bg-sepia-700 px-6 py-2 font-medium text-on-oxblood shadow-lg transition-colors hover:bg-sepia-600">
                     <LogIn size={18} aria-hidden="true" />{t.signInButton}
                   </button>
                 ) : (
@@ -683,79 +684,64 @@ const App: React.FC = () => {
             <UploadZone onFileSelect={handleFileUpload} language={language} disabled={isLoading || archiveBlocked} progress={uploadProgress} />
           </div>
         ) : (
-          <div className="space-y-6">
-            <div className="flex min-h-[38px] flex-wrap items-center justify-between gap-4">
-              <h1 className="text-2xl font-semibold text-white">{t.gallery}</h1>
-              <div className="ml-auto flex items-center gap-2 sm:gap-3">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 pb-4">
+              <h1>{t.gallery}</h1>
+              <div className="ml-auto flex items-center gap-4 sm:gap-6">
                 <button
-                  type="button" role="switch" aria-checked={isEditing} aria-label={t.editMode}
+                  type="button" role="switch" aria-checked={isEditing}
                   onClick={() => setIsEditing(current => !current)}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${isEditing ? 'border-sepia-500 bg-sepia-600 text-white' : 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'}`}
+                  className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
                 >
-                  <Edit3 size={16} aria-hidden="true" />
-                  {t.editMode}
-                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 ${isEditing ? 'bg-sepia-900' : 'bg-slate-600'}`}>
-                    <span className={`h-4 w-4 rounded-full bg-white transition-transform ${isEditing ? 'translate-x-4' : ''}`} />
+                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-oxblood bg-oxblood' : 'border-edge bg-vellum'}`}>
+                    <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-oxblood' : 'bg-ink-soft'}`} />
                   </span>
+                  {t.editMode}
                 </button>
-                 <button 
+                <button
                   type="button"
                   onClick={() => setViewMode('upload')}
                   aria-label={t.uploadBtn}
-                  className="flex min-h-[34px] items-center justify-center gap-2 bg-sepia-600 hover:bg-sepia-500 text-white px-3 py-1.5 rounded-lg text-sm font-medium border border-transparent transition-all shadow-lg shadow-sepia-900/20"
-                 >
-                   <PlusCircle size={16} aria-hidden="true" />
-                   <span className="hidden sm:inline">{t.uploadBtn}</span>
-                 </button>
-              </div>
-            </div>
-            {/* Filter Bar */}
-            <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 backdrop-blur-sm flex flex-col md:flex-row gap-4 items-center justify-between app-gallery-filters sticky top-[7.5rem] lg:top-20 z-20 shadow-xl">
-              <div className="relative w-full md:w-96">
-                <Search className="absolute left-3 top-2.5 text-slate-500" size={18} />
-                <input 
-                  type="text" 
-                  placeholder={t.searchPlaceholder}
-                  value={filters.searchTerm}
-                  onChange={(e) => setFilters(prev => ({...prev, searchTerm: e.target.value}))}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-sepia-500 focus:outline-none placeholder-slate-600"
-                />
-              </div>
-
-              <div className="flex items-center gap-3 w-full md:w-auto overflow-x-auto pb-2 md:pb-0 no-scrollbar">
-                {/* Person Filter */}
-                <div className="relative group">
-                    <select 
-                        className="appearance-none bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm text-slate-300 pr-8 focus:outline-none focus:border-sepia-500 min-w-[140px]"
-                        value={filters.person || ''}
-                        onChange={(e) => setFilters(prev => ({...prev, person: e.target.value || null}))}
-                    >
-                        <option value="">{t.allPeople}</option>
-                        {uniquePeople.map(p => <option key={p} value={p}>{p}</option>)}
-                    </select>
-                    <Users size={14} className="absolute right-3 top-3 text-slate-500 pointer-events-none" />
-                </div>
-
-                {/* Tag Filter */}
-                <div className="relative group">
-                    <select 
-                        className="appearance-none bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm text-slate-300 pr-8 focus:outline-none focus:border-sepia-500 min-w-[140px]"
-                        value={filters.tag || ''}
-                        onChange={(e) => setFilters(prev => ({...prev, tag: e.target.value || null}))}
-                    >
-                        <option value="">{t.allTags}</option>
-                        {uniqueTags.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                    <Filter size={14} className="absolute right-3 top-3 text-slate-500 pointer-events-none" />
-                </div>
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood transition-colors hover:bg-sepia-500 sm:min-h-[36px]"
+                >
+                  <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.uploadBtn}</span>
+                </button>
               </div>
             </div>
 
+            {/* Toolbar (Rieky v2): thin, sticky under the header */}
+            <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline bg-paper/90 px-4 backdrop-blur-md sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              <div className="flex min-h-[var(--toolbar-height)] items-center gap-3 py-2">
+                <label className="relative min-w-0 flex-1 sm:max-w-md">
+                  <span className="sr-only">{t.searchPlaceholder}</span>
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
+                  <input
+                    type="search"
+                    placeholder={t.searchPlaceholder}
+                    value={filters.searchTerm}
+                    onChange={(e) => setFilters(prev => ({...prev, searchTerm: e.target.value}))}
+                    className="h-10 w-full rounded border border-edge bg-paper pl-9 pr-3 text-[15px] text-ink focus:border-oxblood focus:outline-none sm:h-9"
+                  />
+                </label>
+                <div className="hidden items-center gap-2 sm:flex">{filterSelects}</div>
+                <button type="button" onClick={() => setFiltersOpen(open => !open)} aria-expanded={filtersOpen} aria-controls="gallery-filters"
+                  className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink sm:hidden">
+                  <Filter size={16} strokeWidth={1.5} aria-hidden="true" />{t.filter}{activeFilterCount > 0 && <span className="text-oxblood">({activeFilterCount})</span>}
+                </button>
+                <span className="ml-auto hidden whitespace-nowrap text-xs font-semibold uppercase tracking-[0.06em] text-ink-soft lg:inline">{filteredPhotos.length} {t.photosCount}</span>
+              </div>
+              {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 sm:hidden">{filterSelects}</div>}
+            </div>
+
+            <div className="pt-6 sm:pt-8">
             {/* Gallery Grid */}
             {!archiveBlocked && filteredPhotos.length === 0 ? (
-                <div className="text-center py-20 opacity-50">
-                    <p className="text-xl">{t.noPhotos}</p>
-                    <button onClick={() => setViewMode('upload')} className="mt-4 text-sepia-400 hover:underline">{t.uploadSome}</button>
+                <div className="flex flex-col items-center gap-4 py-20 text-center">
+                    <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
+                    <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood hover:bg-sepia-500 sm:min-h-[36px]">
+                      <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{t.uploadSome}
+                    </button>
                 </div>
             ) : (
                 <PhotoGallery
@@ -765,9 +751,36 @@ const App: React.FC = () => {
                   language={language}
                 />
             )}
+            </div>
           </div>
         )}
       </main>
+
+      {/* Phone page tabs (Rieky v2 bottom bar) */}
+      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-2 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>
+        {pageTabs.map(({ mode, label, Icon }) => (
+          <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 border-t-2 text-xs font-semibold ${viewMode === mode ? 'border-oxblood text-oxblood' : 'border-transparent text-ink-soft'}`}>
+            <Icon size={20} strokeWidth={1.5} aria-hidden="true" />{label}
+          </button>
+        ))}
+      </nav>
+
+      {/* Toast (Rieky v2): passing news, bottom centre */}
+      {uploadSummary && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
+          <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2.5 text-sm text-ink shadow-float animate-[rk-fade_.2s_ease-out]">
+            <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${uploadSummary.failed > 0 ? 'bg-oxblood' : 'bg-poplar'}`} />
+            <span>
+              {t.uploadComplete} · {t.uploadSaved}: {uploadSummary.saved} / {uploadSummary.total}
+              {uploadSummary.failed > 0 && ` · ${t.uploadFailedCount}: ${uploadSummary.failed}`}
+            </span>
+            <button type="button" onClick={() => setUploadSummary(null)} className="-mr-1 rounded p-1 text-ink-soft hover:text-ink" aria-label={t.dismiss} title={t.dismiss}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Settings Modal */}
       {showSettings && (

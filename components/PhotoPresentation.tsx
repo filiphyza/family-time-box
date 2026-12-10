@@ -21,7 +21,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, lan
   const niceDate = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : null;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={t.photoViewer} className="fixed inset-0 z-50 bg-black animate-in fade-in duration-300 flex items-center justify-center overflow-hidden">
+    <div role="dialog" aria-modal="true" aria-label={t.photoViewer} className="rk-plate fixed inset-0 z-50 bg-black animate-in fade-in duration-300 flex items-center justify-center overflow-hidden">
       <PhotoNavigation {...navigation} />
       
       {/* Background Ambience */}
@@ -38,7 +38,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, lan
             <button 
                 onClick={onEdit}
                 type="button"
-                className="bg-black/40 hover:bg-black/60 backdrop-blur-md text-white px-4 py-2 rounded-full border border-white/10 flex items-center gap-2 transition-all hover:scale-105"
+                className="bg-black/40 hover:bg-black/60 backdrop-blur-md text-white px-4 py-2 rounded-full border border-white/10 flex items-center gap-2 transition-colors"
             >
                 <Edit3 size={16} />
                 <span className="text-sm font-medium">{t.enhanceEdit}</span>
@@ -60,7 +60,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, lan
                 <img 
                     src={displayImage} 
                     alt={photo.description}
-                    className="max-h-[55vh] md:max-h-[calc(100dvh-10rem)] max-w-full object-contain shadow-2xl rounded-sm border-[6px] border-white/90"
+                    className="max-h-[55vh] md:max-h-[calc(100dvh-10rem)] max-w-full object-contain rounded-sm border-[6px] border-on-plate/90"
                 />
                 
                 {/* Visual indicator if it is restored */}

@@ -77,14 +77,14 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
           }}
           className="min-w-0 flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none"
         />
-        <button type="submit" title={name ? (submitLabel || t.addPerson) : t.choosePersonHint} className="shrink-0 flex items-center justify-center gap-1.5 bg-sepia-700 hover:bg-sepia-600 px-3 py-2 rounded-lg text-sm text-white">
+        <button type="submit" title={name ? (submitLabel || t.addPerson) : t.choosePersonHint} className="shrink-0 flex items-center justify-center gap-1.5 bg-sepia-700 hover:bg-sepia-600 px-3 py-2 rounded-lg text-sm text-on-oxblood">
           <UserPlus aria-hidden="true" size={16} />
           {submitLabel || t.addPerson}
         </button>
       </div>
       {alreadySelected && <p role="status" className="mt-1 text-xs text-slate-400">{t.personAlreadyAdded}</p>}
       {open && (
-        <div className={`absolute inset-x-0 z-50 rounded-lg border border-slate-600 bg-slate-900 shadow-xl ${direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-1'}`}>
+        <div className={`absolute inset-x-0 z-50 rounded border border-hairline bg-paper shadow-float ${direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-1'}`}>
           <ul id={listId} role="listbox" aria-label={t.archivePeople} className="max-h-44 overflow-y-auto py-1">
             {options.map((option, index) => (
               <li

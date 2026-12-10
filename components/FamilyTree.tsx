@@ -319,7 +319,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
 
   const heading = (
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
-      <h1 className="text-2xl font-semibold text-white">{t.familyTree}</h1>
+      <h1>{t.familyTree}</h1>
       {tree.rootId && <span className="ft-count" aria-label={`${tree.people.length} ${t.treeMemberCount}`}><UserRound size={15} aria-hidden="true" /><span>{tree.people.length}</span><span className="ft-count-label">{t.treeMemberCount}</span></span>}
     </header>
   );
@@ -343,7 +343,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
           onScroll={event => { if (event.target === event.currentTarget) event.currentTarget.scrollTo(0, 0); }}>
           <div className="ft-subheader">
             {heading}
-            <div className="ft-toolbar bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 backdrop-blur-sm shadow-xl" role="toolbar" aria-label={t.familyTree}>
+            <div className="ft-toolbar" role="toolbar" aria-label={t.familyTree}>
               <div className="ft-zoom-controls">
                 <button type="button" aria-label={t.treeZoomOut} title={t.treeZoomOut} disabled={view.scale <= 0.01} onClick={() => zoom(1 / 1.2)}><Minus size={17} /></button>
                 <output aria-live="polite" data-testid="tree-zoom">{Math.round(view.scale * 100)}%</output>

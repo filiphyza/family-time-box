@@ -1,9 +1,32 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { Photo, Language } from '../types';
 import { translations } from '../utils/translations';
 import { PhotoCard } from './PhotoCard';
+import './PhotoGrid.css';
 
 const BATCH_SIZE = 24;
+const ASPECT_STORAGE_KEY = 'ftb-photo-aspects';
+
+// Width / height per photo, remembered so justified rows don't jump on the next visit.
+const aspectCache: Map<string, number> = (() => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(ASPECT_STORAGE_KEY) || '{}');
+    return new Map(Object.entries(stored).filter(([, value]) => typeof value === 'number' && value > 0) as [string, number][]);
+  } catch {
+    return new Map();
+  }
+})();
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+const persistAspects = () => {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    try { localStorage.setItem(ASPECT_STORAGE_KEY, JSON.stringify(Object.fromEntries(aspectCache))); } catch { /* storage full or blocked */ }
+  }, 500);
+};
+const aspectOf = (photo: Photo) => {
+  const known = aspectCache.get(photo.id) ?? photo.similarityIndex?.descriptor?.aspect;
+  return known && Number.isFinite(known) && known > 0 ? Math.min(Math.max(known, 0.4), 3) : 4 / 3;
+};
 
 interface PhotoGalleryProps {
   photos: Photo[];
@@ -13,37 +36,55 @@ interface PhotoGalleryProps {
 
 export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language }) => {
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
+  const [, setAspectVersion] = useState(0);
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const gridId = useId();
   const t = translations[language];
   const shownCount = Math.min(visibleCount, photos.length);
   const hasMore = shownCount < photos.length;
 
+  const handleAspect = useCallback((photoId: string, aspect: number) => {
+    aspectCache.set(photoId, Math.round(aspect * 1000) / 1000);
+    persistAspects();
+    setAspectVersion(version => version + 1);
+  }, []);
+
+  // Scroll position when the last batch was added. Rows settle as prints load and learn their shape,
+  // which can pull the end of the grid into range without any scrolling; only a downward scroll asks
+  // for more (when the page shrinks at the bottom the browser moves the scroll up, which is ignored).
+  const lastBatchScroll = useRef(0);
+  const endInRange = useRef(false);
+
   useEffect(() => {
     if (!hasMore || !loadMoreRef.current || typeof IntersectionObserver === 'undefined') return;
+    const tryLoad = () => {
+      if (!endInRange.current) return;
+      // A page too short to scroll still fills itself.
+      const canScroll = document.documentElement.scrollHeight > window.innerHeight + 1;
+      if (canScroll && window.scrollY <= lastBatchScroll.current + 1) return;
+      endInRange.current = false;
+      lastBatchScroll.current = window.scrollY;
+      setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length));
+    };
     // Start the next batch before the reader reaches the end of the current one.
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length));
-      }
+      endInRange.current = entries.some(entry => entry.isIntersecting);
+      tryLoad();
     }, { rootMargin: '600px 0px' });
+    window.addEventListener('scroll', tryLoad, { passive: true });
     observer.observe(loadMoreRef.current);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); window.removeEventListener('scroll', tryLoad); };
   }, [hasMore, visibleCount, photos.length]);
 
   return (
-    <div className="space-y-6">
-      <div
-        id={gridId}
-        className="grid gap-6 animate-in fade-in duration-500"
-        style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 286px), 1fr))' }}
-      >
+    <div className="space-y-8">
+      <div id={gridId} className="rk-grid">
         {photos.slice(0, shownCount).map(photo => (
-          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} />
+          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">
-        <p aria-live="polite" aria-label={t.galleryProgress} className="text-sm text-slate-400">
+        <p aria-live="polite" aria-label={t.galleryProgress} className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-soft">
           {t.galleryProgress}: {shownCount} / {photos.length}
         </p>
         {hasMore && (
@@ -51,7 +92,7 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
             type="button"
             aria-controls={gridId}
             onClick={() => setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length))}
-            className="rounded-lg border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sepia-400"
+            className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold text-ink hover:bg-vellum"
           >
             {t.galleryLoadMore}
           </button>

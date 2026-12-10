@@ -81,7 +81,7 @@ export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, 
   };
 
   return (
-    <div role="group" aria-label={t.photoNavigation} className="pointer-events-none fixed inset-0 z-[60]">
+    <div role="group" aria-label={t.photoNavigation} className="rk-plate pointer-events-none fixed inset-0 z-[60]">
       <button type="button" onClick={onPrevious} disabled={disabled || !hasPrevious} aria-label={t.previousPhoto} title={`${t.previousPhoto} (←)`} className={`${arrowClasses(hasPrevious, 'left')} left-2 sm:left-4`}>
         <ChevronLeft size={28} aria-hidden="true" />
       </button>

@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
-import { X, Globe, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check } from 'lucide-react';
+import { X, Globe, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
+import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
@@ -19,6 +20,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
   const [activeTab, setActiveTab] = useState<'general' | 'storage'>('general');
+  const [theme, setTheme] = useState<ThemeChoice>(getThemeChoice());
+  const chooseTheme = (choice: ThemeChoice) => { setThemeChoice(choice); setTheme(choice); };
   const [settings, setSettings] = useState<AppSettings>(storageService.getSettings());
   const [fbConfig, setFbConfig] = useState<string>(
     JSON.stringify(settings.firebaseConfig || hostedFirebaseConfig || {
@@ -82,12 +85,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-slate-900 w-full max-w-2xl rounded-2xl border border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--scrim)] sm:items-center sm:p-4">
+      <div role="dialog" aria-modal="true" aria-label={t.settingsTitle} className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden border border-hairline bg-paper shadow-float animate-[rk-fade_.2s_ease-out] sm:max-h-[90vh]">
         
         <div className="flex justify-between items-center p-6 border-b border-slate-800 shrink-0">
           <h2 className="text-xl font-semibold text-white">{t.settingsTitle}</h2>
-          <button onClick={onClose} className="p-2 hover:bg-slate-800 rounded-full text-slate-400 hover:text-white transition-colors">
+          <button type="button" onClick={onClose} aria-label={`${t.close}: ${t.settingsTitle}`} title={t.close} className="inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:bg-vellum hover:text-ink sm:h-10 sm:w-10">
             <X size={20} />
           </button>
         </div>
@@ -148,7 +151,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                           <input id="personal-gemini-key" type="password" autoComplete="off" spellCheck={false}
                             value={geminiKey} onChange={event => setGeminiKey(event.target.value)}
                             className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
-                          <button type="button" onClick={saveGeminiKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-white hover:bg-sepia-600">{t.save}</button>
+                          <button type="button" onClick={saveGeminiKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-oxblood hover:bg-sepia-600">{t.save}</button>
                         </div>
                         <p className="text-xs leading-relaxed text-slate-500">{t.geminiKeyHelp}{' '}
                           <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-sepia-400 underline">aistudio.google.com/apikey</a></p>
@@ -172,6 +175,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     </a>
                 </div>
 
+                <fieldset className="space-y-3">
+                    <legend className="mb-3 flex items-center gap-2 font-medium text-slate-300">
+                        <SunMoon size={18} strokeWidth={1.5} className="text-ink-soft" aria-hidden="true" />
+                        {t.appearance}
+                    </legend>
+                    <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={t.appearance}>
+                        {(['light', 'dark', 'system'] as const).map(choice => (
+                          <button key={choice} type="button" role="radio" aria-checked={theme === choice} onClick={() => chooseTheme(choice)}
+                            className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${theme === choice ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
+                            {choice === 'light' ? t.themeLight : choice === 'dark' ? t.themeDark : t.themeSystem}
+                          </button>
+                        ))}
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-400">{t.themeHelp}</p>
+                </fieldset>
+
                 <div className="space-y-3">
                     <div className="flex items-center gap-2 text-slate-300 font-medium">
                         <Globe size={18} className="text-sepia-400" />
@@ -187,8 +206,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                                 : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-750'
                             }`}
                         >
-                            <span className="text-xl">🇺🇸</span>
-                            English
+                                                        English
                         </button>
                         <button 
                             onClick={() => onLanguageChange('sk')}
@@ -198,8 +216,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                                 : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-750'
                             }`}
                         >
-                            <span className="text-xl">🇸🇰</span>
-                            Slovenský
+                                                        Slovenský
                         </button>
                     </div>
                 </div>
@@ -265,7 +282,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                             </span>
                             <button 
                                 onClick={handleConnectFileSystem}
-                                className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors ${fsConnected ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-600/50' : 'bg-sepia-600 hover:bg-sepia-500 text-white'}`}
+                                className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors ${fsConnected ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-600/50' : 'bg-sepia-600 hover:bg-sepia-500 text-on-oxblood'}`}
                             >
                                 {fsConnected ? <Check size={16} /> : <FolderOpen size={16} />}
                                 {fsConnected ? 'Connected' : t.selectFolder}
@@ -304,13 +321,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
 
         </div>
 
-        <div className="p-4 sm:p-6 space-y-3 border-t border-slate-800 bg-slate-900/50 shrink-0">
-            <button type="button" onClick={handleSaveSettings} className="w-full bg-sepia-600 hover:bg-sepia-500 text-white font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2">
-                <Save size={18} />{t.saveSettings}
-            </button>
-            {saveStatus && <p role="status" className={`text-center text-sm ${saveStatus.includes('Error') ? 'text-red-400' : 'text-emerald-400'}`}>{saveStatus}</p>}
-            <button onClick={onClose} className="w-full bg-slate-800 hover:bg-slate-700 text-white font-medium py-2 rounded-lg transition-colors border border-slate-700">
+        <div className="flex flex-col-reverse gap-3 border-t border-hairline p-4 pb-[calc(16px+env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-end sm:p-6 shrink-0">
+            {saveStatus && <p role="status" className={`text-sm sm:mr-auto ${saveStatus.includes('Error') ? 'text-oxblood' : 'text-poplar'}`}>{saveStatus}</p>}
+            <button type="button" onClick={onClose} className="min-h-[44px] rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink transition-colors hover:bg-vellum sm:min-h-[36px]">
                 {t.close}
+            </button>
+            <button type="button" onClick={handleSaveSettings} className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood transition-colors hover:bg-sepia-500 sm:min-h-[36px]">
+                <Save size={16} strokeWidth={1.5} aria-hidden="true" />{t.saveSettings}
             </button>
         </div>
       </div>
