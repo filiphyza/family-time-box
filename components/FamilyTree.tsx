@@ -329,9 +329,11 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
       <div className="rk-titleblock">
         {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
-        <h1>{t.familyTree}</h1>
+        <div className="rk-title-line">
+          <h1>{t.familyTree}</h1>
+          {tree.rootId && <span className="rk-title-meta ft-count-meta">{tree.people.length} {t.peopleCount}</span>}
+        </div>
       </div>
-      {tree.rootId && <span className="ft-count" aria-label={`${tree.people.length} ${t.treeMemberCount}`}><UserRound size={15} aria-hidden="true" /><span>{tree.people.length}</span><span className="ft-count-label">{t.treeMemberCount}</span></span>}
     </header>
   );
 

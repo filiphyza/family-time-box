@@ -305,3 +305,9 @@
   .ft-subheader { border:0; }
   .ft-legend { display:none; }
 }
+/* Title row lines up with the gallery's: main's padding above (32px) and sides (32/24px), 18px below.
+   Not on phones, where the controls float over the canvas (rules above). */
+@media (min-width:640px) and (min-height:501px), (min-width:640px) and (pointer:fine), (min-width:640px) and (orientation:portrait) {
+  .ft-subheader { padding:32px var(--gutter-wide) 18px; align-items:flex-end; }
+}
+@media (min-width:640px) and (max-width:1023px) { .ft-subheader { padding-left:24px; padding-right:24px; } }

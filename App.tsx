@@ -536,7 +536,7 @@ const App: React.FC = () => {
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
-  const archiveLabel = archiveName || t.familyArchive;
+  const archiveLabel = archiveName; // Eyebrow only when an archive name is set in Settings.
   // Facts under the gallery title: the years the photos span and how many people the archive knows.
   const galleryMeta = useMemo(() => {
     const years = photos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
@@ -594,8 +594,8 @@ const App: React.FC = () => {
           <nav className="ml-auto hidden h-full items-stretch gap-1 sm:flex" aria-label={t.appTitle}>
             {pageTabs.map(({ mode, label, Icon }) => (
               <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
-                className={`flex items-center gap-2 border-b-2 px-3 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
-                <Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}
+                className={`group flex items-center border-b-2 px-1 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
+                <span className="flex h-10 items-center gap-2 rounded px-2.5 transition-colors group-hover:bg-vellum"><Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}</span>
               </button>
             ))}
           </nav>
@@ -700,7 +700,7 @@ const App: React.FC = () => {
           <div className="rk-gallery">
             <div className="rk-titleband flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
               <div className="rk-titleblock">
-                <p className="rk-eyebrow">{archiveLabel}</p>
+                {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
                   {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}

@@ -16,16 +16,7 @@
 @media (max-width:639px) { .rk-grid { --row:var(--grid-row-compact, 140px); gap:12px; } .rk-tile { max-width:none; } .rk-tile-meta { font-size:13px; } .rk-tile-caption { display:none; } }
 @media (prefers-reduced-motion:reduce) { .rk-frame, .rk-frame img { transition:none; } }
 
-/* Rieky v3: prints carry a paper border and lift off the ground; decades open like book chapters. */
+/* Rieky v3: prints carry a paper border and lift off the ground. */
 .rk-frame { border: 7px solid rgb(var(--rk-print-mat)); box-shadow: var(--shadow-card); }
 .rk-tile-meta { color: var(--ink); }
-#root .rk-decade { flex: 0 0 100%; display: flex; align-items: baseline; gap: 14px; margin: 20px 0 -4px; padding-bottom: 10px; border-bottom: 1px solid rgb(var(--rk-brace) / .7); font: inherit; letter-spacing: 0; }
-#root .rk-decade:first-child { margin-top: 0; }
-.rk-decade-eyebrow { font-family: var(--font-display); font-size: 12px; line-height: 16px; letter-spacing: .2em; text-transform: uppercase; color: var(--oxblood); }
-.rk-decade-title { font-family: var(--font-display); font-style: italic; font-size: 30px; line-height: 1; color: var(--ink); }
-.rk-decade-count { margin-left: auto; padding: 3px 8px; font-family: var(--font-ui); font-size: 12px; font-weight: 600; letter-spacing: .06em; color: var(--ink); background: rgb(var(--rk-ochre) / .25); white-space: nowrap; }
-@media (max-width: 639px) {
-  .rk-frame { border-width: 4px; }
-  #root .rk-decade { margin-top: 12px; gap: 10px; }
-  .rk-decade-title { font-size: 24px; }
-}
+@media (max-width: 639px) { .rk-frame { border-width: 4px; } }
