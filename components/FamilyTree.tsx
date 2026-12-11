@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X } from 'lucide-react';
 import type { AvatarCrop, FamilyTreeData, Language, Photo } from '../types';
 import { addFamilyMember, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
-import { getFamilyRelationshipLabels } from '../utils/familyRelationships';
+import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
 import { collectArchivePeople, personNameKey, getFamilyMaidenNames } from '../utils/people';
 import { translations } from '../utils/translations';
@@ -18,6 +18,7 @@ interface Props {
   knownPeople: string[];
   photos: Photo[];
   language: Language;
+  archiveLabel?: string; // Eyebrow above the page title (Settings › Archive name).
   onSave: (tree: FamilyTreeData) => Promise<void>;
   onPersonSave: (tree: FamilyTreeData, personId: string) => Promise<void>;
 }
@@ -35,7 +36,7 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, onSave, onPersonSave }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, archiveLabel, onSave, onPersonSave }) => {
   const t = translations[language];
   const [selectedId, setSelectedId] = useState(tree.rootId);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -75,6 +76,13 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const layout = useMemo(() => layoutFamilyTree(tree), [tree]);
   const maidenNames = useMemo(() => getFamilyMaidenNames(tree), [tree]);
   const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(tree, language), [tree, language]);
+  // Father's and mother's lines in two river colours that meet at the starting person (Rieky v3).
+  const branches = useMemo(() => getFamilyBranches(tree), [tree]);
+  const branchLegend = useMemo(() => {
+    const present = new Set(branches.values());
+    const labels: [FamilyBranch, string][] = [['paternal', t.treeBranchPaternal], ['maternal', t.treeBranchMaternal], ['own', t.treeBranchOwn], ['spouse', t.treeBranchSpouse]];
+    return labels.filter(([branch]) => present.has(branch));
+  }, [branches, t]);
   const nodes = useMemo(() => new Map(layout.nodes.map(node => [node.id, node])), [layout]);
   const people = useMemo(() => new Map(tree.people.map(person => [person.id, person])), [tree.people]);
   const selected = people.get(selectedId) || people.get(tree.rootId);
@@ -319,7 +327,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
 
   const heading = (
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
-      <h1>{t.familyTree}</h1>
+      <div className="rk-titleblock">
+        {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
+        <h1>{t.familyTree}</h1>
+      </div>
       {tree.rootId && <span className="ft-count" aria-label={`${tree.people.length} ${t.treeMemberCount}`}><UserRound size={15} aria-hidden="true" /><span>{tree.people.length}</span><span className="ft-count-label">{t.treeMemberCount}</span></span>}
     </header>
   );
@@ -341,7 +352,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
         <div className={`ft-workspace ${sheetExpanded ? 'ft-sheet-expanded' : ''}`} style={{ '--ft-sheet-offset': `${sheetHeight}px` } as React.CSSProperties}
           // Fallback for browsers without overflow:clip (iOS before 16): never let the workspace scroll.
           onScroll={event => { if (event.target === event.currentTarget) event.currentTarget.scrollTo(0, 0); }}>
-          <div className="ft-subheader">
+          <div className="ft-subheader rk-painted">
+            <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
             {heading}
             <div className="ft-toolbar" role="toolbar" aria-label={t.familyTree}>
               <div className="ft-zoom-controls">
@@ -434,7 +446,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                   const maidenName = maidenNames.get(node.id)?.display;
                   const accessibleDescription = [relationshipLabels.get(node.id), maidenName ? `${t.treeMaidenName}: ${maidenName}` : ''].filter(Boolean).join(' · ');
                   const count = photoCounts.get(personNameKey(person.name)) || 0;
-                  return <button key={node.id} type="button" className={`ft-node ${selected?.id === node.id ? 'ft-node-selected' : ''} ${isRoot ? 'ft-node-root' : ''}`} aria-label={`${t.treeSelect} ${person.name}`} aria-pressed={selected?.id === node.id} aria-description={accessibleDescription} disabled={saving} data-person-id={node.id}
+                  return <button key={node.id} type="button" className={`ft-node ft-branch-${branches.get(node.id) ?? 'none'} ${selected?.id === node.id ? 'ft-node-selected' : ''} ${isRoot ? 'ft-node-root' : ''}`} aria-label={`${t.treeSelect} ${person.name}`} aria-pressed={selected?.id === node.id} aria-description={accessibleDescription} disabled={saving} data-person-id={node.id}
                     onClick={event => { const dragged = cardDragged.current && event.detail > 0; cardDragged.current = false; if (dragged) return; setSelectedId(node.id); setDetailsOpen(true); revealSelected(node.id); }} onFocus={() => { if (document.activeElement?.matches(':focus-visible')) centerPerson(node.id); }}
                     style={{ left: node.x, top: node.y, width: TREE_NODE_WIDTH, height: TREE_NODE_HEIGHT }}>
                     <span className="ft-avatar"><PersonAvatar person={person} photo={avatarPhotoFor(person)} /></span>
@@ -444,6 +456,9 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
               </div>
             </div>
             <p id="tree-canvas-hint" className="ft-canvas-hint">{t.treeCanvasHint}</p>
+            {branchLegend.length > 1 && <ul className="ft-legend" aria-label={t.treeBranchLegend}>
+              {branchLegend.map(([branch, label]) => <li key={branch} className={`ft-branch-${branch}`}><span aria-hidden="true" />{label}</li>)}
+            </ul>}
           </div>
           {selected && <aside ref={details} id="family-tree-details" className={`ft-details ${detailsOpen ? 'ft-details-open' : ''}`} aria-label={selected.name} aria-busy={saving} onKeyDown={event => { if (event.key === 'Escape') closeDetails(); }}>
             <div className="ft-detail-header">

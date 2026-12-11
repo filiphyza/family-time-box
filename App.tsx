@@ -28,6 +28,8 @@ const generateId = () => Math.random().toString(36).substr(2, 9);
 
 const App: React.FC = () => {
   const [familyTree, setFamilyTree] = useState<FamilyTreeData | null>(null);
+  // Shown above page titles; Settings › Archive name. Falls back to a plain label.
+  const [archiveName, setArchiveName] = useState(() => storageService.getSettings().archiveName?.trim() || '');
   const familyTreeRef = useRef(familyTree);
   familyTreeRef.current = familyTree;
   const [treeLoadError, setTreeLoadError] = useState(false);
@@ -200,6 +202,7 @@ const App: React.FC = () => {
       setShowSettings(false);
       loadData();
       setLanguage(storageService.getSettings().language);
+      setArchiveName(storageService.getSettings().archiveName?.trim() || '');
   };
 
   const handleFileUpload = async (files: FileList) => {
@@ -533,6 +536,15 @@ const App: React.FC = () => {
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
+  const archiveLabel = archiveName || t.familyArchive;
+  // Facts under the gallery title: the years the photos span and how many people the archive knows.
+  const galleryMeta = useMemo(() => {
+    const years = photos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
+    const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
+    const peopleTotal = familyTree?.people.length || uniquePeople.length;
+    return [span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
+  }, [photos, familyTree, uniquePeople, t]);
+
   const shuffleGallery = () => {
     if (photos.length > 0) {
         const random = photos[Math.floor(Math.random() * photos.length)];
@@ -569,9 +581,10 @@ const App: React.FC = () => {
   );
 
   return (
-    <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-paper pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
+    <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
       {/* App header (Rieky v2 AppHeader): brand, underlined page tabs, quiet icon buttons */}
-      <header className="app-header sticky top-0 z-30 shrink-0 border-b border-hairline bg-paper/90 backdrop-blur-md">
+      <header className="app-header rk-painted sticky top-0 z-30 shrink-0">
+        <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
         <div className="flex h-[var(--header-height)] items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
           <button type="button" className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={() => setViewMode('gallery')} aria-label={t.appTitle}>
             <span aria-hidden="true" className="ftb-brand-symbol" />
@@ -587,7 +600,7 @@ const App: React.FC = () => {
             ))}
           </nav>
 
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
+          <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             <button type="button" onClick={shuffleGallery} className={`${iconButton} app-shuffle hidden sm:inline-flex`} title={t.randomPhoto} aria-label={t.randomPhoto} disabled={photos.length === 0}>
               <Shuffle size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -673,7 +686,7 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : familyTree ? (
-            <FamilyTree tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} />
+            <FamilyTree archiveLabel={archiveLabel} tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'upload' ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -684,17 +697,24 @@ const App: React.FC = () => {
             <UploadZone onFileSelect={handleFileUpload} language={language} disabled={isLoading || archiveBlocked} progress={uploadProgress} />
           </div>
         ) : (
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 pb-4">
-              <h1>{t.gallery}</h1>
+          <div className="rk-gallery">
+            <div className="rk-titleband rk-painted relative flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+              <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
+              <div className="rk-titleblock">
+                <p className="rk-eyebrow">{archiveLabel}</p>
+                <div className="rk-title-line">
+                  <h1>{t.gallery}</h1>
+                  {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}
+                </div>
+              </div>
               <div className="ml-auto flex items-center gap-4 sm:gap-6">
                 <button
                   type="button" role="switch" aria-checked={isEditing}
                   onClick={() => setIsEditing(current => !current)}
-                  className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
+                  className="rk-on-painting flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
                 >
-                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-oxblood bg-oxblood' : 'border-edge bg-vellum'}`}>
-                    <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-oxblood' : 'bg-ink-soft'}`} />
+                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'} rk-switch-track`}>
+                    <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
                   </span>
                   {t.editMode}
                 </button>
@@ -702,7 +722,7 @@ const App: React.FC = () => {
                   type="button"
                   onClick={() => setViewMode('upload')}
                   aria-label={t.uploadBtn}
-                  className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood transition-colors hover:bg-sepia-500 sm:min-h-[36px]"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover sm:min-h-[36px]"
                 >
                   <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
                   <span className="hidden sm:inline">{t.uploadBtn}</span>
@@ -711,7 +731,8 @@ const App: React.FC = () => {
             </div>
 
             {/* Toolbar (Rieky v2): thin, sticky under the header */}
-            <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline bg-paper/90 px-4 backdrop-blur-md sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+            <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
               <div className="flex min-h-[var(--toolbar-height)] items-center gap-3 py-2">
                 <label className="relative min-w-0 flex-1 sm:max-w-md">
                   <span className="sr-only">{t.searchPlaceholder}</span>
@@ -729,7 +750,7 @@ const App: React.FC = () => {
                   className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink sm:hidden">
                   <Filter size={16} strokeWidth={1.5} aria-hidden="true" />{t.filter}{activeFilterCount > 0 && <span className="text-oxblood">({activeFilterCount})</span>}
                 </button>
-                <span className="ml-auto hidden whitespace-nowrap text-xs font-semibold uppercase tracking-[0.06em] text-ink-soft lg:inline">{filteredPhotos.length} {t.photosCount}</span>
+                <span className="ml-auto hidden whitespace-nowrap bg-sky/30 px-2 py-1 text-xs font-semibold uppercase tracking-[0.06em] text-ink lg:inline">{filteredPhotos.length} {t.photosCount}</span>
               </div>
               {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 sm:hidden">{filterSelects}</div>}
             </div>
@@ -739,7 +760,7 @@ const App: React.FC = () => {
             {!archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
-                    <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood hover:bg-sepia-500 sm:min-h-[36px]">
+                    <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
                       <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{t.uploadSome}
                     </button>
                 </div>

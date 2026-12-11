@@ -209,3 +209,62 @@ export function getFamilyRelationshipLabels(tree: FamilyTreeData, language: Lang
   }
   return labels;
 }
+
+/** Which side of the family each person belongs to, seen from the starting person ("where the rivers meet"). */
+export type FamilyBranch = 'self' | 'paternal' | 'maternal' | 'own' | 'spouse' | 'none';
+
+/**
+ * Walks the tree outward from the starting person, never through them. Their father's relatives are
+ * 'paternal' and their mother's 'maternal' (by recorded gender, else by the order the parents were
+ * added); people reached through both at the same distance (full siblings and their families) and the
+ * starting person's own descendants are 'own'; a partner and the partner's relatives are 'spouse'.
+ */
+export function getFamilyBranches(tree: FamilyTreeData): Map<string, FamilyBranch> {
+  const people = new Map(tree.people.map(person => [person.id, person]));
+  const branches = new Map<string, FamilyBranch>(tree.people.map(person => [person.id, 'none']));
+  const rootId = tree.rootId;
+  if (!rootId || !people.has(rootId)) return branches;
+  const neighbours = new Map(tree.people.map(person => [person.id, new Set<string>()]));
+  const rootParents: string[] = [], rootChildren = new Set<string>(), rootSpouses = new Set<string>();
+  for (const family of tree.families) {
+    const parentIds = family.parentIds.filter(id => people.has(id));
+    const childIds = family.childIds.filter(id => people.has(id));
+    // Partners link to each other, children to each parent; siblings meet through their parents.
+    for (const a of [...parentIds, ...childIds]) for (const b of parentIds) if (a !== b) { neighbours.get(a)!.add(b); neighbours.get(b)!.add(a); }
+    if (childIds.includes(rootId)) for (const id of parentIds) if (!rootParents.includes(id)) rootParents.push(id);
+    if (parentIds.includes(rootId)) { childIds.forEach(id => rootChildren.add(id)); parentIds.forEach(id => id !== rootId && rootSpouses.add(id)); }
+  }
+  const gender = (id: string) => people.get(id)!.relationshipGender;
+  let father = rootParents.find(id => gender(id) === 'male');
+  let mother = rootParents.find(id => gender(id) === 'female' && id !== father);
+  for (const id of rootParents) {
+    if (id === father || id === mother) continue;
+    if (!father) father = id; else if (!mother) mother = id;
+  }
+  type Side = 'paternal' | 'maternal' | 'own' | 'spouse';
+  const distance = new Map<string, number>([[rootId, 0]]);
+  const sides = new Map<string, Set<Side>>();
+  const queue: string[] = [];
+  const seed = (id: string | undefined, side: Side) => {
+    if (!id || id === rootId) return;
+    if (!distance.has(id)) { distance.set(id, 1); sides.set(id, new Set()); queue.push(id); }
+    if (distance.get(id) === 1) sides.get(id)!.add(side);
+  };
+  seed(father, 'paternal'); seed(mother, 'maternal');
+  rootChildren.forEach(id => seed(id, 'own')); rootSpouses.forEach(id => seed(id, 'spouse'));
+  for (let index = 0; index < queue.length; index++) {
+    const id = queue[index];
+    for (const next of neighbours.get(id)!) {
+      if (next === rootId) continue;
+      if (!distance.has(next)) { distance.set(next, distance.get(id)! + 1); sides.set(next, new Set(sides.get(id))); queue.push(next); }
+      else if (distance.get(next) === distance.get(id)! + 1) sides.get(id)!.forEach(side => sides.get(next)!.add(side));
+    }
+  }
+  branches.set(rootId, 'self');
+  for (const [id, found] of sides) {
+    const branch: FamilyBranch = found.has('own') || (found.has('paternal') && found.has('maternal')) ? 'own'
+      : found.has('paternal') ? 'paternal' : found.has('maternal') ? 'maternal' : found.has('spouse') ? 'spouse' : 'none';
+    branches.set(id, branch);
+  }
+  return branches;
+}

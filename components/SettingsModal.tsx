@@ -151,7 +151,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                           <input id="personal-gemini-key" type="password" autoComplete="off" spellCheck={false}
                             value={geminiKey} onChange={event => setGeminiKey(event.target.value)}
                             className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
-                          <button type="button" onClick={saveGeminiKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-oxblood hover:bg-sepia-600">{t.save}</button>
+                          <button type="button" onClick={saveGeminiKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
                         </div>
                         <p className="text-xs leading-relaxed text-slate-500">{t.geminiKeyHelp}{' '}
                           <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-sepia-400 underline">aistudio.google.com/apikey</a></p>
@@ -173,6 +173,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-sepia-400 underline">
                         {currentLanguage === 'sk' ? 'Využitie API a limity projektu' : 'API usage and project limits'}
                     </a>
+                </div>
+
+                <div className="space-y-2">
+                    <label htmlFor="archive-name" className="block font-medium text-slate-300">{t.archiveNameLabel}</label>
+                    <input id="archive-name" type="text" maxLength={60} value={settings.archiveName || ''} placeholder={t.archiveNamePlaceholder}
+                      onChange={event => setSettings(current => ({ ...current, archiveName: event.target.value }))}
+                      className="h-10 w-full rounded border border-edge bg-paper px-3 text-[15px] text-ink focus:border-oxblood focus:outline-none" />
+                    <p className="text-xs leading-relaxed text-slate-400">{t.archiveNameHelp}</p>
                 </div>
 
                 <fieldset className="space-y-3">
@@ -282,7 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                             </span>
                             <button 
                                 onClick={handleConnectFileSystem}
-                                className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors ${fsConnected ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-600/50' : 'bg-sepia-600 hover:bg-sepia-500 text-on-oxblood'}`}
+                                className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors ${fsConnected ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-600/50' : 'bg-sepia-600 hover:bg-sepia-500 text-on-action'}`}
                             >
                                 {fsConnected ? <Check size={16} /> : <FolderOpen size={16} />}
                                 {fsConnected ? 'Connected' : t.selectFolder}
@@ -326,7 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
             <button type="button" onClick={onClose} className="min-h-[44px] rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink transition-colors hover:bg-vellum sm:min-h-[36px]">
                 {t.close}
             </button>
-            <button type="button" onClick={handleSaveSettings} className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-oxblood px-4 text-sm font-semibold text-on-oxblood transition-colors hover:bg-sepia-500 sm:min-h-[36px]">
+            <button type="button" onClick={handleSaveSettings} className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover sm:min-h-[36px]">
                 <Save size={16} strokeWidth={1.5} aria-hidden="true" />{t.saveSettings}
             </button>
         </div>

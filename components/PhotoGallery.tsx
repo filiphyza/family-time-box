@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Photo, Language } from '../types';
 import { translations } from '../utils/translations';
 import { PhotoCard } from './PhotoCard';
@@ -28,6 +28,12 @@ const aspectOf = (photo: Photo) => {
   return known && Number.isFinite(known) && known > 0 ? Math.min(Math.max(known, 0.4), 3) : 4 / 3;
 };
 
+// Decade of a photo's known year (YYYY, YYYY-MM or YYYY-MM-DD); null when the date is unknown.
+const decadeOf = (photo: Photo): number | null => {
+  const year = /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1];
+  return year ? Math.floor(Number(year) / 10) * 10 : null;
+};
+
 interface PhotoGalleryProps {
   photos: Photo[];
   onPhotoClick: (photo: Photo) => void;
@@ -42,6 +48,12 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
   const t = translations[language];
   const shownCount = Math.min(visibleCount, photos.length);
   const hasMore = shownCount < photos.length;
+  // The gallery runs oldest first, so each decade opens with a chapter-style heading (Rieky v3).
+  const decadeCounts = useMemo(() => {
+    const counts = new Map<number | null, number>();
+    for (const photo of photos) { const decade = decadeOf(photo); counts.set(decade, (counts.get(decade) ?? 0) + 1); }
+    return counts;
+  }, [photos]);
 
   const handleAspect = useCallback((photoId: string, aspect: number) => {
     aspectCache.set(photoId, Math.round(aspect * 1000) / 1000);
@@ -79,9 +91,24 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
   return (
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
-        {photos.slice(0, shownCount).map(photo => (
-          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} aspect={aspectOf(photo)} onAspect={handleAspect} />
-        ))}
+        {photos.slice(0, shownCount).map((photo, index, shown) => {
+          const decade = decadeOf(photo);
+          const opensDecade = index === 0 || decadeOf(shown[index - 1]) !== decade;
+          return (
+            <React.Fragment key={photo.id}>
+              {opensDecade && (
+                <h2 className="rk-decade">
+                  {decade === null ? <span className="rk-decade-title">{t.undated}</span> : <>
+                    <span className="rk-decade-eyebrow">{t.decade}</span>
+                    <span className="rk-decade-title">{language === 'sk' ? `${decade}–${decade + 9}` : `${decade}s`}</span>
+                  </>}
+                  <span className="rk-decade-count">{decadeCounts.get(decade) ?? 0} {t.photosCount}</span>
+                </h2>
+              )}
+              <PhotoCard photo={photo} onClick={onPhotoClick} language={language} aspect={aspectOf(photo)} onAspect={handleAspect} />
+            </React.Fragment>
+          );
+        })}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">
         <p aria-live="polite" aria-label={t.galleryProgress} className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-soft">

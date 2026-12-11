@@ -10,3 +10,54 @@
   .app-header [data-brand="family-time-box"] .ftb-brand-wordmark { display: none; }
   .app-header [data-brand="family-time-box"] .ftb-brand-symbol { width: 30px; height: 30px; }
 }
+
+/* Rieky v3: the chronicle's cover painting (Felicián Moczik, Zo západoslovenskej dediny, c. 1900,
+   public domain) lies under the whole app. It shows strongly in the cover band (header and page
+   title) and faintly everywhere else. Every layer is a fixed element sized to the viewport, so the
+   slices line up and stay put while the page scrolls; clip-path cuts each band's slice to its box.
+   This works on iOS too, where background-attachment: fixed does not. */
+:root {
+  --painting: url('/brand/painting-moczik.jpg');
+  --painting-size: 100vw auto;
+  --painting-pos: center -39vw; /* the hills and the poplar sit behind the cover band */
+  --wash-faint: linear-gradient(rgb(var(--rk-ground) / var(--rk-wash-faint)), rgb(var(--rk-ground) / var(--rk-wash-faint)));
+  --wash-strong: linear-gradient(90deg, rgb(var(--rk-ground) / var(--rk-wash-a)) 0%, rgb(var(--rk-ground) / var(--rk-wash-b)) 30%, rgb(var(--rk-ground) / var(--rk-wash-c)) 65%, rgb(var(--rk-ground) / var(--rk-wash-d)) 100%);
+  --halo: 0 0 1px rgb(var(--rk-ground)), 0 0 4px rgb(var(--rk-ground)), 0 0 10px rgb(var(--rk-ground)), 0 0 18px rgb(var(--rk-ground) / .8);
+  --halo-icon: drop-shadow(0 0 1px rgb(var(--rk-ground))) drop-shadow(0 0 4px rgb(var(--rk-ground))) drop-shadow(0 0 8px rgb(var(--rk-ground)));
+}
+/* Portrait and narrow screens: scale by height so the painting always fills the screen. */
+@media (max-aspect-ratio: 4/3) {
+  :root { --painting-size: auto 180vh; --painting-pos: 60% -78vh; }
+}
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--wash-faint), var(--painting) var(--painting-pos) / var(--painting-size) no-repeat, rgb(var(--rk-ground)); }
+.rk-painted { isolation: isolate; clip-path: inset(0); }
+.rk-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--wash), var(--painting) var(--painting-pos) / var(--painting-size) no-repeat, rgb(var(--rk-ground)); }
+.rk-backdrop-strong { --wash: var(--wash-strong); }
+.rk-backdrop-faint { --wash: var(--wash-faint); }
+
+/* Header controls sit straight on the painting: heavier strokes, darker ink and a soft halo in the ground colour. */
+.app-header nav button, .app-header .app-header-actions button { color: var(--ink); font-weight: 700; text-shadow: var(--halo); }
+.app-header nav button:not([aria-current="page"]) { color: var(--ink-mid); }
+.app-header nav button[aria-current="page"] { border-bottom-width: 3px; }
+.app-header nav svg, .app-header .app-header-actions svg { stroke-width: 2; filter: var(--halo-icon); }
+.app-header [data-brand="family-time-box"] .ftb-brand-wordmark { text-shadow: var(--halo); }
+
+/* Page title block: the archive (eyebrow), the page (title) and a line of facts. */
+.rk-titleblock { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rk-eyebrow { font-family: var(--font-display); font-size: 12px; line-height: 16px; letter-spacing: .2em; text-transform: uppercase; color: var(--oxblood); text-shadow: var(--halo); }
+.rk-title-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 14px; }
+.rk-title-meta { font-family: var(--font-display); font-size: 15px; letter-spacing: .03em; color: var(--ink-soft); text-shadow: var(--halo); }
+.rk-title-meta::before { content: "— "; color: var(--brace); }
+.rk-on-painting { text-shadow: var(--halo); }
+@media (max-width: 639px) { .rk-title-meta { display: none; } }
+
+/* Gallery cover band: the title row reaches the page edges and up to the header, so header and
+   title read as one band. Match main's padding (App.tsx: px-4 pt-6, sm: px-6 pt-8, lg: px-8). */
+.rk-gallery { --main-px: 16px; --main-pt: 24px; }
+@media (min-width: 640px) { .rk-gallery { --main-px: 24px; --main-pt: 32px; } }
+@media (min-width: 1024px) { .rk-gallery { --main-px: 32px; } }
+.rk-titleband { margin: calc(-1 * var(--main-pt)) calc(-1 * var(--main-px)) 0; padding: 8px var(--main-px) 18px; border-bottom: 1px solid rgb(var(--rk-brace) / .6); }
+.rk-gallery:not(:first-child) .rk-titleband { margin-top: 0; }
+.rk-switch-track { box-shadow: 0 0 0 3px rgb(var(--rk-ground) / .6), 0 0 10px rgb(var(--rk-ground)); }

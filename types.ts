@@ -98,6 +98,7 @@ export interface AppSettings {
   suggestionMode?: 'manual' | 'automatic'; // Existing installations remain manual.
   language: Language;
   storageType: StorageType;
+  archiveName?: string; // Shown above page titles, e.g. "Rod Hyžovcov".
   firebaseConfig?: FirebaseConfig;
 }
 export interface AvatarCrop {

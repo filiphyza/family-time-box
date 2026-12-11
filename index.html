@@ -11,8 +11,8 @@
     <link rel="apple-touch-icon" href="/brand/icon-180.png" />
     <meta name="application-name" content="Family Time Box" />
     <meta name="apple-mobile-web-app-title" content="Family Time Box" />
-    <meta name="theme-color" content="#fbf7ef" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1f1912" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ebe1cc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#15100b" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -53,6 +53,12 @@
                 'ink-soft': c('ink-soft'),
                 oxblood: c('oxblood'),
                 'on-oxblood': c('on-oxblood'),
+                ground: c('ground'),
+                action: c('action'),
+                'action-hover': c('action-hover'),
+                'on-action': c('on-action'),
+                sky: c('sky'),
+                ochre: c('ochre'),
                 river: c('river'),
                 'river-ink': c('river-ink'),
                 poplar: c('poplar'),
@@ -95,6 +101,15 @@
         --rk-oxblood: 139 46 31; --rk-oxblood-deep: 112 36 24; --rk-on-oxblood: 251 247 239;
         --rk-river: 138 163 176; --rk-river-ink: 78 107 122; --rk-river-tint: 230 236 238;
         --rk-poplar: 79 93 58; --rk-plate: 31 25 18; --rk-on-plate: 239 230 214;
+        --rk-ground: 235 225 204; --rk-print-mat: 250 246 238;
+        --rk-action: 139 46 31; --rk-action-hover: 112 36 24; --rk-on-action: 251 247 239;
+        --rk-sky: 159 176 186; --rk-ochre: 183 156 126;
+        --rk-branch-paternal: 78 107 122; --rk-branch-paternal-tint: 222 230 233;
+        --rk-branch-maternal: 79 93 58; --rk-branch-maternal-tint: 226 230 214;
+        --rk-branch-spouse: 138 106 62; --rk-branch-spouse-tint: 238 228 210;
+        --rk-branch-own: 115 101 80; --rk-branch-own-tint: 231 220 198;
+        --rk-wash-faint: .9; --rk-wash-a: .95; --rk-wash-b: .7; --rk-wash-c: .15; --rk-wash-d: 0;
+        --shadow-card: 0 1px 2px rgba(43,36,28,0.10), 0 4px 14px rgba(43,36,28,0.10);
         --shadow-print: 0 2px 6px rgba(43,36,28,0.22);
         --shadow-float: 0 12px 32px rgba(43,36,28,0.16), 0 1px 3px rgba(43,36,28,0.12);
         --scrim: rgba(31,25,18,0.55);
@@ -103,12 +118,21 @@
       /* Plate (dark): system dark unless Light is chosen, Dark when chosen, and always inside .rk-plate. */
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --rk-paper: 31 25 18; --rk-vellum: 42 34 25; --rk-vellum-2: 51 41 31;
-          --rk-hairline: 59 49 39; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
+          --rk-paper: 42 34 25; --rk-vellum: 51 41 31; --rk-vellum-2: 60 49 37;
+          --rk-hairline: 74 61 48; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
           --rk-ink: 239 230 214; --rk-ink-mid: 221 211 193; --rk-ink-soft: 194 182 163; --rk-sepia: 163 148 120;
           --rk-oxblood: 217 128 107; --rk-oxblood-deep: 232 154 134; --rk-on-oxblood: 31 25 18;
           --rk-river: 138 163 176; --rk-river-ink: 169 192 204; --rk-river-tint: 31 41 46;
           --rk-poplar: 163 179 138; --rk-plate: 18 14 10; --rk-on-plate: 239 230 214;
+          --rk-ground: 21 16 11; --rk-print-mat: 232 224 208;
+          --rk-action: 168 65 47; --rk-action-hover: 186 78 58; --rk-on-action: 247 238 224;
+          --rk-sky: 120 138 150; --rk-ochre: 150 125 96;
+          --rk-branch-paternal: 140 170 186; --rk-branch-paternal-tint: 38 47 52;
+          --rk-branch-maternal: 163 179 138; --rk-branch-maternal-tint: 44 49 35;
+          --rk-branch-spouse: 201 168 120; --rk-branch-spouse-tint: 55 45 31;
+          --rk-branch-own: 194 182 163; --rk-branch-own-tint: 60 49 37;
+          --rk-wash-faint: .88; --rk-wash-a: .95; --rk-wash-b: .75; --rk-wash-c: .4; --rk-wash-d: .45;
+          --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 6px 18px rgba(0,0,0,0.35);
           --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
           --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
           --scrim: rgba(0,0,0,0.6);
@@ -116,12 +140,21 @@
         }
       }
       :root[data-theme="dark"], .rk-plate {
-        --rk-paper: 31 25 18; --rk-vellum: 42 34 25; --rk-vellum-2: 51 41 31;
-        --rk-hairline: 59 49 39; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
+        --rk-paper: 42 34 25; --rk-vellum: 51 41 31; --rk-vellum-2: 60 49 37;
+        --rk-hairline: 74 61 48; --rk-brace: 107 93 71; --rk-edge: 122 107 83;
         --rk-ink: 239 230 214; --rk-ink-mid: 221 211 193; --rk-ink-soft: 194 182 163; --rk-sepia: 163 148 120;
         --rk-oxblood: 217 128 107; --rk-oxblood-deep: 232 154 134; --rk-on-oxblood: 31 25 18;
         --rk-river: 138 163 176; --rk-river-ink: 169 192 204; --rk-river-tint: 31 41 46;
         --rk-poplar: 163 179 138; --rk-plate: 18 14 10; --rk-on-plate: 239 230 214;
+        --rk-ground: 21 16 11; --rk-print-mat: 232 224 208;
+        --rk-action: 168 65 47; --rk-action-hover: 186 78 58; --rk-on-action: 247 238 224;
+        --rk-sky: 120 138 150; --rk-ochre: 150 125 96;
+        --rk-branch-paternal: 140 170 186; --rk-branch-paternal-tint: 38 47 52;
+        --rk-branch-maternal: 163 179 138; --rk-branch-maternal-tint: 44 49 35;
+        --rk-branch-spouse: 201 168 120; --rk-branch-spouse-tint: 55 45 31;
+        --rk-branch-own: 194 182 163; --rk-branch-own-tint: 60 49 37;
+        --rk-wash-faint: .88; --rk-wash-a: .95; --rk-wash-b: .75; --rk-wash-c: .4; --rk-wash-d: .45;
+        --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 6px 18px rgba(0,0,0,0.35);
         --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
         --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
         --scrim: rgba(0,0,0,0.6);
@@ -148,7 +181,7 @@
       @media (max-width: 639px) { :root { --header-height: 52px; } }
       body {
         font-family: var(--font-ui);
-        background-color: var(--paper);
+        background-color: rgb(var(--rk-ground));
         color: var(--ink);
         -webkit-font-smoothing: antialiased;
       }
@@ -163,7 +196,7 @@
       }
       /* Scrollbar */
       ::-webkit-scrollbar { width: 8px; height: 8px; }
-      ::-webkit-scrollbar-track { background: var(--paper); }
+      ::-webkit-scrollbar-track { background: rgb(var(--rk-ground)); }
       ::-webkit-scrollbar-thumb { background: var(--hairline); border-radius: 0; }
       ::-webkit-scrollbar-thumb:hover { background: var(--brace); }
     </style>

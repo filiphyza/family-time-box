@@ -272,3 +272,38 @@
   .ft-subheader .ft-toolbar button { height:36px; }
   .ft-subheader .ft-view-controls { border-left:0; padding-left:0; border-top:1px solid var(--hairline); padding-top:2px; }
 }
+
+/* Rieky v3: the canvas is the ground, cards are paper lifted off it, each topped with the colour of
+   its side of the family (father's and mother's lines meet at the starting person). The title row
+   shares the cover painting with the header. */
+.ft-workspace { background:rgb(var(--rk-ground)); }
+.ft-heading { background:none; }
+.ft-subheader { background:none; border-bottom:1px solid rgb(var(--rk-brace) / .6); }
+.ft-subheader .ft-heading h1 { text-shadow:var(--halo); }
+.ft-count { background:rgb(var(--rk-sky) / .3); border-color:transparent; color:var(--ink); }
+.ft-canvas { background-color:rgb(var(--rk-ground)); background-image:radial-gradient(rgb(var(--rk-brace) / .45) .9px,transparent .9px); }
+.ft-node { --branch:var(--rk-brace); --branch-tint:var(--rk-vellum); background:var(--paper); border:0; border-top:3px solid rgb(var(--branch)); padding:12px 14px 14px; box-shadow:var(--shadow-card); }
+.ft-node:hover { background:var(--paper); border-color:rgb(var(--branch)); box-shadow:var(--shadow-card), 0 0 0 1px rgb(var(--rk-brace)); }
+.ft-node.ft-node-selected { border:0; border-top:3px solid rgb(var(--branch)); padding:12px 14px 14px; background:var(--paper); box-shadow:var(--shadow-card), 0 0 0 2px var(--oxblood); }
+.ft-node .ft-avatar { background:rgb(var(--branch-tint)); color:rgb(var(--branch)); }
+.ft-node .ft-node-role { color:rgb(var(--branch)); }
+.ft-branch-paternal { --branch:var(--rk-branch-paternal); --branch-tint:var(--rk-branch-paternal-tint); }
+.ft-branch-maternal { --branch:var(--rk-branch-maternal); --branch-tint:var(--rk-branch-maternal-tint); }
+.ft-branch-own { --branch:var(--rk-branch-own); --branch-tint:var(--rk-branch-own-tint); }
+.ft-branch-spouse { --branch:var(--rk-branch-spouse); --branch-tint:var(--rk-branch-spouse-tint); }
+.ft-branch-self { --branch:var(--rk-action); --branch-tint:var(--rk-action); }
+.ft-node.ft-node-root .ft-avatar { color:rgb(var(--rk-on-action)); }
+.ft-node.ft-node-root .ft-node-role { color:var(--oxblood); }
+.ft-legend { position:absolute; bottom:16px; right:16px; display:flex; flex-wrap:wrap; gap:6px 14px; margin:0; padding:8px 12px; list-style:none; border:1px solid var(--hairline); border-radius:3px; background:rgb(var(--rk-paper) / .9); font-size:11px; color:var(--ink-soft); pointer-events:none; }
+.ft-legend li { display:flex; align-items:center; gap:6px; }
+.ft-legend li span { width:14px; height:3px; background:rgb(var(--branch)); }
+.ft-details { background:var(--vellum); border-left:0; box-shadow:-8px 0 24px -12px rgba(0,0,0,.28); }
+.ft-details .ft-detail-header { background:var(--vellum); }
+.ft-action-primary { background:rgb(var(--rk-action)); border-color:rgb(var(--rk-action)); color:rgb(var(--rk-on-action)); }
+.ft-action-primary:hover { background:rgb(var(--rk-action-hover)); border-color:rgb(var(--rk-action-hover)); color:rgb(var(--rk-on-action)); }
+@media (max-width:639px), (orientation:landscape) and (max-height:500px) and (pointer:coarse) {
+  /* Phones: the controls float over the canvas, so no painted band and no clipping of their shadow. */
+  .ft-subheader.rk-painted { clip-path:none; isolation:auto; border:0; }
+  .ft-subheader > .rk-backdrop { display:none; }
+  .ft-legend { display:none; }
+}
