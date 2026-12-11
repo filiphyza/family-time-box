@@ -108,7 +108,7 @@
         --rk-branch-maternal: 79 93 58; --rk-branch-maternal-tint: 226 230 214;
         --rk-branch-spouse: 138 106 62; --rk-branch-spouse-tint: 238 228 210;
         --rk-branch-own: 115 101 80; --rk-branch-own-tint: 231 220 198;
-        --rk-wash-faint: .9; --rk-header-tint: 43 36 28; --rk-header-tint-a: .07;
+        --rk-wash-faint: .9; --rk-header-tint: 43 36 28; --rk-header-tint-a: .07; --rk-scroll: 182 172 151; --rk-scroll-hover: 149 139 118;
         --shadow-card: 0 1px 2px rgba(43,36,28,0.10), 0 4px 14px rgba(43,36,28,0.10);
         --shadow-print: 0 2px 6px rgba(43,36,28,0.22);
         --shadow-float: 0 12px 32px rgba(43,36,28,0.16), 0 1px 3px rgba(43,36,28,0.12);
@@ -131,7 +131,7 @@
           --rk-branch-maternal: 163 179 138; --rk-branch-maternal-tint: 44 49 35;
           --rk-branch-spouse: 201 168 120; --rk-branch-spouse-tint: 55 45 31;
           --rk-branch-own: 194 182 163; --rk-branch-own-tint: 60 49 37;
-          --rk-wash-faint: .88; --rk-header-tint: 239 230 214; --rk-header-tint-a: .06;
+          --rk-wash-faint: .88; --rk-header-tint: 239 230 214; --rk-header-tint-a: .06; --rk-scroll: 74 61 48; --rk-scroll-hover: 107 93 71;
           --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 6px 18px rgba(0,0,0,0.35);
           --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
           --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
@@ -153,7 +153,7 @@
         --rk-branch-maternal: 163 179 138; --rk-branch-maternal-tint: 44 49 35;
         --rk-branch-spouse: 201 168 120; --rk-branch-spouse-tint: 55 45 31;
         --rk-branch-own: 194 182 163; --rk-branch-own-tint: 60 49 37;
-        --rk-wash-faint: .88; --rk-header-tint: 239 230 214; --rk-header-tint-a: .06;
+        --rk-wash-faint: .88; --rk-header-tint: 239 230 214; --rk-header-tint-a: .06; --rk-scroll: 74 61 48; --rk-scroll-hover: 107 93 71;
         --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 6px 18px rgba(0,0,0,0.35);
         --shadow-print: 0 2px 10px rgba(0,0,0,0.55);
         --shadow-float: 0 12px 32px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.4);
@@ -197,8 +197,9 @@
       /* Scrollbar */
       ::-webkit-scrollbar { width: 8px; height: 8px; }
       ::-webkit-scrollbar-track { background: rgb(var(--rk-ground)); }
-      ::-webkit-scrollbar-thumb { background: var(--hairline); border-radius: 0; }
-      ::-webkit-scrollbar-thumb:hover { background: var(--brace); }
+      /* Thumb: darker than the ground on Page, lighter on Plate, by the same step. */
+      ::-webkit-scrollbar-thumb { background: rgb(var(--rk-scroll)); border-radius: 0; }
+      ::-webkit-scrollbar-thumb:hover { background: rgb(var(--rk-scroll-hover)); }
     </style>
 <link rel="stylesheet" href="/brand/brand-lockup.css">
 <link rel="stylesheet" href="/brand/typography.css">
