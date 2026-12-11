@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X } from 'lucide-react';
+import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X } from 'lucide-react';
 import type { AvatarCrop, FamilyTreeData, Language, Photo } from '../types';
 import { addFamilyMember, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
@@ -9,10 +9,17 @@ import { translations } from '../utils/translations';
 import { PersonPicker } from './PersonPicker';
 import { PersonDetailsEditor, DeleteFamilyMember } from './PersonDetailsEditor';
 import { PersonAvatar, PersonAvatarPicker } from './PersonAvatar';
+import { FamilyFan, fanLineageClass } from './FamilyFan';
+import { layoutFamilyFan, type FanLineage } from '../utils/familyFan';
 import './FamilyTree.css';
 
 type Relation = { type: 'self' | 'parent' | 'spouse' | 'child'; personId?: string; familyId?: string };
 type Viewport = { x: number; y: number; scale: number };
+type ChartView = 'tree' | 'fan';
+const CHART_VIEW_KEY = 'ftb-tree-view';
+const savedChartView = (): ChartView => { try { return localStorage.getItem(CHART_VIEW_KEY) === 'fan' ? 'fan' : 'tree'; } catch { return 'tree'; } };
+// Box used to centre the view on a fan cell (the cell's middle; cells vary in size).
+const FAN_FOCUS_WIDTH = 120, FAN_FOCUS_HEIGHT = 60;
 interface Props {
   tree: FamilyTreeData;
   knownPeople: string[];
@@ -74,6 +81,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const focusAfterSave = useRef<string | null>(null);
   const initializedRoot = useRef<string | null>(null);
   const layout = useMemo(() => layoutFamilyTree(tree), [tree]);
+  // Tree or fan chart. The fan shows only the starting person's direct ancestors.
+  const [chartView, setChartView] = useState<ChartView>(savedChartView);
+  const chartViewRef = useRef(chartView);
+  chartViewRef.current = chartView;
+  const fanLayout = useMemo(() => layoutFamilyFan(tree), [tree]);
+  const fanCenters = useMemo(() => {
+    const centers = new Map<string, { x: number; y: number }>();
+    if (tree.rootId) centers.set(tree.rootId, { x: 0, y: 0 });
+    for (const segment of fanLayout.segments) if (segment.personId && !centers.has(segment.personId)) centers.set(segment.personId, segment.center);
+    return centers;
+  }, [fanLayout, tree.rootId]);
   const maidenNames = useMemo(() => getFamilyMaidenNames(tree), [tree]);
   const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(tree, language), [tree, language]);
   // Father's and mother's lines in two river colours that meet at the starting person (Rieky v3).
@@ -84,6 +102,18 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     return labels.filter(([branch]) => present.has(branch));
   }, [branches, t]);
   const nodes = useMemo(() => new Map(layout.nodes.map(node => [node.id, node])), [layout]);
+  // Where a person sits in the current chart, in world coordinates (undefined when not shown, e.g. a cousin in the fan).
+  const personBox = (id: string) => {
+    if (chartViewRef.current === 'fan') {
+      const center = fanCenters.get(id);
+      return center && { x: center.x - FAN_FOCUS_WIDTH / 2, y: center.y - FAN_FOCUS_HEIGHT / 2, width: FAN_FOCUS_WIDTH, height: FAN_FOCUS_HEIGHT };
+    }
+    const node = nodes.get(id);
+    return node && { x: node.x, y: node.y, width: TREE_NODE_WIDTH, height: TREE_NODE_HEIGHT };
+  };
+  const chartBounds = () => chartViewRef.current === 'fan'
+    ? { minX: -fanLayout.radius, minY: -fanLayout.radius, maxX: fanLayout.radius, maxY: fanLayout.radius }
+    : layout.bounds;
   const people = useMemo(() => new Map(tree.people.map(person => [person.id, person])), [tree.people]);
   const selected = people.get(selectedId) || people.get(tree.rootId);
   const parentFamily = tree.families.find(family => family.childIds.includes(selected?.id));
@@ -147,22 +177,22 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     return area;
   };
   const centerPerson = (id: string, scale = viewRef.current.scale) => {
-    const node = nodes.get(id);
+    const node = personBox(id);
     const viewport = measureCanvas();
     if (!node || !viewport.width) return;
     // Center in the whole canvas when nothing covers it, as on desktop.
     const area = detailsOpenRef.current ? visibleCanvas(viewport) : { left: 0, top: 0, right: viewport.width, bottom: viewport.height };
-    setView({ scale, x: (area.left + area.right) / 2 - (node.x + TREE_NODE_WIDTH / 2) * scale, y: (area.top + area.bottom) / 2 - (node.y + TREE_NODE_HEIGHT / 2) * scale });
+    setView({ scale, x: (area.left + area.right) / 2 - (node.x + node.width / 2) * scale, y: (area.top + area.bottom) / 2 - (node.y + node.height / 2) * scale });
   };
   // After the details open over the tree, pan only if the chosen card ended up hidden beneath them.
   const revealSelected = (id: string) => requestAnimationFrame(() => {
-    const node = nodes.get(id);
+    const node = personBox(id);
     const viewport = measureCanvas();
     if (!node || !viewport.width || !matches(DRAWER_QUERY)) return;
     const { x, y, scale } = viewRef.current;
     const area = visibleCanvas(viewport);
     const left = x + node.x * scale, top = y + node.y * scale;
-    const visible = left >= area.left && left + TREE_NODE_WIDTH * scale <= area.right && top >= area.top && top + TREE_NODE_HEIGHT * scale <= area.bottom;
+    const visible = left >= area.left && left + node.width * scale <= area.right && top >= area.top && top + node.height * scale <= area.bottom;
     if (!visible) centerPerson(id);
   });
   const centerRoot = () => tree.rootId && centerPerson(tree.rootId, homeScale());
@@ -181,7 +211,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     });
   };
   const fitTree = () => {
-    const { minX, minY, maxX, maxY } = layout.bounds;
+    const { minX, minY, maxX, maxY } = chartBounds();
     const viewport = measureCanvas();
     // Where details cover the tree, Fit puts them away so the whole tree stays readable.
     if (detailsOpenRef.current && matches(DRAWER_QUERY)) { detailsOpenRef.current = false; setDetailsOpen(false); }
@@ -212,12 +242,31 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     if (!tree.rootId || !size.width) return;
     if (initializedRoot.current !== tree.rootId) {
       initializedRoot.current = tree.rootId;
-      centerPerson(tree.rootId, homeScale());
+      // The fan opens as a whole wheel; the tree opens on the starting person.
+      if (chartViewRef.current === 'fan') fitTree(); else centerPerson(tree.rootId, homeScale());
     } else if (focusAfterSave.current) {
       centerPerson(focusAfterSave.current);
       focusAfterSave.current = null;
     }
   }, [layout, size, tree.rootId]);
+
+  const switchChartView = (next: ChartView) => {
+    if (next === chartViewRef.current) return;
+    chartViewRef.current = next;
+    setChartView(next);
+    try { localStorage.setItem(CHART_VIEW_KEY, next); } catch { /* private mode: keep the choice for this visit only */ }
+    // Show the whole wheel, or return to the chosen person in the tree.
+    if (next === 'fan') fitTree();
+    else centerPerson(selected && nodes.has(selected.id) ? selected.id : tree.rootId!, Math.max(viewRef.current.scale, homeScale()));
+  };
+  // Grandparents' surnames name the four coloured lines of the fan (parents' sides when grandparents are unknown).
+  const fanLegend = useMemo(() => {
+    const surname = (id: string) => { const person = people.get(id); return person?.lastName?.trim() || person?.name.trim().split(/\s+/).slice(-1)[0] || ''; };
+    const lines = fanLayout.segments.filter(segment => segment.generation === 2 && segment.personId).map(segment => [segment.lineage, surname(segment.personId!)] as [FanLineage, string]);
+    if (lines.length) return lines;
+    return fanLayout.segments.filter(segment => segment.generation === 1 && segment.personId)
+      .map(segment => [segment.lineage, segment.lineage === 'paternal' ? t.treeBranchPaternal : t.treeBranchMaternal] as [FanLineage, string]);
+  }, [fanLayout, people, t]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -362,6 +411,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                 <output aria-live="polite" data-testid="tree-zoom">{Math.round(view.scale * 100)}%</output>
                 <button type="button" aria-label={t.treeZoomIn} title={t.treeZoomIn} disabled={view.scale >= 2} onClick={() => zoom(1.2)}><Plus size={17} /></button>
               </div>
+              <div className="ft-chart-switch" role="group" aria-label={t.treeViewLabel}>
+                <button type="button" aria-pressed={chartView === 'tree'} title={t.treeViewTree} aria-label={t.treeViewTree} onClick={() => switchChartView('tree')} data-testid="tree-view-tree"><GitBranch size={16} /><span>{t.treeViewTree}</span></button>
+                <button type="button" aria-pressed={chartView === 'fan'} title={t.treeViewFan} aria-label={t.treeViewFan} onClick={() => switchChartView('fan')} data-testid="tree-view-fan"><ChartPie size={16} /><span>{t.treeViewFan}</span></button>
+              </div>
               <div className="ft-view-controls">
                 <button type="button" onClick={fitTree} title={t.treeFit} aria-label={t.treeFit}><Maximize size={16} /><span>{t.treeFit}</span></button>
                 <button type="button" onClick={centerRoot} title={t.treeCenter} aria-label={t.treeCenter}><Target size={16} /><span>{t.treeCenter}</span></button>
@@ -370,11 +423,12 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
             </div>
           </div>
           <div className="ft-map">
-            <div ref={canvas} className={`ft-canvas ${dragging ? 'ft-dragging' : ''}`} role="region" tabIndex={0} aria-label={t.treeCanvas} aria-describedby="tree-canvas-hint" data-testid="family-tree-canvas" data-scale={view.scale}
+            <div ref={canvas} className={`ft-canvas ${dragging ? 'ft-dragging' : ''} ft-canvas-${chartView}`} data-chart-view={chartView} role="region" tabIndex={0} aria-label={t.treeCanvas} aria-describedby="tree-canvas-hint" data-testid="family-tree-canvas" data-scale={view.scale}
               onPointerDown={event => {
                 if (event.button !== 0) return;
-                const card = (event.target as Element).closest('button');
-                if (card && !card.classList.contains('ft-node')) return;
+                // Person cards and fan cells keep their tap; other buttons inside the canvas act on their own.
+                const card = (event.target as Element).closest('button, [data-fan-target]');
+                if (card && card.tagName === 'BUTTON' && !card.classList.contains('ft-node')) return;
                 if (card) {
                   // Leave the card its tap; start panning only once the finger moves (see onPointerMove).
                   cardDragged.current = false;
@@ -431,6 +485,11 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                 else if (event.key === '0' || event.key === 'Home') { event.preventDefault(); centerRoot(); }
               }}>
               <div className="ft-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
+                {chartView === 'fan' ? <FamilyFan tree={tree} layout={fanLayout} selectedId={selected?.id} language={language} disabled={saving} relationshipLabels={relationshipLabels}
+                  selectLabel={t.treeSelect} addParentLabel={t.treeFanAddParent}
+                  onSelect={id => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(id); setDetailsOpen(true); revealSelected(id); }}
+                  onAddParent={childId => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(childId); openRelation({ type: 'parent', personId: childId }); }}
+                  onFocusPerson={id => centerPerson(id)} /> : <>
                 <svg className="ft-connections" width="1" height="1" aria-hidden="true">
                   {layout.families.map(family => <g key={family.id} data-family-id={family.id} data-route-lane={family.lane} data-route-y={family.y}>
                     {family.partnerLine && <path className="ft-spouse-line" d={`M ${family.partnerLine.x1} ${family.partnerLine.y} H ${family.partnerLine.x2}`} />}
@@ -454,10 +513,13 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                     <span className="ft-node-content"><span className="ft-node-role" title={relationshipLabels.get(node.id)}>{relationshipLabels.get(node.id)}</span><strong>{person.name}</strong>{maidenName && <span className="ft-maiden-name" aria-label={`${t.treeMaidenName}: ${maidenName}`} title={`${t.treeMaidenName}: ${maidenName}`}>({maidenName})</span>}<span className="ft-photo-count">{count} {t.treePhotos}</span></span>
                   </button>;
                 })}
+                </>}
               </div>
             </div>
-            <p id="tree-canvas-hint" className="ft-canvas-hint">{t.treeCanvasHint}</p>
-            {branchLegend.length > 1 && <ul className="ft-legend" aria-label={t.treeBranchLegend}>
+            <p id="tree-canvas-hint" className="ft-canvas-hint">{chartView === 'fan' ? t.treeFanHint : t.treeCanvasHint}</p>
+            {chartView === 'fan' ? fanLegend.length > 0 && <ul className="ft-legend ft-fan-legend" aria-label={t.treeFanLegend} data-testid="fan-legend">
+              {fanLegend.map(([lineage, label]) => <li key={String(lineage)} className={fanLineageClass(lineage)}><span aria-hidden="true" />{label}</li>)}
+            </ul> : branchLegend.length > 1 && <ul className="ft-legend" aria-label={t.treeBranchLegend}>
               {branchLegend.map(([branch, label]) => <li key={branch} className={`ft-branch-${branch}`}><span aria-hidden="true" />{label}</li>)}
             </ul>}
           </div>
