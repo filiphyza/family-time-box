@@ -74,9 +74,9 @@ export interface Photo {
 export interface FilterState {
   searchTerm: string;
   person: string | null;
-  tag: string | null;
-  startDate: string;
-  endDate: string;
+  location: string | null;
+  startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
+  endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
 }
 
 export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree';

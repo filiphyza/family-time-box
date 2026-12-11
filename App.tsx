@@ -10,11 +10,12 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Shuffle, Users, Filter, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { Search, LayoutGrid, PlusCircle, Shuffle, Users, Filter, MapPin, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople, personNameKey, renamePhotoPerson } from './utils/people';
+import { collectArchiveLocations, locationKey } from './utils/locations';
 import { displaySource } from './utils/thumbnails';
 import { comparePhotoDates } from './utils/photoDates';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
@@ -81,7 +82,7 @@ const App: React.FC = () => {
   const [filters, setFilters] = useState<FilterState>({
     searchTerm: '',
     person: null,
-    tag: null,
+    location: null,
     startDate: '',
     endDate: '',
   });
@@ -403,7 +404,6 @@ const App: React.FC = () => {
       result = result.filter(p => 
         p.description.toLowerCase().includes(term) ||
         collectArchivePeople([p]).some(person => person.toLowerCase().includes(term)) ||
-        p.tags.some(tag => tag.toLowerCase().includes(term)) ||
         (p.location && p.location.toLowerCase().includes(term))
       );
     }
@@ -412,8 +412,19 @@ const App: React.FC = () => {
       result = result.filter(p => collectArchivePeople([p]).some(person => personNameKey(person) === personNameKey(filters.person!)));
     }
 
-    if (filters.tag) {
-      result = result.filter(p => p.tags.includes(filters.tag!));
+    if (filters.location) {
+      const key = locationKey(filters.location);
+      result = result.filter(p => !!p.location && locationKey(p.location) === key);
+    }
+
+    // Year range: photos whose known year falls inside it; undated photos drop out once a bound is set.
+    const fromYear = /^\d{4}$/.test(filters.startDate) ? Number(filters.startDate) : null;
+    const toYear = /^\d{4}$/.test(filters.endDate) ? Number(filters.endDate) : null;
+    if (fromYear !== null || toYear !== null) {
+      result = result.filter(p => {
+        const year = Number(/^(\d{4})/.exec(p.dateOfPhoto || '')?.[1]);
+        return !!year && (fromYear === null || year >= fromYear) && (toYear === null || year <= toYear);
+      });
     }
     
     const sortedResult = [...result].sort(comparePhotoDates);
@@ -468,10 +479,7 @@ const App: React.FC = () => {
     } finally { setTreeSaving(false); }
   };
 
-  const uniqueTags = useMemo(() => {
-    const allTags = photos.flatMap(p => p.tags);
-    return Array.from(new Set(allTags)).sort();
-  }, [photos]);
+  const uniqueLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
 
   const recognition = useBackgroundFaceRecognition({
     photos,
@@ -557,7 +565,7 @@ const App: React.FC = () => {
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
     { mode: 'tree', label: t.familyTree, Icon: GitBranch },
   ] as const;
-  const activeFilterCount = (filters.person ? 1 : 0) + (filters.tag ? 1 : 0);
+  const activeFilterCount = (filters.person ? 1 : 0) + (filters.location ? 1 : 0) + (filters.startDate || filters.endDate ? 1 : 0);
   const selectClass = 'h-10 w-full appearance-none rounded border border-edge bg-paper pl-3 pr-8 text-sm text-ink focus:border-oxblood focus:outline-none sm:h-9 sm:w-auto sm:min-w-[150px]';
   const filterSelects = (
     <>
@@ -570,12 +578,21 @@ const App: React.FC = () => {
         <Users size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
       </div>
       <div className="relative">
-        <select aria-label={t.allTags} className={selectClass} value={filters.tag || ''}
-          onChange={(e) => setFilters(prev => ({...prev, tag: e.target.value || null}))}>
-          <option value="">{t.allTags}</option>
-          {uniqueTags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+        <select aria-label={t.allPlaces} className={selectClass} value={filters.location || ''}
+          onChange={(e) => setFilters(prev => ({...prev, location: e.target.value || null}))}>
+          <option value="">{t.allPlaces}</option>
+          {uniqueLocations.map(place => <option key={place} value={place}>{place}</option>)}
         </select>
-        <Filter size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
+        <MapPin size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
+      </div>
+      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
+        {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
+          {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
+          <input type="number" inputMode="numeric" min={1800} max={2100} step={1}
+            aria-label={field === 'startDate' ? t.yearFrom : t.yearTo} placeholder={field === 'startDate' ? t.yearFrom : t.yearTo}
+            value={filters[field]} onChange={(e) => setFilters(prev => ({...prev, [field]: e.target.value.slice(0, 4)}))}
+            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none sm:h-9 sm:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+        </React.Fragment>)}
       </div>
     </>
   );

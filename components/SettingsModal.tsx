@@ -165,7 +165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                         <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Verná obnova tvárí, kompozície a prirodzených farieb.' : 'Conservative restoration of faces, composition and natural colors.'}</p>
                     </div>
                     <div>
-                        <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Popisy a značky' : 'Captions and tags'}</p>
+                        <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Popisy' : 'Captions'}</p>
                         <p className="text-slate-400">{GEMINI_MODELS.analysis}</p>
                         <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Záložný model pri nedostupnosti: ' : 'Fallback when unavailable: '}{GEMINI_MODELS.analysisFallback}</p>
                     </div>
