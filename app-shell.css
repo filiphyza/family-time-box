@@ -51,3 +51,12 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 @media (min-width: 640px) { .rk-gallery { --main-px: 24px; --main-pt: 32px; } }
 @media (min-width: 1024px) { .rk-gallery { --main-px: 32px; } }
 .rk-titleband { padding-bottom: 18px; }
+
+/* Gallery hero action: a round Play beside the page title (like a music player's), filled in ink so it
+   does not compete with the red Upload button; on Plate it turns cream. Disabled stays visible, greyed. */
+.rk-hero-play { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 9999px;
+  background: var(--ink); color: var(--paper); box-shadow: var(--shadow-card); transition: background-color .2s var(--ease); }
+.rk-hero-play svg { transform: translateX(2px); }
+.rk-hero-play:hover { background: var(--ink-mid); }
+.rk-hero-play[aria-disabled="true"] { background: rgb(var(--rk-ink) / .25); color: var(--paper); box-shadow: none; cursor: not-allowed; }
+@media (max-width: 639px) { .rk-hero-play { width: 44px; height: 44px; } }

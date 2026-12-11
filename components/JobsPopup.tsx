@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ListTodo, X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import type { Language } from '../types';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
 import type { useBackgroundPhotoSimilarity } from '../hooks/useBackgroundPhotoSimilarity';
@@ -15,13 +15,17 @@ export interface PhotoSimilarityJob {
   skipped: number;
 }
 
-export const JobsButton: React.FC<{ language: Language; onClick: () => void; expanded: boolean }> = ({ language, onClick, expanded }) => (
-  <button type="button" onClick={onClick} title={translations[language].jobs} aria-label={translations[language].jobs}
+// Background AI work (face recognition, photo similarity): sparkles, with a pulsing dot while it runs.
+export const JobsButton: React.FC<{ language: Language; onClick: () => void; expanded: boolean; active?: boolean }> = ({ language, onClick, expanded, active = false }) => {
+  const t = translations[language];
+  const label = active ? `${t.jobs} · ${t.jobsRunning}` : t.jobs;
+  return <button type="button" onClick={onClick} title={label} aria-label={t.jobs} aria-description={active ? t.jobsRunning : undefined}
     aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? 'jobs-popup' : undefined}
-    className="inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink sm:h-10 sm:w-10">
-    <ListTodo size={20} strokeWidth={1.5} aria-hidden="true" />
-  </button>
-);
+    className="relative inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink sm:h-10 sm:w-10">
+    <Sparkles size={20} strokeWidth={1.5} aria-hidden="true" />
+    {active && <span aria-hidden="true" className="absolute right-2 top-2 h-2 w-2 rounded-full bg-river-ink motion-safe:animate-pulse" />}
+  </button>;
+};
 
 interface JobsPopupProps {
   language: Language;
@@ -78,7 +82,7 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
     } }}
     className="fixed inset-auto right-4 top-[calc(var(--header-height)+8px)] m-0 max-h-[calc(100dvh-6rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto border border-hairline bg-paper p-0 text-ink shadow-float backdrop:bg-[var(--scrim)] sm:right-6 lg:right-8">
     <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-      <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><ListTodo size={20} aria-hidden="true" />{t.jobs}</h2>
+      <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><Sparkles size={20} aria-hidden="true" />{t.jobs}</h2>
       <button type="button" onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sepia-400"><X size={20} aria-hidden="true" /></button>
     </div>
     <div className="space-y-4 p-5">

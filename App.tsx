@@ -11,7 +11,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Play, Users, Filter, MapPin, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { Search, LayoutGrid, PlusCircle, Play, Users, Filter, MapPin, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -616,13 +616,8 @@ const App: React.FC = () => {
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
-            {viewMode === 'gallery' && (
-              <button type="button" onClick={() => setSlideshowIds(filteredPhotos.map(photo => photo.id))} className={`${iconButton} app-play`}
-                title={t.playSlideshow} aria-label={t.playSlideshow} disabled={filteredPhotos.length === 0}>
-                <Play size={20} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            )}
-            <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs} />
+            <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
+              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
@@ -630,13 +625,6 @@ const App: React.FC = () => {
               <button type="button" onClick={handleSignOut} className={iconButton}
                 title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress) || treeSaving}>
                 <LogOut size={20} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            )}
-            {deferredPrompt && (
-              <button type="button" onClick={handleInstallClick} title={t.installDesc}
-                className="app-install ml-2 hidden items-center gap-2 rounded border border-edge bg-paper px-3 py-1.5 text-sm font-semibold text-ink-soft transition-colors hover:border-ink hover:text-ink md:inline-flex">
-                <Download size={16} strokeWidth={1.5} aria-hidden="true" />
-                {t.installApp}
               </button>
             )}
           </div>
@@ -716,12 +704,20 @@ const App: React.FC = () => {
         ) : (
           <div className="rk-gallery">
             <div className="rk-titleband flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+              <div className="flex min-w-0 items-center gap-4 sm:gap-5">
+              {/* Play: the gallery's hero action, a slideshow of the photos the filters show */}
+              <button type="button" className="rk-hero-play" aria-label={t.playSlideshow}
+                title={filteredPhotos.length ? t.playSlideshow : t.playNoPhotos} aria-disabled={filteredPhotos.length === 0}
+                onClick={() => { if (filteredPhotos.length) setSlideshowIds(filteredPhotos.map(photo => photo.id)); }}>
+                <Play size={22} fill="currentColor" strokeWidth={1.5} aria-hidden="true" />
+              </button>
               <div className="rk-titleblock">
                 {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
                   {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
+              </div>
               </div>
               <div className="ml-auto flex items-center gap-4 sm:gap-6">
                 <button

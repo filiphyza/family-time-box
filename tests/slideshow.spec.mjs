@@ -86,3 +86,13 @@ test('seconds per photo is a setting, 10 by default', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Configuration', exact: true }).click();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ancestry-lens-settings')).slideSeconds)).toBe(15);
 });
+
+test('Play is greyed out with an explanation when no photo matches', async ({ page }) => {
+  await seed(page);
+  await page.getByPlaceholder('Search memories, people, places...').fill('nothing matches this');
+  const play = page.getByRole('button', { name: 'Play slideshow', exact: true });
+  await expect(play).toHaveAttribute('aria-disabled', 'true');
+  await expect(play).toHaveAttribute('title', 'No photos to play. Upload some, or clear the filters.');
+  await play.click({ force: true }); // aria-disabled keeps it focusable with its tooltip; clicking does nothing
+  await expect(page.getByRole('dialog', { name: 'Slideshow', exact: true })).toHaveCount(0);
+});
