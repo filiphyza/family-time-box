@@ -1,0 +1,422 @@
+import type { FaceTag, FamilyTreeData, FamilyTreePerson } from '../../types';
+import { getFamilyRelationshipLabels } from '../../utils/familyRelationships';
+import { getFamilyMaidenNames, personNameKey } from '../../utils/people';
+import { getPersonLocations } from '../../utils/familyTree';
+import { isPartialDate } from '../../utils/partialDates';
+import { comparePhotoDates } from '../../utils/photoDates';
+import type { ArchivePhoto } from './archive';
+
+/**
+ * Pure read-only views over the archive. Everything the tools return is built here so it can be
+ * tested without a data source. Conventions carried over from the app:
+ * - Values the AI suggested (violet in the app) are reported separately and never mixed with
+ *   confirmed data, because the family has not checked them.
+ * - Dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; '' means unknown.
+ * - Relationship titles are seen from the tree's starting person (the archive owner).
+ */
+
+// ---------- small helpers ----------
+
+export const fold = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
+
+const dateRange = (value: string | undefined): [number, number] | null => {
+  if (!value || value.startsWith('--') || !isPartialDate(value)) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month || 12, 0)).getUTCDate();
+  return [year * 10000 + (month || 1) * 100 + (day || 1), year * 10000 + (month || 12) * 100 + (day || (month ? lastDay : 31))];
+};
+
+export const parseDateFilter = (value: string | undefined, label: string): [number, number] | null => {
+  if (!value) return null;
+  const range = dateRange(value);
+  if (!range) throw new Error(`${label} must be YYYY, YYYY-MM or YYYY-MM-DD (got "${value}").`);
+  return range;
+};
+
+const suggestedFaceTag = (tag: FaceTag) => tag.aiSuggested === true;
+
+/** Names on the photo that a person confirmed (an AI tag that introduced a name does not count). */
+export const confirmedPeople = (photo: ArchivePhoto): string[] => {
+  const tentative = new Set(photo.faceTags.filter(tag => suggestedFaceTag(tag) && tag.aiAddedPerson).map(tag => personNameKey(tag.name)));
+  const confirmedTagged = new Set(photo.faceTags.filter(tag => !suggestedFaceTag(tag)).map(tag => personNameKey(tag.name)));
+  return photo.people.filter(name => !tentative.has(personNameKey(name)) || confirmedTagged.has(personNameKey(name)));
+};
+
+export const suggestedPeople = (photo: ArchivePhoto): string[] => {
+  const confirmed = new Set(confirmedPeople(photo).map(personNameKey));
+  const names = photo.faceTags.filter(suggestedFaceTag).map(tag => tag.name).filter(name => !confirmed.has(personNameKey(name)));
+  return [...new Map(names.map(name => [personNameKey(name), name])).values()];
+};
+
+const unnamedFaceCount = (photo: ArchivePhoto) =>
+  Math.max(0, (photo.detectedFaceCount ?? 0) - photo.faceTags.filter(tag => !suggestedFaceTag(tag)).length);
+
+const hasPendingSuggestions = (photo: ArchivePhoto) =>
+  photo.faceTags.some(suggestedFaceTag) || !!photo.aiMetadata?.dateOfPhoto || !!photo.aiMetadata?.location;
+
+const truncate = (value: string, length: number) => value.length > length ? `${value.slice(0, length - 1).trimEnd()}…` : value;
+
+export interface PersonResolver {
+  tree: FamilyTreeData;
+  byId: Map<string, FamilyTreePerson>;
+  find(reference: string): FamilyTreePerson | undefined;
+  photoIsOf(photo: ArchivePhoto, person: { id?: string; name: string }, includeSuggested?: boolean): boolean;
+}
+
+export const personResolver = (tree: FamilyTreeData): PersonResolver => {
+  const byId = new Map(tree.people.map(person => [person.id, person]));
+  const byName = new Map(tree.people.map(person => [personNameKey(person.name), person]));
+  const byFolded = new Map(tree.people.map(person => [fold(person.name), person]));
+  return {
+    tree, byId,
+    find(reference) {
+      const value = reference.trim();
+      return byId.get(value) || byName.get(personNameKey(value)) || byFolded.get(fold(value));
+    },
+    photoIsOf(photo, person, includeSuggested = false) {
+      const key = personNameKey(person.name);
+      const tags = photo.faceTags.filter(tag => includeSuggested || !suggestedFaceTag(tag));
+      if (person.id && tags.some(tag => tag.personId === person.id)) return true;
+      if (tags.some(tag => personNameKey(tag.name) === key)) return true;
+      const names = includeSuggested ? photo.people : confirmedPeople(photo);
+      return names.some(name => personNameKey(name) === key);
+    },
+  };
+};
+
+// ---------- photos ----------
+
+export interface PhotoSummary {
+  id: string;
+  date: string;
+  location?: string;
+  description?: string;
+  people: string[];
+  suggestedPeople?: string[];
+  tags?: string[];
+  fileName: string;
+  hasRestoredVersion: boolean;
+}
+
+export const summarizePhoto = (photo: ArchivePhoto): PhotoSummary => {
+  const suggested = suggestedPeople(photo);
+  return {
+    id: photo.id,
+    date: photo.dateOfPhoto || 'unknown',
+    ...(photo.location ? { location: photo.location } : {}),
+    ...(photo.description ? { description: truncate(photo.description, 240) } : {}),
+    people: confirmedPeople(photo),
+    ...(suggested.length ? { suggestedPeople: suggested } : {}),
+    ...(photo.tags.length ? { tags: photo.tags } : {}),
+    fileName: photo.fileName,
+    hasRestoredVersion: !!photo.restoredUrl,
+  };
+};
+
+export interface PhotoSearch {
+  text?: string;
+  person?: string;
+  tag?: string;
+  location?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  undated?: boolean;
+  withoutPeople?: boolean;
+  withUnnamedFaces?: boolean;
+  withPendingSuggestions?: boolean;
+  sort?: 'date' | 'date_desc' | 'uploaded';
+  limit?: number;
+  offset?: number;
+}
+
+export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, search: PhotoSearch) => {
+  const resolver = personResolver(tree);
+  const from = parseDateFilter(search.dateFrom, 'dateFrom');
+  const to = parseDateFilter(search.dateTo, 'dateTo');
+  const words = search.text ? fold(search.text).split(/\s+/).filter(Boolean) : [];
+  const tag = search.tag ? fold(search.tag) : '';
+  const location = search.location ? fold(search.location) : '';
+  const person = search.person ? resolver.find(search.person) || { name: search.person } : undefined;
+
+  const matches = photos.filter(photo => {
+    if (person && !resolver.photoIsOf(photo, person)) return false;
+    if (tag && !photo.tags.some(value => fold(value) === tag)) return false;
+    if (location && !fold(photo.location || '').includes(location)) return false;
+    if (search.undated !== undefined && search.undated !== !dateRange(photo.dateOfPhoto)) return false;
+    if (from || to) {
+      const range = dateRange(photo.dateOfPhoto);
+      if (!range || (from && range[1] < from[0]) || (to && range[0] > to[1])) return false;
+    }
+    if (search.withoutPeople !== undefined && search.withoutPeople !== (confirmedPeople(photo).length === 0)) return false;
+    if (search.withUnnamedFaces !== undefined && search.withUnnamedFaces !== (unnamedFaceCount(photo) > 0)) return false;
+    if (search.withPendingSuggestions !== undefined && search.withPendingSuggestions !== hasPendingSuggestions(photo)) return false;
+    if (words.length) {
+      const haystack = fold([photo.description, photo.location, photo.fileName, photo.dateOfPhoto, ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
+      if (!words.every(word => haystack.includes(word))) return false;
+    }
+    return true;
+  });
+
+  const sort = search.sort || 'date';
+  matches.sort(sort === 'uploaded' ? (a, b) => (b.uploadDate || 0) - (a.uploadDate || 0)
+    : sort === 'date_desc' ? (a, b) => {
+      const undatedA = !dateRange(a.dateOfPhoto), undatedB = !dateRange(b.dateOfPhoto);
+      return undatedA !== undatedB ? Number(undatedA) - Number(undatedB) : -comparePhotoDates(a, b);
+    } : comparePhotoDates);
+
+  const limit = Math.min(Math.max(search.limit ?? 25, 1), 100);
+  const offset = Math.max(search.offset ?? 0, 0);
+  const page = matches.slice(offset, offset + limit);
+  return {
+    total: matches.length,
+    offset,
+    returned: page.length,
+    ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
+    ...(person && !('id' in person) ? { note: `"${search.person}" is not in the family tree; matched photo tags by name only.` } : {}),
+    photos: page.map(summarizePhoto),
+  };
+};
+
+export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
+  const resolver = personResolver(tree);
+  const faceTag = (tag: FaceTag) => {
+    const person = (tag.personId && resolver.byId.get(tag.personId)) || resolver.find(tag.name);
+    return { name: tag.name, ...(person ? { personId: person.id } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
+  };
+  const suggestions = {
+    ...(photo.faceTags.some(suggestedFaceTag) ? { faces: photo.faceTags.filter(suggestedFaceTag).map(faceTag) } : {}),
+    ...(photo.aiMetadata?.dateOfPhoto ? { date: { value: photo.aiMetadata.dateOfPhoto.value, basedOnPhotoIds: photo.aiMetadata.dateOfPhoto.sourcePhotoIds } } : {}),
+    ...(photo.aiMetadata?.location ? { location: { value: photo.aiMetadata.location.value, basedOnPhotoIds: photo.aiMetadata.location.sourcePhotoIds } } : {}),
+  };
+  return {
+    id: photo.id,
+    fileName: photo.fileName,
+    date: photo.dateOfPhoto || 'unknown',
+    location: photo.location || null,
+    description: photo.description || null,
+    people: confirmedPeople(photo).map(name => {
+      const person = resolver.find(name);
+      return person ? { name, personId: person.id } : { name };
+    }),
+    faceTags: photo.faceTags.filter(tag => !suggestedFaceTag(tag)).map(faceTag),
+    ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),
+    tags: photo.tags,
+    ...(Object.keys(suggestions).length ? { unconfirmedAiSuggestions: suggestions } : {}),
+    images: {
+      thumbnail: !!photo.thumbnailUrl,
+      restored: !!photo.restoredUrl,
+      original: !!photo.originalUrl,
+      ...(photo.thumbnailSource ? { thumbnailMadeFrom: photo.thumbnailSource } : {}),
+    },
+    uploaded: photo.uploadDate ? new Date(photo.uploadDate).toISOString().slice(0, 10) : null,
+  };
+};
+
+// ---------- people and the family tree ----------
+
+interface Kin { parents: Set<string>; children: Set<string>; partners: Set<string> }
+
+const kinship = (tree: FamilyTreeData): Map<string, Kin> => {
+  const kin = new Map(tree.people.map(person => [person.id, { parents: new Set<string>(), children: new Set<string>(), partners: new Set<string>() }]));
+  for (const family of tree.families) {
+    for (const parentId of family.parentIds) {
+      for (const childId of family.childIds) { kin.get(childId)?.parents.add(parentId); kin.get(parentId)?.children.add(childId); }
+      for (const otherId of family.parentIds) if (otherId !== parentId) kin.get(parentId)?.partners.add(otherId);
+    }
+  }
+  return kin;
+};
+
+/** Relationship of every person as seen from `viewerId` (default: the tree's starting person). */
+export const relationshipLabels = (tree: FamilyTreeData, viewerId?: string) =>
+  getFamilyRelationshipLabels(viewerId ? { ...tree, rootId: viewerId } : tree, 'en');
+
+const lifeSpan = (person: FamilyTreePerson) => ({
+  ...(person.birthDate ? { born: person.birthDate } : {}),
+  ...(person.deathDate ? { died: person.deathDate } : {}),
+});
+
+const photoCounts = (photos: ArchivePhoto[], tree: FamilyTreeData) => {
+  const resolver = personResolver(tree);
+  return new Map(tree.people.map(person => [person.id, photos.filter(photo => resolver.photoIsOf(photo, person)).length]));
+};
+
+export const listPeople = (photos: ArchivePhoto[], tree: FamilyTreeData, options: { query?: string } = {}) => {
+  const labels = relationshipLabels(tree);
+  const counts = photoCounts(photos, tree);
+  const query = options.query ? fold(options.query) : '';
+  const inTree = tree.people
+    .filter(person => !query || fold([person.name, person.maidenName, person.descriptionName].filter(Boolean).join(' ')).includes(query))
+    .map(person => ({
+      id: person.id,
+      name: person.name,
+      ...lifeSpan(person),
+      relationshipToArchiveOwner: labels.get(person.id),
+      photoCount: counts.get(person.id) || 0,
+    }))
+    .sort((a, b) => b.photoCount - a.photoCount || a.name.localeCompare(b.name));
+
+  // Names tagged on photos that have no card in the family tree.
+  const known = new Set(tree.people.map(person => personNameKey(person.name)));
+  const untracked = new Map<string, { name: string; photoCount: number }>();
+  for (const photo of photos) for (const name of confirmedPeople(photo)) {
+    const key = personNameKey(name);
+    if (known.has(key) || (query && !fold(name).includes(query))) continue;
+    const entry = untracked.get(key) || { name, photoCount: 0 };
+    entry.photoCount++;
+    untracked.set(key, entry);
+  }
+  const owner = tree.rootId ? tree.people.find(person => person.id === tree.rootId) : undefined;
+  return {
+    archiveOwner: owner ? { id: owner.id, name: owner.name } : null,
+    people: inTree,
+    taggedButNotInTree: [...untracked.values()].sort((a, b) => b.photoCount - a.photoCount || a.name.localeCompare(b.name)),
+  };
+};
+
+export const personDetail = (photos: ArchivePhoto[], tree: FamilyTreeData, reference: string, options: { relativeTo?: string; photoLimit?: number } = {}) => {
+  const resolver = personResolver(tree);
+  const person = resolver.find(reference);
+  if (!person) throw new Error(`No person "${reference}" in the family tree. Use list_people to see who is there.`);
+  const kin = kinship(tree).get(person.id)!;
+  const brief = (id: string) => {
+    const other = resolver.byId.get(id);
+    return other ? { id, name: other.name, ...lifeSpan(other) } : { id, name: '(missing)' };
+  };
+  const siblings = new Set<string>();
+  for (const parentId of kin.parents) for (const childId of kinship(tree).get(parentId)?.children || []) if (childId !== person.id) siblings.add(childId);
+
+  let relativeTo: { person: string; relationship: string } | undefined;
+  if (options.relativeTo) {
+    const viewer = resolver.find(options.relativeTo);
+    if (!viewer) throw new Error(`No person "${options.relativeTo}" in the family tree.`);
+    const label = relationshipLabels(tree, viewer.id).get(person.id) || '';
+    relativeTo = { person: viewer.name, relationship: label.replace('Not connected to you', 'Not connected') };
+  }
+
+  const theirPhotos = photos.filter(photo => resolver.photoIsOf(photo, person)).sort(comparePhotoDates);
+  const suggestedOnly = photos.filter(photo => !resolver.photoIsOf(photo, person) && resolver.photoIsOf(photo, person, true));
+  const years = theirPhotos.map(photo => dateRange(photo.dateOfPhoto)).filter(Boolean).map(range => Math.floor(range![0] / 10000));
+  const maiden = getFamilyMaidenNames(tree).get(person.id)?.display;
+  const limit = Math.min(Math.max(options.photoLimit ?? 20, 0), 100);
+
+  return {
+    id: person.id,
+    name: person.name,
+    ...(person.firstName ? { firstName: person.firstName } : {}),
+    ...(person.lastName ? { lastName: person.lastName } : {}),
+    ...(maiden ? { maidenName: maiden } : {}),
+    ...(person.descriptionName ? { nameUsedInCaptions: person.descriptionName } : {}),
+    ...lifeSpan(person),
+    ...(person.relationshipGender ? { gender: person.relationshipGender } : {}),
+    places: getPersonLocations(person),
+    relationshipToArchiveOwner: relationshipLabels(tree).get(person.id),
+    ...(relativeTo ? { relationshipAsSeenFrom: relativeTo } : {}),
+    parents: [...kin.parents].map(brief),
+    partners: [...kin.partners].map(brief),
+    siblings: [...siblings].map(brief),
+    children: [...kin.children].map(brief),
+    photos: {
+      count: theirPhotos.length,
+      ...(years.length ? { years: `${Math.min(...years)}–${Math.max(...years)}` } : {}),
+      undated: theirPhotos.length - years.length,
+      ...(suggestedOnly.length ? { unconfirmedSuggestedCount: suggestedOnly.length } : {}),
+      ...(person.avatarPhotoId ? { portraitPhotoId: person.avatarPhotoId } : {}),
+      earliestFirst: theirPhotos.slice(0, limit).map(summarizePhoto),
+    },
+  };
+};
+
+export const familyTreeView = (photos: ArchivePhoto[], tree: FamilyTreeData, options: { focus?: string; steps?: number } = {}) => {
+  const resolver = personResolver(tree);
+  const kin = kinship(tree);
+  let included = new Set(tree.people.map(person => person.id));
+  let focus: FamilyTreePerson | undefined;
+  if (options.focus) {
+    focus = resolver.find(options.focus);
+    if (!focus) throw new Error(`No person "${options.focus}" in the family tree.`);
+    const steps = Math.min(Math.max(options.steps ?? 2, 1), 10);
+    const distance = new Map([[focus.id, 0]]);
+    const queue = [focus.id];
+    for (let index = 0; index < queue.length; index++) {
+      const id = queue[index];
+      if (distance.get(id)! >= steps) continue;
+      const links = kin.get(id)!;
+      for (const next of [...links.parents, ...links.children, ...links.partners]) {
+        if (distance.has(next) || !kin.has(next)) continue;
+        distance.set(next, distance.get(id)! + 1);
+        queue.push(next);
+      }
+    }
+    included = new Set(distance.keys());
+  }
+  const labels = relationshipLabels(tree);
+  const counts = photoCounts(photos, tree);
+  const name = (id: string) => resolver.byId.get(id)?.name || id;
+  return {
+    archiveOwner: tree.rootId ? name(tree.rootId) : null,
+    ...(focus ? { focus: focus.name, steps: Math.min(Math.max(options.steps ?? 2, 1), 10) } : {}),
+    peopleCount: included.size,
+    people: tree.people.filter(person => included.has(person.id)).map(person => ({
+      id: person.id,
+      name: person.name,
+      ...lifeSpan(person),
+      relationshipToArchiveOwner: labels.get(person.id),
+      photoCount: counts.get(person.id) || 0,
+    })),
+    families: tree.families
+      .filter(family => [...family.parentIds, ...family.childIds].some(id => included.has(id)))
+      .map(family => ({ parents: family.parentIds.map(name), children: family.childIds.map(name) })),
+  };
+};
+
+// ---------- overview ----------
+
+const top = (values: string[], count: number) => {
+  const tally = new Map<string, { value: string; count: number }>();
+  for (const value of values) {
+    const key = fold(value);
+    if (!key) continue;
+    const entry = tally.get(key) || { value, count: 0 };
+    entry.count++;
+    tally.set(key, entry);
+  }
+  return [...tally.values()].sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)).slice(0, count);
+};
+
+export const archiveOverview = (photos: ArchivePhoto[], tree: FamilyTreeData, sourceDescription: string) => {
+  const decades = new Map<string, number>();
+  let earliest = Infinity, latest = -Infinity;
+  for (const photo of photos) {
+    const range = dateRange(photo.dateOfPhoto);
+    if (!range) continue;
+    const year = Math.floor(range[0] / 10000);
+    earliest = Math.min(earliest, year); latest = Math.max(latest, year);
+    const decade = `${Math.floor(year / 10) * 10}s`;
+    decades.set(decade, (decades.get(decade) || 0) + 1);
+  }
+  const undated = photos.filter(photo => !dateRange(photo.dateOfPhoto)).length;
+  const owner = tree.rootId ? tree.people.find(person => person.id === tree.rootId) : undefined;
+  return {
+    source: sourceDescription,
+    photos: photos.length,
+    familyTree: { people: tree.people.length, families: tree.families.length, archiveOwner: owner?.name ?? null },
+    dates: {
+      dated: photos.length - undated,
+      undated,
+      ...(Number.isFinite(earliest) ? { earliestYear: earliest, latestYear: latest } : {}),
+      byDecade: Object.fromEntries([...decades].sort(([a], [b]) => a.localeCompare(b))),
+    },
+    gaps: {
+      withoutPeople: photos.filter(photo => confirmedPeople(photo).length === 0).length,
+      withUnnamedFaces: photos.filter(photo => unnamedFaceCount(photo) > 0).length,
+      withoutLocation: photos.filter(photo => !photo.location).length,
+      withoutDescription: photos.filter(photo => !photo.description).length,
+      withPendingAiSuggestions: photos.filter(hasPendingSuggestions).length,
+    },
+    restored: photos.filter(photo => !!photo.restoredUrl).length,
+    topPeople: top(photos.flatMap(confirmedPeople), 15).map(({ value, count }) => ({ name: value, photos: count })),
+    topLocations: top(photos.map(photo => photo.location || ''), 15).map(({ value, count }) => ({ location: value, photos: count })),
+    topTags: top(photos.flatMap(photo => photo.tags), 15).map(({ value, count }) => ({ tag: value, photos: count })),
+  };
+};
