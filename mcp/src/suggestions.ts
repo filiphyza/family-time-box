@@ -117,7 +117,9 @@ export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: With
     const field = WITHDRAW_FIELDS[input.field];
     if (!isSuggestedValue(photo, field)) throw new Error(`There is no pending ${input.field} suggestion on this photo (it may have been confirmed or edited).`);
     if (photo.aiMetadata?.[field]?.suggestedBy !== SUGGESTED_BY) throw new Error(`That ${input.field} was suggested by the app, not by Claude; leave it to the family.`);
-    return { [field]: '', [`aiMetadata.${field}`]: undefined };
+    // Leave no empty aiMetadata map behind when this was its only entry.
+    const others = Object.keys(photo.aiMetadata || {}).filter(key => key !== field);
+    return { [field]: '', ...(others.length ? { [`aiMetadata.${field}`]: undefined } : { aiMetadata: undefined }) };
   }
   if (input.faceTagId) {
     const tag = photo.faceTags.find(candidate => candidate.id === input.faceTagId);

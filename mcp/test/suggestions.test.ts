@@ -60,7 +60,11 @@ describe('photo detail suggestions', () => {
 
   it('withdraws only Claude\'s own pending values', () => {
     const suggested = applyPatch(photo('p3'), planPhotoDetails(photo('p3'), { date: '1975' }, known).patch);
-    expect(planWithdrawFromPhoto(suggested, { field: 'date' })).toEqual({ dateOfPhoto: '', 'aiMetadata.dateOfPhoto': undefined });
+    // The only entry: the whole aiMetadata map goes, so nothing is left behind.
+    expect(planWithdrawFromPhoto(suggested, { field: 'date' })).toEqual({ dateOfPhoto: '', aiMetadata: undefined });
+    // Other entries stay.
+    const both = applyPatch(suggested, planPhotoDetails(suggested, { location: 'Senica' }, known).patch);
+    expect(planWithdrawFromPhoto(both, { field: 'date' })).toEqual({ dateOfPhoto: '', 'aiMetadata.dateOfPhoto': undefined });
     expect(() => planWithdrawFromPhoto(photo('p1'), { field: 'date' })).toThrow(/no pending date/);
     // p2's location suggestion came from the app (and is not the current value), so nothing to withdraw.
     expect(() => planWithdrawFromPhoto(photo('p2'), { field: 'location' })).toThrow(/no pending/);
