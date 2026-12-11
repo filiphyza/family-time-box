@@ -276,10 +276,9 @@
 /* Rieky v3: the canvas is the ground, cards are paper lifted off it, each topped with the colour of
    its side of the family (father's and mother's lines meet at the starting person). The title row
    shares the cover painting with the header. */
-.ft-workspace { background:rgb(var(--rk-ground)); }
+.ft-workspace { background:none; } /* the title row shows the page's faint painting; the canvas is plain ground */
 .ft-heading { background:none; }
 .ft-subheader { background:none; border-bottom:1px solid rgb(var(--rk-brace) / .6); }
-.ft-subheader .ft-heading h1 { text-shadow:var(--halo); }
 .ft-count { background:rgb(var(--rk-sky) / .3); border-color:transparent; color:var(--ink); }
 .ft-canvas { background-color:rgb(var(--rk-ground)); background-image:radial-gradient(rgb(var(--rk-brace) / .45) .9px,transparent .9px); }
 .ft-node { --branch:var(--rk-brace); --branch-tint:var(--rk-vellum); background:var(--paper); border:0; border-top:3px solid rgb(var(--branch)); padding:12px 14px 14px; box-shadow:var(--shadow-card); }
@@ -303,7 +302,6 @@
 .ft-action-primary:hover { background:rgb(var(--rk-action-hover)); border-color:rgb(var(--rk-action-hover)); color:rgb(var(--rk-on-action)); }
 @media (max-width:639px), (orientation:landscape) and (max-height:500px) and (pointer:coarse) {
   /* Phones: the controls float over the canvas, so no painted band and no clipping of their shadow. */
-  .ft-subheader.rk-painted { clip-path:none; isolation:auto; border:0; }
-  .ft-subheader > .rk-backdrop { display:none; }
+  .ft-subheader { border:0; }
   .ft-legend { display:none; }
 }

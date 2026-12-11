@@ -352,8 +352,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
         <div className={`ft-workspace ${sheetExpanded ? 'ft-sheet-expanded' : ''}`} style={{ '--ft-sheet-offset': `${sheetHeight}px` } as React.CSSProperties}
           // Fallback for browsers without overflow:clip (iOS before 16): never let the workspace scroll.
           onScroll={event => { if (event.target === event.currentTarget) event.currentTarget.scrollTo(0, 0); }}>
-          <div className="ft-subheader rk-painted">
-            <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
+          <div className="ft-subheader">
             {heading}
             <div className="ft-toolbar" role="toolbar" aria-label={t.familyTree}>
               <div className="ft-zoom-controls">

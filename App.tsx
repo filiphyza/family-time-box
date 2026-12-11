@@ -584,7 +584,7 @@ const App: React.FC = () => {
     <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
       {/* App header (Rieky v2 AppHeader): brand, underlined page tabs, quiet icon buttons */}
       <header className="app-header rk-painted sticky top-0 z-30 shrink-0">
-        <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
+        <span aria-hidden="true" className="rk-backdrop rk-backdrop-header" />
         <div className="flex h-[var(--header-height)] items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
           <button type="button" className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={() => setViewMode('gallery')} aria-label={t.appTitle}>
             <span aria-hidden="true" className="ftb-brand-symbol" />
@@ -698,8 +698,7 @@ const App: React.FC = () => {
           </div>
         ) : (
           <div className="rk-gallery">
-            <div className="rk-titleband rk-painted relative flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
-              <span aria-hidden="true" className="rk-backdrop rk-backdrop-strong" />
+            <div className="rk-titleband flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
               <div className="rk-titleblock">
                 <p className="rk-eyebrow">{archiveLabel}</p>
                 <div className="rk-title-line">
@@ -711,9 +710,9 @@ const App: React.FC = () => {
                 <button
                   type="button" role="switch" aria-checked={isEditing}
                   onClick={() => setIsEditing(current => !current)}
-                  className="rk-on-painting flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
+                  className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
                 >
-                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'} rk-switch-track`}>
+                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
                     <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
                   </span>
                   {t.editMode}
