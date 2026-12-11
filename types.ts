@@ -5,6 +5,7 @@ export interface FaceTag {
   personId?: string; // Stable family-tree identity when available.
   aiSuggested?: boolean; // Tentative until a user confirms this identity.
   aiAddedPerson?: boolean; // Whether the tentative tag also introduced the photo-level name.
+  suggestedBy?: string; // e.g. 'Claude' when proposed through the MCP connector.
   x: number; // Percentage 0-100
   y: number; // Percentage 0-100
 }
@@ -41,6 +42,8 @@ export interface PhotoSimilarityIndex {
 export interface AiMetadataValue {
   value: string;
   sourcePhotoIds: string[];
+  suggestedBy?: string; // e.g. 'Claude' when proposed through the MCP connector.
+  reason?: string; // Short evidence shown to the reviewer.
 }
 
 export interface Photo {
@@ -65,7 +68,7 @@ export interface Photo {
   
   // Automatic application is opted into only for photos uploaded in automatic mode.
   autoSuggestions?: { faces: boolean; metadata: boolean };
-  aiMetadata?: { dateOfPhoto?: AiMetadataValue; location?: AiMetadataValue };
+  aiMetadata?: { dateOfPhoto?: AiMetadataValue; location?: AiMetadataValue; description?: AiMetadataValue };
 
   // State
   isRestoring: boolean;
@@ -133,6 +136,36 @@ export interface FamilyTreeData {
   rootId: string | null;
   people: FamilyTreePerson[];
   families: FamilyTreeFamily[];
+}
+
+/** Details a suggestion may fill in; existing values are never overwritten. */
+export interface FamilyTreeSuggestionDetails {
+  birthDate?: string;
+  deathDate?: string;
+  locations?: string[];
+  maidenName?: string;
+  relationshipGender?: 'male' | 'female';
+}
+
+/**
+ * A proposed family-tree change waiting for a person to confirm or dismiss it. Suggestions live in
+ * their own store, so saving the tree never drops them and they never count as family data.
+ */
+export interface FamilyTreeSuggestion {
+  id: string;
+  kind: 'relative' | 'details';
+  personId: string; // relative: the existing person the relative attaches to; details: the person to complete.
+  relation?: 'parent' | 'spouse' | 'child'; // relative only: what `name` is to `personId`.
+  name?: string; // relative only: full name of the relative, new or already in the tree.
+  details?: FamilyTreeSuggestionDetails;
+  reason?: string;
+  sourcePhotoIds?: string[];
+  suggestedBy?: string;
+  createdAt: string;
+}
+
+export interface FamilyTreeSuggestions {
+  suggestions: FamilyTreeSuggestion[];
 }
 
 export interface PhotoDescriptionPerson {

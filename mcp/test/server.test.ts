@@ -42,11 +42,21 @@ const parsed = async (name: string, args: Record<string, unknown> = {}) => {
 };
 
 describe('MCP server', () => {
-  it('offers exactly the seven read-only tools, plus usage instructions', async () => {
+  it('offers read tools and suggestion tools, plus usage instructions', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name).sort()).toEqual(['archive_overview', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'search_photos', 'view_photo']);
-    for (const tool of tools) expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
-    expect(client.getInstructions()).toContain('read-only');
+    const readTools = ['archive_overview', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'list_tree_suggestions', 'search_photos', 'view_photo'];
+    const suggestionTools = ['suggest_face_name', 'suggest_person_details', 'suggest_photo_details', 'suggest_relative', 'withdraw_suggestion'];
+    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools].sort());
+    for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(readTools.includes(tool.name));
+    for (const tool of tools) if (tool.name.startsWith('suggest_')) expect(tool.annotations?.destructiveHint).toBe(false);
+    expect(client.getInstructions()).toContain('only ever suggestions');
+  });
+
+  it('refuses suggestions when reading an archive folder', async () => {
+    const result = await call('suggest_photo_details', { photoId: 'p3', date: '1975' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('only be saved to the hosted archive');
+    expect((await parsed('list_tree_suggestions')).suggestions).toEqual([]);
   });
 
   it('answers searches and details from the folder archive', async () => {

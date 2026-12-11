@@ -35,6 +35,16 @@ export const parseDateFilter = (value: string | undefined, label: string): [numb
 
 const suggestedFaceTag = (tag: FaceTag) => tag.aiSuggested === true;
 
+export type SuggestableField = 'dateOfPhoto' | 'location' | 'description';
+
+/** Same rule as the app: a field holds an unconfirmed AI value while it equals aiMetadata[field].value. */
+export const isSuggestedValue = (photo: ArchivePhoto, field: SuggestableField): boolean =>
+  Boolean(photo.aiMetadata?.[field]?.value && photo.aiMetadata[field]!.value === photo[field]);
+
+/** The family's own value of a field ('' while the field only holds a suggestion). */
+export const confirmedValue = (photo: ArchivePhoto, field: SuggestableField): string =>
+  isSuggestedValue(photo, field) ? '' : (photo[field] || '');
+
 /** Names on the photo that a person confirmed (an AI tag that introduced a name does not count). */
 export const confirmedPeople = (photo: ArchivePhoto): string[] => {
   const tentative = new Set(photo.faceTags.filter(tag => suggestedFaceTag(tag) && tag.aiAddedPerson).map(tag => personNameKey(tag.name)));
@@ -51,8 +61,8 @@ export const suggestedPeople = (photo: ArchivePhoto): string[] => {
 const unnamedFaceCount = (photo: ArchivePhoto) =>
   Math.max(0, (photo.detectedFaceCount ?? 0) - photo.faceTags.filter(tag => !suggestedFaceTag(tag)).length);
 
-const hasPendingSuggestions = (photo: ArchivePhoto) =>
-  photo.faceTags.some(suggestedFaceTag) || !!photo.aiMetadata?.dateOfPhoto || !!photo.aiMetadata?.location;
+export const hasPendingSuggestions = (photo: ArchivePhoto) =>
+  photo.faceTags.some(suggestedFaceTag) || (['dateOfPhoto', 'location', 'description'] as const).some(field => isSuggestedValue(photo, field));
 
 const truncate = (value: string, length: number) => value.length > length ? `${value.slice(0, length - 1).trimEnd()}…` : value;
 
@@ -89,6 +99,7 @@ export const personResolver = (tree: FamilyTreeData): PersonResolver => {
 export interface PhotoSummary {
   id: string;
   date: string;
+  hasPendingSuggestions?: boolean;
   location?: string;
   description?: string;
   people: string[];
@@ -100,11 +111,14 @@ export interface PhotoSummary {
 
 export const summarizePhoto = (photo: ArchivePhoto): PhotoSummary => {
   const suggested = suggestedPeople(photo);
+  const location = confirmedValue(photo, 'location');
+  const description = confirmedValue(photo, 'description');
   return {
     id: photo.id,
-    date: photo.dateOfPhoto || 'unknown',
-    ...(photo.location ? { location: photo.location } : {}),
-    ...(photo.description ? { description: truncate(photo.description, 240) } : {}),
+    date: confirmedValue(photo, 'dateOfPhoto') || 'unknown',
+    ...(hasPendingSuggestions(photo) ? { hasPendingSuggestions: true } : {}),
+    ...(location ? { location } : {}),
+    ...(description ? { description: truncate(description, 240) } : {}),
     people: confirmedPeople(photo),
     ...(suggested.length ? { suggestedPeople: suggested } : {}),
     ...(photo.tags.length ? { tags: photo.tags } : {}),
@@ -141,28 +155,30 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   const matches = photos.filter(photo => {
     if (person && !resolver.photoIsOf(photo, person)) return false;
     if (tag && !photo.tags.some(value => fold(value) === tag)) return false;
-    if (location && !fold(photo.location || '').includes(location)) return false;
-    if (search.undated !== undefined && search.undated !== !dateRange(photo.dateOfPhoto)) return false;
+    if (location && !fold(confirmedValue(photo, 'location')).includes(location)) return false;
+    if (search.undated !== undefined && search.undated !== !dateRange(confirmedValue(photo, 'dateOfPhoto'))) return false;
     if (from || to) {
-      const range = dateRange(photo.dateOfPhoto);
+      const range = dateRange(confirmedValue(photo, 'dateOfPhoto'));
       if (!range || (from && range[1] < from[0]) || (to && range[0] > to[1])) return false;
     }
     if (search.withoutPeople !== undefined && search.withoutPeople !== (confirmedPeople(photo).length === 0)) return false;
     if (search.withUnnamedFaces !== undefined && search.withUnnamedFaces !== (unnamedFaceCount(photo) > 0)) return false;
     if (search.withPendingSuggestions !== undefined && search.withPendingSuggestions !== hasPendingSuggestions(photo)) return false;
     if (words.length) {
-      const haystack = fold([photo.description, photo.location, photo.fileName, photo.dateOfPhoto, ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
+      const haystack = fold([confirmedValue(photo, 'description'), confirmedValue(photo, 'location'), photo.fileName, confirmedValue(photo, 'dateOfPhoto'), ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
       if (!words.every(word => haystack.includes(word))) return false;
     }
     return true;
   });
 
   const sort = search.sort || 'date';
+  const byConfirmedDate = (a: ArchivePhoto, b: ArchivePhoto) => comparePhotoDates(
+    { dateOfPhoto: confirmedValue(a, 'dateOfPhoto'), uploadDate: a.uploadDate }, { dateOfPhoto: confirmedValue(b, 'dateOfPhoto'), uploadDate: b.uploadDate });
   matches.sort(sort === 'uploaded' ? (a, b) => (b.uploadDate || 0) - (a.uploadDate || 0)
     : sort === 'date_desc' ? (a, b) => {
-      const undatedA = !dateRange(a.dateOfPhoto), undatedB = !dateRange(b.dateOfPhoto);
-      return undatedA !== undatedB ? Number(undatedA) - Number(undatedB) : -comparePhotoDates(a, b);
-    } : comparePhotoDates);
+      const undatedA = !dateRange(confirmedValue(a, 'dateOfPhoto')), undatedB = !dateRange(confirmedValue(b, 'dateOfPhoto'));
+      return undatedA !== undatedB ? Number(undatedA) - Number(undatedB) : -byConfirmedDate(a, b);
+    } : byConfirmedDate);
 
   const limit = Math.min(Math.max(search.limit ?? 25, 1), 100);
   const offset = Math.max(search.offset ?? 0, 0);
@@ -183,23 +199,35 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     const person = (tag.personId && resolver.byId.get(tag.personId)) || resolver.find(tag.name);
     return { name: tag.name, ...(person ? { personId: person.id } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
   };
-  const suggestions = {
-    ...(photo.faceTags.some(suggestedFaceTag) ? { faces: photo.faceTags.filter(suggestedFaceTag).map(faceTag) } : {}),
-    ...(photo.aiMetadata?.dateOfPhoto ? { date: { value: photo.aiMetadata.dateOfPhoto.value, basedOnPhotoIds: photo.aiMetadata.dateOfPhoto.sourcePhotoIds } } : {}),
-    ...(photo.aiMetadata?.location ? { location: { value: photo.aiMetadata.location.value, basedOnPhotoIds: photo.aiMetadata.location.sourcePhotoIds } } : {}),
+  const suggestedField = (field: SuggestableField) => {
+    if (!isSuggestedValue(photo, field)) return undefined;
+    const value = photo.aiMetadata![field]!;
+    return { value: value.value, basedOnPhotoIds: value.sourcePhotoIds, ...(value.suggestedBy ? { suggestedBy: value.suggestedBy } : {}), ...(value.reason ? { reason: value.reason } : {}) };
   };
+  const date = suggestedField('dateOfPhoto'), location = suggestedField('location'), description = suggestedField('description');
+  const suggestions = {
+    ...(photo.faceTags.some(suggestedFaceTag) ? { faces: photo.faceTags.filter(suggestedFaceTag).map(tag => ({ faceTagId: tag.id, ...faceTag(tag), ...(tag.suggestedBy ? { suggestedBy: tag.suggestedBy } : {}) })) } : {}),
+    ...(date ? { date } : {}),
+    ...(location ? { location } : {}),
+    ...(description ? { description } : {}),
+  };
+  const named = photo.faceTags.filter(tag => !suggestedFaceTag(tag));
+  const unnamedFaces = (photo.detectedFaces || [])
+    .filter(face => !photo.faceTags.some(tag => tag.x >= face.x && tag.x <= face.x + face.width && tag.y >= face.y && tag.y <= face.y + face.height))
+    .map(face => ({ faceId: face.id, centre: { xPercent: Math.round(face.x + face.width / 2), yPercent: Math.round(face.y + face.height / 2) }, sizePercent: Math.round(Math.max(face.width, face.height)) }));
   return {
     id: photo.id,
     fileName: photo.fileName,
-    date: photo.dateOfPhoto || 'unknown',
-    location: photo.location || null,
-    description: photo.description || null,
+    date: confirmedValue(photo, 'dateOfPhoto') || 'unknown',
+    location: confirmedValue(photo, 'location') || null,
+    description: confirmedValue(photo, 'description') || null,
     people: confirmedPeople(photo).map(name => {
       const person = resolver.find(name);
       return person ? { name, personId: person.id } : { name };
     }),
-    faceTags: photo.faceTags.filter(tag => !suggestedFaceTag(tag)).map(faceTag),
+    faceTags: named.map(faceTag),
     ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),
+    ...(unnamedFaces.length ? { facesWithoutTag: unnamedFaces } : {}),
     tags: photo.tags,
     ...(Object.keys(suggestions).length ? { unconfirmedAiSuggestions: suggestions } : {}),
     images: {
@@ -296,7 +324,7 @@ export const personDetail = (photos: ArchivePhoto[], tree: FamilyTreeData, refer
 
   const theirPhotos = photos.filter(photo => resolver.photoIsOf(photo, person)).sort(comparePhotoDates);
   const suggestedOnly = photos.filter(photo => !resolver.photoIsOf(photo, person) && resolver.photoIsOf(photo, person, true));
-  const years = theirPhotos.map(photo => dateRange(photo.dateOfPhoto)).filter(Boolean).map(range => Math.floor(range![0] / 10000));
+  const years = theirPhotos.map(photo => dateRange(confirmedValue(photo, 'dateOfPhoto'))).filter(Boolean).map(range => Math.floor(range![0] / 10000));
   const maiden = getFamilyMaidenNames(tree).get(person.id)?.display;
   const limit = Math.min(Math.max(options.photoLimit ?? 20, 0), 100);
 
@@ -388,14 +416,14 @@ export const archiveOverview = (photos: ArchivePhoto[], tree: FamilyTreeData, so
   const decades = new Map<string, number>();
   let earliest = Infinity, latest = -Infinity;
   for (const photo of photos) {
-    const range = dateRange(photo.dateOfPhoto);
+    const range = dateRange(confirmedValue(photo, 'dateOfPhoto'));
     if (!range) continue;
     const year = Math.floor(range[0] / 10000);
     earliest = Math.min(earliest, year); latest = Math.max(latest, year);
     const decade = `${Math.floor(year / 10) * 10}s`;
     decades.set(decade, (decades.get(decade) || 0) + 1);
   }
-  const undated = photos.filter(photo => !dateRange(photo.dateOfPhoto)).length;
+  const undated = photos.filter(photo => !dateRange(confirmedValue(photo, 'dateOfPhoto'))).length;
   const owner = tree.rootId ? tree.people.find(person => person.id === tree.rootId) : undefined;
   return {
     source: sourceDescription,
@@ -410,13 +438,13 @@ export const archiveOverview = (photos: ArchivePhoto[], tree: FamilyTreeData, so
     gaps: {
       withoutPeople: photos.filter(photo => confirmedPeople(photo).length === 0).length,
       withUnnamedFaces: photos.filter(photo => unnamedFaceCount(photo) > 0).length,
-      withoutLocation: photos.filter(photo => !photo.location).length,
-      withoutDescription: photos.filter(photo => !photo.description).length,
+      withoutLocation: photos.filter(photo => !confirmedValue(photo, 'location')).length,
+      withoutDescription: photos.filter(photo => !confirmedValue(photo, 'description')).length,
       withPendingAiSuggestions: photos.filter(hasPendingSuggestions).length,
     },
     restored: photos.filter(photo => !!photo.restoredUrl).length,
     topPeople: top(photos.flatMap(confirmedPeople), 15).map(({ value, count }) => ({ name: value, photos: count })),
-    topLocations: top(photos.map(photo => photo.location || ''), 15).map(({ value, count }) => ({ location: value, photos: count })),
+    topLocations: top(photos.map(photo => confirmedValue(photo, 'location')), 15).map(({ value, count }) => ({ location: value, photos: count })),
     topTags: top(photos.flatMap(photo => photo.tags), 15).map(({ value, count }) => ({ tag: value, photos: count })),
   };
 };

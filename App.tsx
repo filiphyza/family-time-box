@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
+import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FamilyTreeSuggestion, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
+import { applyTreeSuggestion } from './utils/treeSuggestions';
 import { FamilyTree } from './components/FamilyTree';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
@@ -33,6 +34,7 @@ const App: React.FC = () => {
   const familyTreeRef = useRef(familyTree);
   familyTreeRef.current = familyTree;
   const [treeLoadError, setTreeLoadError] = useState(false);
+  const [treeSuggestions, setTreeSuggestions] = useState<FamilyTreeSuggestion[]>([]);
   const [treeSaving, setTreeSaving] = useState(false);
   const loadVersion = useRef(0);
   const renderedArchiveVersion = loadVersion.current;
@@ -118,6 +120,7 @@ const App: React.FC = () => {
     setIsLoading(true);
     setFamilyTree(null);
     setTreeLoadError(false);
+    setTreeSuggestions([]);
     try {
         // If filesystem, we might not be connected yet (e.g. reload)
         const settings = storageService.getSettings();
@@ -137,8 +140,8 @@ const App: React.FC = () => {
         } else setCloudEmail(null);
         setCloudGate(null);
 
-        const [photoResult, treeResult] = await Promise.allSettled([
-          storageService.loadPhotos(), storageService.loadFamilyTree(),
+        const [photoResult, treeResult, suggestionResult] = await Promise.allSettled([
+          storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(),
         ]);
         if (version !== loadVersion.current) return;
         if (photoResult.status === 'fulfilled') {
@@ -157,6 +160,9 @@ const App: React.FC = () => {
         }
         if (treeResult.status === 'fulfilled') setFamilyTree(treeResult.value);
         else { setTreeLoadError(true); console.error('Failed to load family tree', treeResult.reason); }
+        // Suggestions are optional: failing to read them must not hide the tree.
+        if (suggestionResult.status === 'fulfilled') setTreeSuggestions(suggestionResult.value.suggestions);
+        else console.error('Failed to load family tree suggestions', suggestionResult.reason);
     } catch (e) {
         console.error("Failed to load photos", e);
     } finally {
@@ -272,6 +278,10 @@ const App: React.FC = () => {
         updated.aiMetadata = { ...updated.aiMetadata };
         if (previous.dateOfPhoto !== updated.dateOfPhoto) delete updated.aiMetadata.dateOfPhoto;
         if (previous.location !== updated.location) delete updated.aiMetadata.location;
+      }
+      if (previous.description !== updated.description && updated.aiMetadata?.description) {
+        updated.aiMetadata = { ...updated.aiMetadata };
+        delete updated.aiMetadata.description;
       }
     }
     if (previous && displaySource(previous) !== displaySource(updated)) {
@@ -451,6 +461,18 @@ const App: React.FC = () => {
       await storageService.saveFamilyTree(next);
       setFamilyTree(next);
     } finally { setTreeSaving(false); }
+  };
+
+  // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
+  const handleTreeSuggestion = async (suggestion: FamilyTreeSuggestion, confirm: boolean) => {
+    if (confirm) {
+      if (!familyTree) return;
+      await handleTreeSave(applyTreeSuggestion(familyTree, suggestion));
+    }
+    const latest = await storageService.loadTreeSuggestions();
+    const remaining = latest.suggestions.filter(item => item.id !== suggestion.id);
+    await storageService.saveTreeSuggestions({ suggestions: remaining });
+    setTreeSuggestions(remaining);
   };
 
   const handlePersonSave = async (next: FamilyTreeData, personId: string) => {
@@ -686,7 +708,7 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : familyTree ? (
-            <FamilyTree archiveLabel={archiveLabel} tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} />
+            <FamilyTree archiveLabel={archiveLabel} tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} suggestions={treeSuggestions} onSuggestion={handleTreeSuggestion} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'upload' ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">

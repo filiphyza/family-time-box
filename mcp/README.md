@@ -1,7 +1,8 @@
 # Family Time Box MCP connector
 
-A local [MCP](https://modelcontextprotocol.io) server that lets Claude **read** the family archive:
-search photos, look at them, and explore people and the family tree. It cannot change anything.
+A local [MCP](https://modelcontextprotocol.io) server that lets Claude read the family archive
+(search photos, look at them, explore people and the family tree) and **suggest** additions.
+Suggestions never change family data. They wait for a person to confirm or dismiss them in the app.
 
 ## Set up
 
@@ -15,6 +16,7 @@ From the app folder (`ancestrylens-app`):
    ```
 
    It only saves the sign-in if that account can read the archive (it must be on the family allowlist).
+   Suggestions are written as this account, so the family allowlist and Firestore rules apply to them.
    The sign-in is stored in `%USERPROFILE%\.family-time-box-mcp\credentials.json`. Treat that file like a password.
    Delete it to sign the connector out.
 
@@ -46,6 +48,8 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 
 ## Tools
 
+### Reading
+
 | Tool | What it does |
 |---|---|
 | `archive_overview` | Totals, photos per decade, gaps (undated, no people, unnamed faces), top people, places and tags |
@@ -55,11 +59,41 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `list_people` | Family tree people with relationships to the archive owner and photo counts, plus names tagged but not in the tree |
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |
 | `get_family_tree` | The tree as people and families, optionally only near one person |
+| `list_tree_suggestions` | Family-tree suggestions waiting for review |
+
+### Suggesting
+
+| Tool | What it does | Where the family reviews it |
+|---|---|---|
+| `suggest_photo_details` | Date, place and/or description (caption) for a photo | Photo editor: violet "AI suggested" box with Confirm |
+| `suggest_face_name` | Who a face is (a detected face from `get_photo`, or x/y) | Photo editor: dashed name chip with Confirm, or × to remove |
+| `suggest_relative` | Add a parent, spouse or child (new or existing person) | Family tree: **Suggestions** button → Confirm / Dismiss |
+| `suggest_person_details` | Birth/death dates, places, maiden name, gender | Family tree: **Suggestions** button → Confirm / Dismiss |
+| `withdraw_suggestion` | Takes back one of Claude's own pending suggestions | — |
+
+Safety rules, enforced by the connector:
+
+- A suggestion only fills an empty field or replaces another unconfirmed suggestion. Anything the family entered
+  or confirmed is never changed. A tree detail that differs from an existing one is refused.
+- Photo suggestions use the app's existing AI markers (`aiMetadata`, `aiSuggested` face tags), with
+  `suggestedBy: "Claude"` and an optional reason. Until confirmed they are not reported as facts, and they are not used as evidence.
+- Tree suggestions are kept in their own record (Firestore `archive/treeSuggestions`), never inside the tree, so a tree save
+  cannot lose them and they cannot be mistaken for family data. They are checked against the tree when made and again
+  when confirmed. One that no longer fits is shown with the reason and can only be dismissed.
+- Every write changes only its own fields, and only if the record has not changed since it was read; otherwise it reads again and
+  re-checks. Before each write, the record as it was is appended to `%USERPROFILE%\.family-time-box-mcp\backups\<date>.jsonl`.
+- `withdraw_suggestion` only removes Claude's own pending suggestions.
+- Suggestions can only be saved to the hosted archive. With `--folder`, the suggestion tools refuse.
+
+The app loads data when it opens, so reload it to see new suggestions. A tab that was opened before a photo
+suggestion arrived still has the old copy of that photo. Editing the same photo there saves that copy and drops
+the suggestion (nothing confirmed is lost). Suggested captions and the tree's Suggestions
+button need an app build that includes them. The older live site shows a suggested caption as ordinary text.
 
 ## Data sources
 
 - **Default: the hosted archive** (Firebase). The server uses the Firestore REST API with your own sign-in,
-  so `firestore.rules` decide access, exactly as in the app. It only makes GET requests.
+  so `firestore.rules` decide access, exactly as in the app. Reads are GET requests. Suggestions are conditional PATCHes of named fields.
   It never downloads the scene fingerprints. Face embeddings are dropped before anything reaches Claude.
 - **A folder archive**, for offline use or testing: `--folder <path>` or `FTB_ARCHIVE_FOLDER`. This is the folder
   chosen in the app's folder storage mode, the one that holds `ancestry_db.json`.
@@ -70,7 +104,8 @@ Data is cached for 60 seconds, so edits made in the app show up within a minute.
 ## Development
 
 ```powershell
-npm run mcp:test    # vitest: queries, Firestore decoding and auth, the server end to end over MCP
+npm run mcp:test    # vitest: queries, suggestion rules, Firestore reads/writes (against a fake Firestore), the server over MCP
+npx playwright test tests/connector-suggestions.spec.mjs   # the app's review UI for captions and tree suggestions
 npm run mcp:build   # bundles mcp/src (and the app utils it reuses) into mcp/dist/server.mjs
 ```
 

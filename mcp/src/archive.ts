@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { FamilyTreeData, Photo } from '../../types';
+import type { FamilyTreeData, FamilyTreeSuggestions, Photo } from '../../types';
 import { emptyFamilyTree, validateFamilyTree } from '../../utils/familyTree';
 
 /**
@@ -8,20 +8,37 @@ import { emptyFamilyTree, validateFamilyTree } from '../../utils/familyTree';
  * face embeddings and scene fingerprints. Those are large, useless to a language model
  * and biometric, so they never leave the data source.
  */
+export interface DetectedFaceBox { id: string; x: number; y: number; width: number; height: number } // Percent of the image.
+
 export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'isRestoring'> & {
   detectedFaceCount?: number; // Faces the on-device detector found, named or not.
+  detectedFaces?: DetectedFaceBox[]; // Their boxes; the embeddings are dropped.
 };
 
 export type ImageVariant = 'thumbnail' | 'restored' | 'original';
 
 export interface ArchiveImage { data: Buffer; mimeType: string }
 
-/** Where the archive comes from. Every source is read-only in phase 1. */
+/** Field paths (dots for nested fields) to new values; `undefined` deletes the field. */
+export type FieldPatch = Record<string, unknown>;
+
+/**
+ * Writes suggestions. Each update reads the current record, lets `plan` decide the change, and
+ * writes only those fields, and only if nobody changed the record in between (else it retries).
+ */
+export interface SuggestionWriter {
+  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch): Promise<{ before: ArchivePhoto; patch: FieldPatch }>;
+  loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
+  updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
+}
+
+/** Where the archive comes from. Only sources with a `writer` accept suggestions. */
 export interface ArchiveSource {
   readonly description: string;
   loadPhotos(): Promise<ArchivePhoto[]>;
   loadFamilyTree(): Promise<FamilyTreeData>;
   loadImage(reference: string): Promise<ArchiveImage>;
+  readonly writer?: SuggestionWriter;
 }
 
 export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {
@@ -33,7 +50,10 @@ export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {
   photo.description = typeof photo.description === 'string' ? photo.description : '';
   photo.dateOfPhoto = typeof photo.dateOfPhoto === 'string' ? photo.dateOfPhoto : '';
   const faces = (faceRecognition as Photo['faceRecognition'])?.faces;
-  if (Array.isArray(faces)) photo.detectedFaceCount = faces.length;
+  if (Array.isArray(faces)) {
+    photo.detectedFaceCount = faces.length;
+    photo.detectedFaces = faces.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
+  }
   return photo;
 };
 
@@ -106,4 +126,7 @@ export class CachedArchive {
   }
 
   loadImage(reference: string) { return this.source.loadImage(reference); }
+
+  /** Forget cached data, e.g. before planning a write or after one. */
+  invalidate() { this.photos = undefined; this.tree = undefined; }
 }

@@ -9,13 +9,18 @@ import { FirestoreSource } from './firestoreSource';
 import { FolderSource } from './folderSource';
 import { runLogin } from './login';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
+import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
+import { describeTreeSuggestion, treeSuggestionProblem } from '../../utils/treeSuggestions';
 
-const VERSION = '1.0.0';
+const VERSION = '2.0.0';
 /** Images above this size are not sent; Claude's image input limit is about 5 MB after base64. */
 export const MAX_IMAGE_BYTES = 3_750_000;
 
 const INSTRUCTIONS = `Family Time Box is a private family photo archive (a Slovak family; many names, places and descriptions are in Slovak).
-This connector is read-only.
+Reading is free. Changes are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
+- Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
+- Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
+- withdraw_suggestion removes your own pending suggestions if you were wrong.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
 - Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
@@ -25,6 +30,7 @@ This connector is read-only.
 export const createServer = (archive: () => Promise<CachedArchive>) => {
   const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+  const suggests = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
   const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
   const failure = (error: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: (error as Error)?.message || String(error) }] });
   const load = async () => {
@@ -163,6 +169,156 @@ export const createServer = (archive: () => Promise<CachedArchive>) => {
     try {
       const { photos, tree } = await load();
       return json(familyTreeView(photos, tree, { focus, steps }));
+    } catch (error) { return failure(error); }
+  });
+
+  const writerFor = async () => {
+    const source = await archive();
+    const writer = source.source.writer;
+    if (!writer) throw new Error('Suggestions can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+    source.invalidate(); // Plan against fresh data.
+    return { source, writer };
+  };
+  const pendingNote = 'It now waits for the family to confirm or dismiss it in the app (reload the app to see it).';
+  const detailsShape = {
+    birthDate: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD.'),
+    deathDate: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD.'),
+    places: z.array(z.string()).optional().describe('Places associated with the person (added to existing ones).'),
+    maidenName: z.string().optional(),
+    gender: z.enum(['male', 'female']).optional().describe('Only used for relationship titles.'),
+  };
+  const evidenceShape = {
+    reason: z.string().max(500).optional().describe('Short evidence the family will see, e.g. "Same house and clothes as img304 (July 1968)".'),
+    basedOnPhotoIds: z.array(z.string()).max(20).optional().describe('Other archive photos that are the evidence.'),
+  };
+
+  server.registerTool('suggest_photo_details', {
+    title: 'Suggest photo date, place or description',
+    description: 'Proposes a date, place and/or description (caption) for a photo. Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Descriptions should follow the archive\'s language (usually Slovak) and use people\'s caption names (nameUsedInCaptions from get_person).',
+    inputSchema: {
+      photoId: z.string(),
+      date: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD; as precise as the evidence allows.'),
+      location: z.string().optional(),
+      description: z.string().max(2000).optional(),
+      ...evidenceShape,
+    },
+    annotations: suggests,
+  }, async ({ photoId, date, location, description, reason, basedOnPhotoIds }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const known = new Set((await source.loadPhotos()).map(photo => photo.id));
+      let changed: string[] = [];
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planPhotoDetails(photo, { date, location, description, reason, basedOnPhotoIds }, known);
+        changed = plan.changed;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, suggested: changed, note: pendingNote });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('suggest_face_name', {
+    title: 'Suggest who a face is',
+    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages. Use a family-tree person when possible so the tag links to their card.',
+    inputSchema: {
+      photoId: z.string(),
+      person: z.string().describe('Family-tree name or id, or a name not yet in the tree.'),
+      faceId: z.string().optional(),
+      x: z.number().min(0).max(100).optional(),
+      y: z.number().min(0).max(100).optional(),
+    },
+    annotations: suggests,
+  }, async ({ photoId, person, faceId, x, y }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const tree = await source.loadFamilyTree();
+      let tagId = '', name = '';
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planFaceName(photo, tree, { person, faceId, x, y });
+        tagId = plan.tag.id; name = plan.tag.name;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, faceTagId: tagId, name, note: pendingNote });
+    } catch (error) { return failure(error); }
+  });
+
+  const treeTool = (kind: 'relative' | 'details') => async (input: any) => {
+    try {
+      const { source, writer } = await writerFor();
+      const [tree, photos] = await Promise.all([source.loadFamilyTree(), source.loadPhotos()]);
+      const known = new Set(photos.map(photo => photo.id));
+      let suggestion: any;
+      await writer.updateTreeSuggestions(current => {
+        const plan = planTreeSuggestion(tree, current, { ...input, kind }, known);
+        suggestion = plan.suggestion;
+        return plan.next;
+      });
+      return json({ saved: true, suggestionId: suggestion.id, summary: describeTreeSuggestion(tree, suggestion, 'en'), note: pendingNote });
+    } catch (error) { return failure(error); }
+  };
+
+  server.registerTool('suggest_relative', {
+    title: 'Suggest a family-tree relative',
+    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. The suggestion waits in the tree\'s Suggestions list until confirmed.',
+    inputSchema: {
+      person: z.string().describe('Existing person (name or id) the relative attaches to.'),
+      relation: z.enum(['parent', 'spouse', 'child']).describe('What "name" is to "person".'),
+      name: z.string().describe('Full name of the relative.'),
+      ...detailsShape,
+      ...evidenceShape,
+    },
+    annotations: suggests,
+  }, treeTool('relative'));
+
+  server.registerTool('suggest_person_details', {
+    title: 'Suggest details for a person',
+    description: 'Proposes birth/death dates, places, maiden name or gender for someone in the family tree. Only fills empty details (places are added); a value that differs from an existing one is refused.',
+    inputSchema: { person: z.string().describe('Name or id.'), ...detailsShape, ...evidenceShape },
+    annotations: suggests,
+  }, treeTool('details'));
+
+  server.registerTool('list_tree_suggestions', {
+    title: 'List pending tree suggestions',
+    description: 'Family-tree suggestions waiting for review, with ids for withdraw_suggestion. (Pending photo suggestions: search_photos with withPendingSuggestions.)',
+    inputSchema: {},
+    annotations: readOnly,
+  }, async () => {
+    try {
+      const source = await archive();
+      if (!source.source.writer) return json({ suggestions: [], note: 'Tree suggestions are only kept in the hosted archive.' });
+      const [tree, current] = await Promise.all([source.loadFamilyTree(), source.source.writer.loadTreeSuggestions()]);
+      return json({ suggestions: current.suggestions.map(suggestion => ({
+        id: suggestion.id, ...describeTreeSuggestion(tree, suggestion, 'en'),
+        suggestedBy: suggestion.suggestedBy || 'unknown', createdAt: suggestion.createdAt,
+        ...(suggestion.reason ? { reason: suggestion.reason } : {}),
+        ...(treeSuggestionProblem(tree, suggestion) ? { problem: `No longer fits the tree (${treeSuggestionProblem(tree, suggestion)})` } : {}),
+      })) });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('withdraw_suggestion', {
+    title: 'Withdraw a suggestion',
+    description: 'Removes one of Claude\'s own pending suggestions: a photo field (date, location, description), a suggested face tag (faceTagId from get_photo), or a tree suggestion (id from list_tree_suggestions). Confirmed data and the app\'s own suggestions are never touched.',
+    inputSchema: {
+      photoId: z.string().optional(),
+      field: z.enum(['date', 'location', 'description']).optional(),
+      faceTagId: z.string().optional(),
+      treeSuggestionId: z.string().optional(),
+    },
+    annotations: { ...suggests, destructiveHint: true },
+  }, async ({ photoId, field, faceTagId, treeSuggestionId }) => {
+    try {
+      const { source, writer } = await writerFor();
+      if (treeSuggestionId) {
+        await writer.updateTreeSuggestions(current => planWithdrawTreeSuggestion(current, treeSuggestionId));
+        return json({ withdrawn: true, treeSuggestionId });
+      }
+      if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
+      await writer.updatePhoto(photoId, photo => planWithdrawFromPhoto(photo, { field, faceTagId }));
+      source.invalidate();
+      return json({ withdrawn: true, photoId, ...(field ? { field } : { faceTagId }) });
     } catch (error) { return failure(error); }
   });
 

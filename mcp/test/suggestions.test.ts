@@ -1,0 +1,156 @@
+import { describe, expect, it } from 'vitest';
+import { toArchivePhoto, type ArchivePhoto } from '../src/archive';
+import { confirmedValue, photoDetail, searchPhotos } from '../src/queries';
+import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY } from '../src/suggestions';
+import { applyTreeSuggestion, describeTreeSuggestion, treeSuggestionProblem, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import { emptyTreeSuggestions } from '../../utils/treeSuggestions';
+import { rawPhotos, tree } from './fixtures';
+
+const photos = () => rawPhotos.map(photo => toArchivePhoto(structuredClone(photo)));
+const photo = (id: string) => photos().find(item => item.id === id)!;
+const known = new Set(rawPhotos.map(item => item.id));
+/** Applies a patch the way Firestore would (dotted paths are nested fields). */
+const applyPatch = (target: ArchivePhoto, patch: Record<string, unknown>): ArchivePhoto => {
+  const next: any = structuredClone(target);
+  for (const [path, value] of Object.entries(patch)) {
+    const parts = path.split('.');
+    let node = next;
+    for (const part of parts.slice(0, -1)) node = node[part] ??= {};
+    if (value === undefined) delete node[parts.at(-1)!]; else node[parts.at(-1)!] = value;
+  }
+  return next;
+};
+
+describe('photo detail suggestions', () => {
+  it('fills empty fields and flags them like the app does', () => {
+    const { patch, changed } = planPhotoDetails(photo('p3'), { date: '1975', description: 'Výlet do Tatier', reason: 'Same coats as p1', basedOnPhotoIds: ['p1'] }, known);
+    expect(changed).toEqual(['date', 'description']);
+    expect(patch).toEqual({
+      dateOfPhoto: '1975', 'aiMetadata.dateOfPhoto': { value: '1975', sourcePhotoIds: ['p1'], suggestedBy: SUGGESTED_BY, reason: 'Same coats as p1' },
+      description: 'Výlet do Tatier', 'aiMetadata.description': { value: 'Výlet do Tatier', sourcePhotoIds: ['p1'], suggestedBy: SUGGESTED_BY, reason: 'Same coats as p1' },
+    });
+    const after = applyPatch(photo('p3'), patch);
+    // Read tools keep reporting it as unconfirmed.
+    expect(confirmedValue(after, 'description')).toBe('');
+    expect(photoDetail(after, tree)).toMatchObject({ description: null, date: 'unknown', unconfirmedAiSuggestions: { description: { value: 'Výlet do Tatier', suggestedBy: 'Claude' } } });
+    expect(searchPhotos([after], tree, { text: 'tatier' }).total).toBe(0);
+    expect(searchPhotos([after], tree, { withPendingSuggestions: true }).total).toBe(1);
+  });
+
+  it('never replaces what the family entered', () => {
+    expect(() => planPhotoDetails(photo('p1'), { location: 'Bratislava' }, known)).toThrow(/already has a place/);
+    expect(() => planPhotoDetails(photo('p1'), { description: 'x' }, known)).toThrow(/already has a description/);
+  });
+
+  it('may replace an unconfirmed suggestion', () => {
+    // p2's location is still the app's suggestion "Senica"? No: p2 has location Bratislava and an AI value Senica, so Bratislava is the family's.
+    const withSuggestion = applyPatch(photo('p3'), planPhotoDetails(photo('p3'), { location: 'Senica' }, known).patch);
+    const { patch } = planPhotoDetails(withSuggestion, { location: 'Skalica' }, known);
+    expect(patch.location).toBe('Skalica');
+    expect(() => planPhotoDetails(applyPatch(withSuggestion, patch), { location: 'Skalica' }, known)).toThrow(/already suggested/);
+  });
+
+  it('checks dates, evidence and empty input', () => {
+    expect(() => planPhotoDetails(photo('p3'), { date: '24.12.1995' }, known)).toThrow(/YYYY/);
+    expect(() => planPhotoDetails(photo('p3'), { date: '--05' }, known)).toThrow(/YYYY/);
+    expect(() => planPhotoDetails(photo('p3'), { location: 'x', basedOnPhotoIds: ['nope'] }, known)).toThrow(/basedOnPhotoIds/);
+    expect(() => planPhotoDetails(photo('p3'), { location: 'x', basedOnPhotoIds: ['p3'] }, known)).toThrow(/basedOnPhotoIds/);
+    expect(() => planPhotoDetails(photo('p3'), {}, known)).toThrow(/at least one/);
+  });
+
+  it('withdraws only Claude\'s own pending values', () => {
+    const suggested = applyPatch(photo('p3'), planPhotoDetails(photo('p3'), { date: '1975' }, known).patch);
+    expect(planWithdrawFromPhoto(suggested, { field: 'date' })).toEqual({ dateOfPhoto: '', 'aiMetadata.dateOfPhoto': undefined });
+    expect(() => planWithdrawFromPhoto(photo('p1'), { field: 'date' })).toThrow(/no pending date/);
+    // p2's location suggestion came from the app (and is not the current value), so nothing to withdraw.
+    expect(() => planWithdrawFromPhoto(photo('p2'), { field: 'location' })).toThrow(/no pending/);
+  });
+});
+
+describe('face name suggestions', () => {
+  it('tags a detected face, links the tree person and adds the name as tentative', () => {
+    const { patch, tag } = planFaceName(photo('p3'), tree, { person: 'palo', faceId: 'd' });
+    expect(tag).toMatchObject({ name: 'Pavol Hyža', personId: 'palo', aiSuggested: true, aiAddedPerson: true, suggestedBy: 'Claude', x: 0.5, y: 0.5 });
+    expect(patch.people).toEqual(['Pavol Hyža']);
+    const after = applyPatch(photo('p3'), patch);
+    expect(photoDetail(after, tree)).toMatchObject({ people: [], unconfirmedAiSuggestions: { faces: [{ name: 'Pavol Hyža', faceTagId: tag.id, suggestedBy: 'Claude' }] } });
+    expect(photoDetail(after, tree).facesWithoutTag).toBeUndefined();
+
+    const withdraw = planWithdrawFromPhoto(after, { faceTagId: tag.id });
+    expect(withdraw).toEqual({ faceTags: [], people: [] });
+  });
+
+  it('lists untagged detected faces for choosing one', () => {
+    // p1 has 3 detected faces with zero-size boxes at 0,0; tags sit elsewhere, so all count as untagged.
+    expect(photoDetail(photo('p1'), tree).facesWithoutTag?.[0]).toEqual({ faceId: 'a', centre: { xPercent: 1, yPercent: 1 }, sizePercent: 1 });
+  });
+
+  it('refuses duplicates and occupied spots', () => {
+    expect(() => planFaceName(photo('p1'), tree, { person: 'Filip Hyža', x: 10, y: 10 })).toThrow(/already has a face tag/);
+    expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová', x: 40.5, y: 31 })).toThrow(/Another tag/);
+    expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová', faceId: 'zzz' })).toThrow(/No detected face/);
+    expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová' })).toThrow(/faceId/);
+  });
+
+  it('keeps the name when the photo already lists the person', () => {
+    const { patch, tag } = planFaceName(photo('p4'), tree, { person: 'Teta Mária', x: 70, y: 20 });
+    expect(tag.aiAddedPerson).toBeUndefined();
+    expect(patch.people).toBeUndefined();
+  });
+});
+
+describe('family tree suggestions', () => {
+  it('queues a new relative with details, and applying it adds them', () => {
+    const { next, suggestion } = planTreeSuggestion(tree, emptyTreeSuggestions(), {
+      kind: 'relative', person: 'Pavol Hyža', relation: 'parent', name: 'Emília Hyžová', birthDate: '1905', places: ['Senica'], gender: 'female', reason: 'Named on the back of img012',
+    }, known, new Date('2026-12-12T10:00:00Z'));
+    expect(next.suggestions).toHaveLength(1);
+    expect(suggestion).toMatchObject({ kind: 'relative', personId: 'palo', relation: 'parent', name: 'Emília Hyžová', suggestedBy: 'Claude', createdAt: '2026-12-12T10:00:00.000Z' });
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová as parent of Pavol Hyža', facts: ['born: 1905', 'places: Senica', 'female'] });
+
+    const applied = applyTreeSuggestion(tree, suggestion);
+    const emilia = applied.people.find(person => person.name === 'Emília Hyžová')!;
+    expect(emilia).toMatchObject({ birthDate: '1905', locations: ['Senica'], relationshipGender: 'female' });
+    expect(applied.families.find(family => family.childIds.includes('palo'))?.parentIds).toContain(emilia.id);
+    // The original tree is untouched.
+    expect(tree.people.some(person => person.name === 'Emília Hyžová')).toBe(false);
+  });
+
+  it('completes details without overwriting', () => {
+    const { suggestion } = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'anna', birthDate: '1934', places: ['Senica'] }, known);
+    expect(applyTreeSuggestion(tree, suggestion).people.find(person => person.id === 'anna')).toMatchObject({ birthDate: '1934', locations: ['Senica'], maidenName: 'Kudláčová' });
+    expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'palo', birthDate: '1930' }, known)).toThrow(/already has a different birthDate/);
+    const places = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'palo', places: ['Bratislava'] }, known).suggestion;
+    expect(applyTreeSuggestion(tree, places).people.find(person => person.id === 'palo')?.locations).toEqual(['Senica', 'Bratislava']);
+  });
+
+  it('refuses impossible, duplicate and unknown requests', () => {
+    expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'Nobody', relation: 'child', name: 'X Y' }, known)).toThrow(/No person/);
+    // Ján already has two parents.
+    expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'jan', relation: 'parent', name: 'Third Parent' }, known)).toThrow(/parentLimit/);
+    // Pavol cannot be his own grandson's child.
+    expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'filip', relation: 'child', name: 'Pavol Hyža' }, known)).toThrow(/would not fit/);
+    const first = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'filip', relation: 'spouse', name: 'Veronika Hyžová' }, known);
+    expect(() => planTreeSuggestion(tree, first.next, { kind: 'relative', person: 'filip', relation: 'spouse', name: 'veronika hyžová' }, known)).toThrow(/already waiting/);
+    expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'filip' }, known)).toThrow(/at least one detail/);
+  });
+
+  it('reports suggestions that stopped fitting, and withdraws only Claude\'s', () => {
+    const { next, suggestion } = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'filip', relation: 'spouse', name: 'Veronika Hyžová' }, known);
+    const married = applyTreeSuggestion(tree, suggestion);
+    const rival = { ...suggestion, id: 'other', name: 'Someone Else' };
+    expect(treeSuggestionProblem(married, rival)).toBe('spouseLimit');
+    expect(planWithdrawTreeSuggestion(next, suggestion.id).suggestions).toEqual([]);
+    expect(() => planWithdrawTreeSuggestion({ suggestions: [{ ...suggestion, suggestedBy: undefined }] }, suggestion.id)).toThrow(/not made by Claude/);
+  });
+
+  it('drops malformed stored entries instead of failing', () => {
+    expect(validateTreeSuggestions({ suggestions: [
+      { id: 'a', kind: 'relative', personId: 'filip', relation: 'uncle', name: 'X' },
+      { id: 'b', kind: 'details', personId: 'filip', details: { birthDate: 'soon' } },
+      { id: 'c', kind: 'details', personId: 'filip', details: { birthDate: '1989', bogus: 1 } },
+      null,
+    ] }).suggestions.map(item => [item.id, item.details])).toEqual([['c', { birthDate: '1989' }]]);
+    expect(validateTreeSuggestions(undefined)).toEqual({ suggestions: [] });
+  });
+});

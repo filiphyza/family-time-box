@@ -1,5 +1,6 @@
 
-import { Photo, AppSettings, FirebaseConfig, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { emptyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { emptyFamilyTree, validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
 import { collectArchivePeople, personNameKey, renamePhotoPerson } from '../utils/people';
@@ -13,12 +14,16 @@ import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } 
 const SETTINGS_KEY = 'ancestry-lens-settings';
 const DB_FILENAME = 'ancestry_db.json';
 const FAMILY_TREE_FILENAME = 'ancestry_family_tree.json';
+const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 
 // --- Interfaces ---
 
 interface StorageAdapter {
   loadFamilyTree(): Promise<FamilyTreeData>;
   saveFamilyTree(tree: FamilyTreeData): Promise<void>;
+  // Pending family-tree suggestions are stored apart from the tree, so saving the tree never drops them.
+  loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
+  saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void>;
   loadPhotos(): Promise<Photo[]>;
   savePhoto(photo: Photo, replaceOriginal?: boolean): Promise<void>;
   saveThumbnail(photo: Photo): Promise<void>;
@@ -67,6 +72,25 @@ class FileSystemAdapter implements StorageAdapter {
     const handle = await this.dirHandle.getFileHandle(FAMILY_TREE_FILENAME, { create: true });
     const writable = await handle.createWritable();
     try { await writable.write(JSON.stringify(value, null, 2)); await writable.close(); }
+    catch (error) { try { await writable.abort(); } catch {} throw error; }
+  }
+
+  async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
+    if (!this.dirHandle) throw new Error('FileSystem not initialized');
+    try {
+      const handle = await this.dirHandle.getFileHandle(TREE_SUGGESTIONS_FILENAME);
+      return validateTreeSuggestions(JSON.parse(await (await handle.getFile()).text()));
+    } catch (error) {
+      if ((error as DOMException)?.name === 'NotFoundError') return emptyTreeSuggestions();
+      throw error;
+    }
+  }
+
+  async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
+    if (!this.dirHandle) throw new Error('FileSystem not initialized');
+    const handle = await this.dirHandle.getFileHandle(TREE_SUGGESTIONS_FILENAME, { create: true });
+    const writable = await handle.createWritable();
+    try { await writable.write(JSON.stringify(validateTreeSuggestions(value), null, 2)); await writable.close(); }
     catch (error) { try { await writable.abort(); } catch {} throw error; }
   }
   private dirHandle: ArchiveDirectoryHandle | null = null;
@@ -383,6 +407,17 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     await setDoc(doc(this.db, 'archive', 'familyTree'), validateFamilyTree(tree));
   }
+
+  async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    const snapshot = await getDoc(doc(this.db, 'archive', 'treeSuggestions'));
+    return snapshot.exists() ? validateTreeSuggestions(snapshot.data()) : emptyTreeSuggestions();
+  }
+
+  async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    await setDoc(doc(this.db, 'archive', 'treeSuggestions'), validateTreeSuggestions(value));
+  }
   private db: any;
   private storage: any;
   private initialized = false;
@@ -649,6 +684,19 @@ class StorageService {
     return write;
   }
 
+  public async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
+    const adapter = this.adapter;
+    await this.writeQueue;
+    return adapter.loadTreeSuggestions();
+  }
+
+  public async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
+    const adapter = this.adapter;
+    const write = this.writeQueue.then(() => adapter.saveTreeSuggestions(validateTreeSuggestions(value)));
+    this.writeQueue = write.catch(() => {});
+    return write;
+  }
+
   public async savePersonDetails(tree: FamilyTreeData, personId: string): Promise<void> {
     const adapter = this.adapter;
     const next = validateFamilyTree(tree);
@@ -729,7 +777,7 @@ class StorageService {
         }
         // A user can type the same value that AI assigned during the queued
         // save. Their explicit edit still confirms that field's provenance.
-        for (const field of ['dateOfPhoto', 'location'] as const) if ((photo[field] !== baseline[field] || photo[field] !== committed[field]) && current.aiMetadata?.[field]) {
+        for (const field of ['dateOfPhoto', 'location', 'description'] as const) if ((photo[field] !== baseline[field] || photo[field] !== committed[field]) && current.aiMetadata?.[field]) {
           current.aiMetadata = { ...current.aiMetadata };
           delete current.aiMetadata[field];
         }

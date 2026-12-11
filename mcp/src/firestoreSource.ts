@@ -1,5 +1,7 @@
-import type { FamilyTreeData } from '../../types';
-import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource } from './archive';
+import type { FamilyTreeData, FamilyTreeSuggestions } from '../../types';
+import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import { appendBackup, type BackupEntry } from './backups';
+import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from './archive';
 import { writeCredentials, type StoredCredentials } from './credentials';
 
 /**
@@ -26,6 +28,33 @@ export const decodeFirestoreValue = (value: FirestoreValue | undefined): unknown
   return undefined;
 };
 
+/** JS → Firestore value, as the web SDK stores it (whole numbers as integers). Undefined keys are left out. */
+export const encodeFirestoreValue = (value: unknown): FirestoreValue => {
+  if (value === null || value === undefined) return { nullValue: null };
+  if (typeof value === 'string') return { stringValue: value };
+  if (typeof value === 'boolean') return { booleanValue: value };
+  if (typeof value === 'number') return Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value };
+  if (Array.isArray(value)) return { arrayValue: { values: value.map(encodeFirestoreValue) } };
+  if (typeof value === 'object') return { mapValue: { fields: encodeFirestoreFields(value as Record<string, unknown>) } };
+  throw new Error(`Cannot store a ${typeof value} in Firestore.`);
+};
+
+export const encodeFirestoreFields = (value: Record<string, unknown>): Record<string, FirestoreValue> =>
+  Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => [key, encodeFirestoreValue(item)]));
+
+/** A patch with dotted paths → the nested document body; deleted paths stay only in the update mask. */
+export const patchBody = (patch: FieldPatch): Record<string, unknown> => {
+  const body: Record<string, any> = {};
+  for (const [fieldPath, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    const parts = fieldPath.split('.');
+    let target = body;
+    for (const part of parts.slice(0, -1)) target = target[part] ??= {};
+    target[parts[parts.length - 1]] = value;
+  }
+  return body;
+};
+
 export const decodeFirestoreFields = (fields: Record<string, FirestoreValue> | undefined): Record<string, unknown> =>
   Object.fromEntries(Object.entries(fields || {}).map(([key, value]) => [key, decodeFirestoreValue(value)]));
 
@@ -37,6 +66,8 @@ export const PHOTO_FIELDS = [
 ];
 
 export class AuthError extends Error {}
+class ConflictError extends Error {}
+const WRITE_ATTEMPTS = 3;
 
 export class IdTokenProvider {
   private cached?: { token: string; expiresAt: number };
@@ -73,16 +104,69 @@ export class FirestoreSource implements ArchiveSource {
 
   get description() { return `Firebase project ${this.credentials.firebaseConfig.projectId}, signed in as ${this.tokens.email}`; }
 
-  private async get(url: string): Promise<Record<string, any> | undefined> {
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${await this.tokens.token()}` } });
-    if (response.status === 404) return undefined;
+  private async request(url: string, init: RequestInit = {}): Promise<Record<string, any> | undefined> {
+    const response = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> || {}), Authorization: `Bearer ${await this.tokens.token()}` } });
+    if (response.status === 404 && !init.method) return undefined;
     const body = await response.json().catch(() => ({})) as Record<string, any>;
     if (response.status === 401 || response.status === 403) {
       throw new AuthError(`Firebase refused access for ${this.tokens.email}. The account must be on the family allowlist (Firestore access/allowlist).`);
     }
+    // The document changed after it was read (or was created meanwhile): read again and retry.
+    if (init.method && (body?.error?.status === 'FAILED_PRECONDITION' || body?.error?.status === 'ALREADY_EXISTS' || response.status === 409 || response.status === 404)) {
+      throw new ConflictError(body?.error?.message || 'The document changed.');
+    }
     if (!response.ok) throw new Error(`Firestore request failed: ${body?.error?.message || `HTTP ${response.status}`}`);
     return body;
   }
+
+  private get(url: string) { return this.request(url); }
+
+  /** Read → plan → back up → PATCH only the planned fields, on condition the document is unchanged. */
+  private async patchDocument<T>(path: string, mask: string[] | null, plan: (document: Record<string, any> | undefined) => { patch: FieldPatch; result: T; before: unknown }, mustExist: boolean): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      const query = new URLSearchParams();
+      mask?.forEach(field => query.append('mask.fieldPaths', field));
+      const document = await this.get(`${this.base}/${path}${query.size ? `?${query}` : ''}`);
+      if (!document && mustExist) throw new Error(`${path} does not exist.`);
+      const { patch, result, before } = plan(document);
+      const fields = Object.keys(patch);
+      const write = new URLSearchParams();
+      fields.forEach(field => write.append('updateMask.fieldPaths', field));
+      if (document) write.set('currentDocument.updateTime', document.updateTime);
+      else write.set('currentDocument.exists', 'false');
+      const entry: BackupEntry = { target: path, fields, before, after: patch };
+      await appendBackup(entry);
+      try {
+        await this.request(`${this.base}/${path}?${write}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: encodeFirestoreFields(patchBody(patch)) }),
+        });
+        return result;
+      } catch (error) {
+        if (!(error instanceof ConflictError) || attempt >= WRITE_ATTEMPTS) throw error;
+      }
+    }
+  }
+
+  readonly writer: SuggestionWriter = {
+    updatePhoto: (id, plan) => this.patchDocument(`photos/${encodeURIComponent(id)}`, PHOTO_FIELDS, document => {
+      const fields = decodeFirestoreFields(document!.fields);
+      fields.id ||= id;
+      const photo = toArchivePhoto(fields);
+      const patch = plan(photo);
+      const { detectedFaces, detectedFaceCount, ...before } = photo;
+      return { patch, before, result: { before: photo, patch } };
+    }, true),
+    loadTreeSuggestions: async () => {
+      const document = await this.get(`${this.base}/archive/treeSuggestions`);
+      return document ? validateTreeSuggestions(decodeFirestoreFields(document.fields)) : emptyTreeSuggestions();
+    },
+    updateTreeSuggestions: plan => this.patchDocument('archive/treeSuggestions', null, document => {
+      const current = document ? validateTreeSuggestions(decodeFirestoreFields(document.fields)) : emptyTreeSuggestions();
+      const next = validateTreeSuggestions(plan(current));
+      return { patch: { suggestions: next.suggestions }, before: current, result: next };
+    }, false),
+  };
 
   async loadPhotos(): Promise<ArchivePhoto[]> {
     const photos: ArchivePhoto[] = [];

@@ -70,9 +70,11 @@ describe('photoDetail', () => {
     const detail = photoDetail(byId('p2'), tree);
     expect(detail.people).toEqual([{ name: 'Pavol Hyža', personId: 'palo' }]);
     expect(detail.faceTags.map(tag => tag.name)).toEqual(['Pavol Hyža']);
+    // The stored location suggestion "Senica" was replaced by the family's "Bratislava", so, as in the
+    // app, it no longer counts; only the face is still pending.
+    expect(detail.location).toBe('Bratislava');
     expect(detail.unconfirmedAiSuggestions).toEqual({
-      faces: [{ name: 'Ján Hyža', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
-      location: { value: 'Senica', basedOnPhotoIds: ['p1'] },
+      faces: [{ faceTagId: 't4', name: 'Ján Hyža', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
     });
     expect(detail.images).toMatchObject({ restored: true, thumbnail: false, original: true });
   });
