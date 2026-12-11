@@ -24,13 +24,20 @@ const seed = async page => {
 };
 const shown = page => page.locator('main img').evaluateAll(images => images.map(image => image.alt));
 
-test('gallery filters by place, case-insensitively, and by year range', async ({ page }) => {
+test('gallery filters by several places, case-insensitively, and by year range', async ({ page }) => {
   await seed(page);
-  const places = page.getByRole('combobox', { name: 'All places', exact: true });
-  await expect(places.locator('option')).toHaveText(['All places', 'Gbely', 'Kunovská priehrada', 'Senica']);
-  await places.selectOption('Senica');
+  await page.getByRole('button', { name: 'All places', exact: true }).click();
+  const places = page.getByRole('group', { name: 'All places', exact: true });
+  await expect(places.getByRole('checkbox')).toHaveCount(3);
+  expect(await places.locator('label').allInnerTexts()).toEqual(['Gbely', 'Kunovská priehrada', 'Senica']);
+  await places.getByRole('checkbox', { name: 'Senica', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['Filter senica-1968', 'Filter senica-1987']);
-  await places.selectOption('');
+  await places.getByRole('checkbox', { name: 'Gbely', exact: true }).check(); // any of the chosen places
+  await expect.poll(() => shown(page)).toEqual(['Filter senica-1968', 'Filter senica-1987', 'Filter undated']);
+  await expect(page.getByRole('button', { name: 'All places', exact: true })).toContainText('Senica +1');
+  await places.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(places).toHaveCount(0);
   await page.getByRole('spinbutton', { name: 'From year', exact: true }).fill('1970');
   await page.getByRole('spinbutton', { name: 'To year', exact: true }).fill('1980');
   await expect.poll(() => shown(page)).toEqual(['Filter dam-1975']);
@@ -57,4 +64,27 @@ test('the location field suggests places already used in the archive', async ({ 
   const suggestions = await page.locator(`datalist[id="${listId}"] option`).evaluateAll(options => options.map(option => option.value));
   expect(suggestions).toEqual(['Gbely', 'Kunovská priehrada', 'Senica']);
   await expect(page.getByPlaceholder('Add tag (e.g. Vacation)...')).toHaveCount(0);
+});
+
+test('the people filter takes several people', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ language: 'en', storageType: 'local' });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 40;
+    const originalUrl = canvas.toDataURL();
+    for (const [id, people] of [['anna', ['Anna']], ['ján', ['Ján']], ['both', ['Anna', 'Ján']], ['nobody', []]]) {
+      await storageService.savePhoto({ id, fileName: `${id}.png`, originalUrl, uploadDate: 1, dateOfPhoto: '', description: `People ${id}`,
+        people, tags: [], faceTags: [], isRestoring: false });
+    }
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'All people', exact: true }).click();
+  const people = page.getByRole('group', { name: 'All people', exact: true });
+  await people.getByRole('checkbox', { name: 'Anna', exact: true }).check();
+  await expect(page.locator('main img')).toHaveCount(2);
+  await people.getByRole('checkbox', { name: 'Ján', exact: true }).check();
+  await expect(page.locator('main img')).toHaveCount(3);
+  expect(await page.locator('main img').evaluateAll(images => images.map(image => image.alt).sort())).toEqual(['People anna', 'People both', 'People ján']);
 });

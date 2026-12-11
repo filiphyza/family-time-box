@@ -73,8 +73,8 @@ export interface Photo {
 
 export interface FilterState {
   searchTerm: string;
-  person: string | null;
-  location: string | null;
+  people: string[]; // photos with any of these people (empty: everyone)
+  locations: string[]; // photos taken at any of these places (empty: everywhere)
   startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
 }
@@ -98,7 +98,6 @@ export interface AppSettings {
   suggestionMode?: 'manual' | 'automatic'; // Existing installations remain manual.
   language: Language;
   storageType: StorageType;
-  archiveName?: string; // Shown above page titles, e.g. "Rod Hyžovcov".
   slideSeconds?: number; // Slideshow: seconds per photo (default 10).
   firebaseConfig?: FirebaseConfig;
 }

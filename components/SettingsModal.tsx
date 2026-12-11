@@ -176,14 +176,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                 </div>
 
                 <div className="space-y-2">
-                    <label htmlFor="archive-name" className="block font-medium text-slate-300">{t.archiveNameLabel}</label>
-                    <input id="archive-name" type="text" maxLength={60} value={settings.archiveName || ''} placeholder={t.archiveNamePlaceholder}
-                      onChange={event => setSettings(current => ({ ...current, archiveName: event.target.value }))}
-                      className="h-10 w-full rounded border border-edge bg-paper px-3 text-[15px] text-ink focus:border-oxblood focus:outline-none" />
-                    <p className="text-xs leading-relaxed text-slate-400">{t.archiveNameHelp}</p>
-                </div>
-
-                <div className="space-y-2">
                     <label htmlFor="slide-seconds" className="block font-medium text-slate-300">{t.slideSecondsLabel}</label>
                     <input id="slide-seconds" type="number" inputMode="numeric" min={2} max={120} step={1} value={settings.slideSeconds ?? DEFAULT_SLIDE_SECONDS}
                       onChange={event => { const value = Math.round(Number(event.target.value)); setSettings(current => ({ ...current, slideSeconds: Number.isFinite(value) && value > 0 ? Math.min(value, 120) : undefined })); }}

@@ -21,7 +21,9 @@ const current = page => slideshow(page).locator('img').getAttribute('alt');
 
 test('Play presents the filtered gallery with pause, back, forward, shuffle and repeat', async ({ page }) => {
   await seed(page);
-  await page.getByRole('combobox', { name: 'All places', exact: true }).selectOption('Senica');
+  await page.getByRole('button', { name: 'All places', exact: true }).click();
+  await page.getByRole('group', { name: 'All places', exact: true }).getByRole('checkbox', { name: 'Senica', exact: true }).check();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
   await expect(slideshow(page)).toBeVisible();
   await expect(slideshow(page).getByLabel('Photo position')).toHaveText('1 / 3');

@@ -37,9 +37,8 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .app-header { border-bottom: 1px solid var(--hairline); }
 .rk-backdrop-faint { --wash: var(--wash-faint); }
 
-/* Page title block: the archive (eyebrow), the page (title) and a line of facts. */
+/* Page title block: the page (title) and a line of facts. */
 .rk-titleblock { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rk-eyebrow { font-family: var(--font-display); font-size: 12px; line-height: 16px; letter-spacing: .2em; text-transform: uppercase; color: var(--oxblood); }
 .rk-title-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 14px; }
 .rk-title-meta { font-family: var(--font-display); font-size: 15px; letter-spacing: .03em; color: var(--ink-soft); }
 .rk-title-meta::before { content: "— "; color: var(--brace); }

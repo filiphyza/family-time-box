@@ -6,6 +6,7 @@ import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
 import { Slideshow } from './components/Slideshow';
+import { MultiFilter } from './components/MultiFilter';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
 import { SettingsModal } from './components/SettingsModal';
@@ -30,8 +31,6 @@ const generateId = () => Math.random().toString(36).substr(2, 9);
 
 const App: React.FC = () => {
   const [familyTree, setFamilyTree] = useState<FamilyTreeData | null>(null);
-  // Shown above page titles; Settings › Archive name. Falls back to a plain label.
-  const [archiveName, setArchiveName] = useState(() => storageService.getSettings().archiveName?.trim() || '');
   const familyTreeRef = useRef(familyTree);
   familyTreeRef.current = familyTree;
   const [treeLoadError, setTreeLoadError] = useState(false);
@@ -84,8 +83,8 @@ const App: React.FC = () => {
   // Filters
   const [filters, setFilters] = useState<FilterState>({
     searchTerm: '',
-    person: null,
-    location: null,
+    people: [],
+    locations: [],
     startDate: '',
     endDate: '',
   });
@@ -206,7 +205,6 @@ const App: React.FC = () => {
       setShowSettings(false);
       loadData();
       setLanguage(storageService.getSettings().language);
-      setArchiveName(storageService.getSettings().archiveName?.trim() || '');
   };
 
   const handleFileUpload = async (files: FileList) => {
@@ -411,13 +409,15 @@ const App: React.FC = () => {
       );
     }
 
-    if (filters.person) {
-      result = result.filter(p => collectArchivePeople([p]).some(person => personNameKey(person) === personNameKey(filters.person!)));
+    // Several people or places: a photo matches when it has any of them.
+    if (filters.people.length) {
+      const keys = new Set(filters.people.map(personNameKey));
+      result = result.filter(p => collectArchivePeople([p]).some(person => keys.has(personNameKey(person))));
     }
 
-    if (filters.location) {
-      const key = locationKey(filters.location);
-      result = result.filter(p => !!p.location && locationKey(p.location) === key);
+    if (filters.locations.length) {
+      const keys = new Set(filters.locations.map(locationKey));
+      result = result.filter(p => !!p.location && keys.has(locationKey(p.location)));
     }
 
     // Year range: photos whose known year falls inside it; undated photos drop out once a bound is set.
@@ -476,7 +476,7 @@ const App: React.FC = () => {
       if (previous && updated && previous.name !== updated.name) {
         setPhotos(current => current.map(photo => renamePhotoPerson(photo, previous.name, updated.name)));
         setSelectedPhoto(current => current && renamePhotoPerson(current, previous.name, updated.name));
-        setFilters(current => current.person && personNameKey(current.person) === personNameKey(previous.name) ? { ...current, person: updated.name } : current);
+        setFilters(current => current.people.some(name => personNameKey(name) === personNameKey(previous.name)) ? { ...current, people: current.people.map(name => personNameKey(name) === personNameKey(previous.name) ? updated.name : name) } : current);
       }
       setFamilyTree(next);
     } finally { setTreeSaving(false); }
@@ -547,14 +547,13 @@ const App: React.FC = () => {
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
-  const archiveLabel = archiveName; // Eyebrow only when an archive name is set in Settings.
-  // Facts under the gallery title: the years the photos span and how many people the archive knows.
+  // Facts under the gallery title: how many photos the filters show, the years they span, and how many people the archive knows.
   const galleryMeta = useMemo(() => {
-    const years = photos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
+    const years = filteredPhotos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
     const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
     const peopleTotal = familyTree?.people.length || uniquePeople.length;
-    return [span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
-  }, [photos, familyTree, uniquePeople, t]);
+    return [`${filteredPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
+  }, [filteredPhotos, familyTree, uniquePeople, t]);
 
 
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
@@ -562,33 +561,20 @@ const App: React.FC = () => {
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
     { mode: 'tree', label: t.familyTree, Icon: GitBranch },
   ] as const;
-  const activeFilterCount = (filters.person ? 1 : 0) + (filters.location ? 1 : 0) + (filters.startDate || filters.endDate ? 1 : 0);
-  const selectClass = 'h-10 w-full appearance-none rounded border border-edge bg-paper pl-3 pr-8 text-sm text-ink focus:border-oxblood focus:outline-none sm:h-9 sm:w-auto sm:min-w-[150px]';
+  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0);
   const filterSelects = (
     <>
-      <div className="relative">
-        <select aria-label={t.allPeople} className={selectClass} value={filters.person || ''}
-          onChange={(e) => setFilters(prev => ({...prev, person: e.target.value || null}))}>
-          <option value="">{t.allPeople}</option>
-          {uniquePeople.map(p => <option key={p} value={p}>{p}</option>)}
-        </select>
-        <Users size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
-      </div>
-      <div className="relative">
-        <select aria-label={t.allPlaces} className={selectClass} value={filters.location || ''}
-          onChange={(e) => setFilters(prev => ({...prev, location: e.target.value || null}))}>
-          <option value="">{t.allPlaces}</option>
-          {uniqueLocations.map(place => <option key={place} value={place}>{place}</option>)}
-        </select>
-        <MapPin size={14} strokeWidth={1.5} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
-      </div>
+      <MultiFilter label={t.allPeople} icon={Users} options={uniquePeople} selected={filters.people}
+        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
+      <MultiFilter label={t.allPlaces} icon={MapPin} options={uniqueLocations} selected={filters.locations}
+        onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
       <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
         {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
           {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
           <input type="number" inputMode="numeric" min={1800} max={2100} step={1}
             aria-label={field === 'startDate' ? t.yearFrom : t.yearTo} placeholder={field === 'startDate' ? t.yearFrom : t.yearTo}
             value={filters[field]} onChange={(e) => setFilters(prev => ({...prev, [field]: e.target.value.slice(0, 4)}))}
-            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none sm:h-9 sm:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
         </React.Fragment>)}
       </div>
     </>
@@ -691,7 +677,7 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : familyTree ? (
-            <FamilyTree archiveLabel={archiveLabel} tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} />
+            <FamilyTree tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'upload' ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -703,8 +689,7 @@ const App: React.FC = () => {
           </div>
         ) : (
           <div className="rk-gallery">
-            <div className="rk-titleband flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
-              <div className="flex min-w-0 items-center gap-4 sm:gap-5">
+            <div className="rk-titleband flex items-center gap-4 sm:gap-5">
               {/* Play: the gallery's hero action, a slideshow of the photos the filters show */}
               <button type="button" className="rk-hero-play" aria-label={t.playSlideshow}
                 title={filteredPhotos.length ? t.playSlideshow : t.playNoPhotos} aria-disabled={filteredPhotos.length === 0}
@@ -712,41 +697,18 @@ const App: React.FC = () => {
                 <Play size={22} fill="currentColor" strokeWidth={1.5} aria-hidden="true" />
               </button>
               <div className="rk-titleblock">
-                {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
                   {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
-              </div>
-              </div>
-              <div className="ml-auto flex items-center gap-4 sm:gap-6">
-                <button
-                  type="button" role="switch" aria-checked={isEditing}
-                  onClick={() => setIsEditing(current => !current)}
-                  className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink sm:min-h-[36px]"
-                >
-                  <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
-                    <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
-                  </span>
-                  {t.editMode}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('upload')}
-                  aria-label={t.uploadBtn}
-                  className="flex min-h-[44px] items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover sm:min-h-[36px]"
-                >
-                  <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.uploadBtn}</span>
-                </button>
               </div>
             </div>
 
             {/* Toolbar (Rieky v2): thin, sticky under the header */}
             <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
               <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
-              <div className="flex min-h-[var(--toolbar-height)] items-center gap-3 py-2">
-                <label className="relative min-w-0 flex-1 sm:max-w-md">
+              <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2">
+                <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs">
                   <span className="sr-only">{t.searchPlaceholder}</span>
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
                   <input
@@ -754,17 +716,38 @@ const App: React.FC = () => {
                     placeholder={t.searchPlaceholder}
                     value={filters.searchTerm}
                     onChange={(e) => setFilters(prev => ({...prev, searchTerm: e.target.value}))}
-                    className="h-10 w-full rounded border border-edge bg-paper pl-9 pr-3 text-[15px] text-ink focus:border-oxblood focus:outline-none sm:h-9"
+                    className="h-10 w-full rounded border border-edge bg-paper pl-9 pr-3 text-[15px] text-ink focus:border-oxblood focus:outline-none lg:h-9"
                   />
                 </label>
-                <div className="hidden items-center gap-2 sm:flex">{filterSelects}</div>
+                <div className="hidden items-center gap-2 lg:flex">{filterSelects}</div>
                 <button type="button" onClick={() => setFiltersOpen(open => !open)} aria-expanded={filtersOpen} aria-controls="gallery-filters"
-                  className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink sm:hidden">
+                  className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink lg:hidden">
                   <Filter size={16} strokeWidth={1.5} aria-hidden="true" />{t.filter}{activeFilterCount > 0 && <span className="text-oxblood">({activeFilterCount})</span>}
                 </button>
-                <span className="ml-auto hidden whitespace-nowrap bg-sky/30 px-2 py-1 text-xs font-semibold uppercase tracking-[0.06em] text-ink lg:inline">{filteredPhotos.length} {t.photosCount}</span>
+                {/* The view's own actions, at the end of the row */}
+                <div className="ml-auto flex shrink-0 items-center gap-4">
+                  <button
+                    type="button" role="switch" aria-checked={isEditing}
+                    onClick={() => setIsEditing(current => !current)}
+                    className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]"
+                  >
+                    <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
+                      <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
+                    </span>
+                    {t.editMode}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('upload')}
+                    aria-label={t.uploadBtn}
+                    className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9"
+                  >
+                    <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.uploadBtn}</span>
+                  </button>
+                </div>
               </div>
-              {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 sm:hidden">{filterSelects}</div>}
+              {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 lg:hidden">{filterSelects}</div>}
             </div>
 
             <div className="pt-6 sm:pt-8">

@@ -156,7 +156,9 @@ test('arrow keys edit fields without navigating and still navigate outside field
 
 test('both modes navigate only the filtered gallery and keep the current position when switching modes', async ({ page }) => {
   await seed(page);
-  await page.getByRole('combobox', { name: 'All places', exact: true }).selectOption('Selected place');
+  await page.getByRole('button', { name: 'All places', exact: true }).click();
+  await page.getByRole('group', { name: 'All places', exact: true }).getByRole('checkbox', { name: 'Selected place', exact: true }).check();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('img', { name: 'Navigation memory 2', exact: true })).toHaveCount(0);
   await open(page, 3);
   await expect(position(page)).toHaveText('1 / 2');
