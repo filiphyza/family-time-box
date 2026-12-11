@@ -311,3 +311,46 @@
   .ft-subheader { padding:32px var(--gutter-wide) 18px; align-items:flex-end; }
 }
 @media (min-width:640px) and (max-width:1023px) { .ft-subheader { padding-left:24px; padding-right:24px; } }
+
+/* Tree / fan chart switch: a two-button segmented control beside the view buttons. */
+.ft-chart-switch { display:flex; align-items:center; border:1px solid var(--edge); border-radius:3px; background:var(--paper); }
+.ft-chart-switch button[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
+.ft-chart-switch button[aria-pressed="true"]:hover { background:var(--ink-mid); color:var(--paper); }
+@media(max-width:639px) { .ft-chart-switch button span { display:none; } }
+@media (max-width:639px), (orientation:landscape) and (max-height:500px) and (pointer:coarse) {
+  .ft-subheader .ft-chart-switch { border:0; background:none; border-right:1px solid var(--hairline); padding-right:4px; }
+  .ft-subheader .ft-chart-switch button span { display:none; }
+  .ft-subheader .ft-toolbar .ft-chart-switch button[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
+}
+@media (orientation:landscape) and (max-height:500px) and (pointer:coarse) {
+  .ft-subheader .ft-chart-switch { flex-direction:column; border-right:0; padding-right:0; border-bottom:1px solid var(--hairline); padding-bottom:2px; }
+}
+
+/* Fan chart: the starting person in the middle, one ring per generation of direct ancestors.
+   Father's side left, mother's right; each grandparent's line keeps its colour outward and fades
+   gently with each generation. Unknown parents are pale "?" slots that open "Add parent". */
+.ft-fan { position:absolute; overflow:visible; --fan-strength:1; font-family:var(--font-display); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ft-fan { --fan-strength:.62; } }
+:root[data-theme="dark"] .ft-fan { --fan-strength:.62; }
+.ft-fan-paternal, .ft-fan-l0 { --fan:var(--rk-branch-paternal); --branch:var(--rk-branch-paternal); }
+/* Neighbouring lines alternate cool and warm so they stay apart in both themes. */
+.ft-fan-l1 { --fan:var(--rk-ochre); --branch:var(--rk-ochre); }
+.ft-fan-maternal, .ft-fan-l2 { --fan:var(--rk-branch-maternal); --branch:var(--rk-branch-maternal); }
+.ft-fan-l3 { --fan:var(--rk-branch-spouse); --branch:var(--rk-branch-spouse); }
+.ft-fan-seg { cursor:pointer; outline:none; }
+.ft-fan-seg .ft-fan-cell { fill:rgb(var(--fan) / calc(var(--fan-strength) * max(.28, .62 - var(--fan-depth, 1) * .045))); stroke:var(--paper); stroke-width:1.5; transition:fill .15s; }
+.ft-fan-seg:hover .ft-fan-cell { fill:rgb(var(--fan) / calc(var(--fan-strength) * .78)); }
+.ft-fan-root .ft-fan-cell { fill:var(--paper); stroke:rgb(var(--rk-action) / .55); stroke-width:2; }
+.ft-fan-root:hover .ft-fan-cell { fill:var(--vellum); }
+.ft-fan-stub .ft-fan-cell { fill:rgb(var(--rk-vellum) / .7); stroke:var(--paper); }
+.ft-fan-stub:hover .ft-fan-cell { fill:var(--vellum-2); stroke:rgb(var(--fan)); stroke-dasharray:4 3; }
+.ft-fan-seg:focus-visible .ft-fan-cell { stroke:rgb(var(--rk-action)); stroke-width:3; }
+.ft-fan-highlight { fill:none; stroke:var(--oxblood); stroke-width:3; pointer-events:none; }
+.ft-fan text { pointer-events:none; user-select:none; }
+.ft-fan-name { fill:var(--ink); font-weight:600; }
+.ft-fan-root .ft-fan-name { font-weight:700; }
+.ft-fan-years { fill:var(--ink-soft); font-family:var(--font-ui); }
+.ft-fan-unknown { fill:var(--sepia); font-family:var(--font-ui); }
+.ft-fan-seg[aria-disabled="true"] { cursor:default; }
+.ft-fan-legend li span { height:10px; width:14px; border-radius:2px; opacity:.75; }
+@media (prefers-reduced-motion:reduce) { .ft-fan-seg .ft-fan-cell { transition:none; } }
