@@ -67,10 +67,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
       if (newSettings.language !== currentLanguage) {
           onLanguageChange(newSettings.language);
       }
-      
-      setSaveStatus(t.configSaved);
-      setTimeout(() => setSaveStatus(''), 2000);
 
+      // Saved: close the dialog (onClose reloads the archive and applies language and archive name).
+      onClose();
     } catch (e) {
       setSaveStatus("Error: Invalid JSON Config");
     }

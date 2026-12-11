@@ -552,7 +552,7 @@ const App: React.FC = () => {
     }
   };
 
-  const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:bg-vellum hover:text-ink disabled:text-sepia sm:h-10 sm:w-10';
+  const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
   const pageTabs = [
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
     { mode: 'tree', label: t.familyTree, Icon: GitBranch },
@@ -594,8 +594,8 @@ const App: React.FC = () => {
           <nav className="ml-auto hidden h-full items-stretch gap-1 sm:flex" aria-label={t.appTitle}>
             {pageTabs.map(({ mode, label, Icon }) => (
               <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
-                className={`group flex items-center border-b-2 px-1 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
-                <span className="flex h-10 items-center gap-2 rounded px-2.5 transition-colors group-hover:bg-vellum"><Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}</span>
+                className={`flex items-center gap-2 border-b-2 px-3 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
+                <Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}
               </button>
             ))}
           </nav>
@@ -617,7 +617,7 @@ const App: React.FC = () => {
             )}
             {deferredPrompt && (
               <button type="button" onClick={handleInstallClick} title={t.installDesc}
-                className="app-install ml-2 hidden items-center gap-2 rounded border border-edge bg-paper px-3 py-1.5 text-sm font-semibold text-ink transition-colors hover:bg-vellum md:inline-flex">
+                className="app-install ml-2 hidden items-center gap-2 rounded border border-edge bg-paper px-3 py-1.5 text-sm font-semibold text-ink-soft transition-colors hover:border-ink hover:text-ink md:inline-flex">
                 <Download size={16} strokeWidth={1.5} aria-hidden="true" />
                 {t.installApp}
               </button>

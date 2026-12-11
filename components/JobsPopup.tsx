@@ -18,7 +18,7 @@ export interface PhotoSimilarityJob {
 export const JobsButton: React.FC<{ language: Language; onClick: () => void; expanded: boolean }> = ({ language, onClick, expanded }) => (
   <button type="button" onClick={onClick} title={translations[language].jobs} aria-label={translations[language].jobs}
     aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? 'jobs-popup' : undefined}
-    className="inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:bg-vellum hover:text-ink sm:h-10 sm:w-10">
+    className="inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink sm:h-10 sm:w-10">
     <ListTodo size={20} strokeWidth={1.5} aria-hidden="true" />
   </button>
 );
