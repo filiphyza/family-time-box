@@ -99,6 +99,7 @@ export interface AppSettings {
   language: Language;
   storageType: StorageType;
   archiveName?: string; // Shown above page titles, e.g. "Rod Hyžovcov".
+  slideSeconds?: number; // Slideshow: seconds per photo (default 10).
   firebaseConfig?: FirebaseConfig;
 }
 export interface AvatarCrop {

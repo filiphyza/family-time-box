@@ -5,12 +5,13 @@ import { FamilyTree } from './components/FamilyTree';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
+import { Slideshow } from './components/Slideshow';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Shuffle, Users, Filter, MapPin, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { Search, LayoutGrid, PlusCircle, Play, Users, Filter, MapPin, Settings, RefreshCw, Download, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -40,6 +41,8 @@ const App: React.FC = () => {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
   const [photoSequence, setPhotoSequence] = useState<string[]>([]);
+  // Slideshow: the filtered gallery's photo ids when Play was pressed, or null when closed.
+  const [slideshowIds, setSlideshowIds] = useState<string[] | null>(null);
   const photosRef = useRef(photos);
   photosRef.current = photos;
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -553,12 +556,6 @@ const App: React.FC = () => {
     return [span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
   }, [photos, familyTree, uniquePeople, t]);
 
-  const shuffleGallery = () => {
-    if (photos.length > 0) {
-        const random = photos[Math.floor(Math.random() * photos.length)];
-        handlePhotoClick(random);
-    }
-  };
 
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
   const pageTabs = [
@@ -619,9 +616,12 @@ const App: React.FC = () => {
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
-            <button type="button" onClick={shuffleGallery} className={`${iconButton} app-shuffle hidden sm:inline-flex`} title={t.randomPhoto} aria-label={t.randomPhoto} disabled={photos.length === 0}>
-              <Shuffle size={20} strokeWidth={1.5} aria-hidden="true" />
-            </button>
+            {viewMode === 'gallery' && (
+              <button type="button" onClick={() => setSlideshowIds(filteredPhotos.map(photo => photo.id))} className={`${iconButton} app-play`}
+                title={t.playSlideshow} aria-label={t.playSlideshow} disabled={filteredPhotos.length === 0}>
+                <Play size={20} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            )}
             <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs} />
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -864,6 +864,10 @@ const App: React.FC = () => {
                 />
             )}
           </>
+      )}
+      {slideshowIds && (
+        <Slideshow photos={slideshowIds.map(id => photosById.get(id)).filter((photo): photo is Photo => Boolean(photo))}
+          language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
         waitingForArchive={isLoading || archiveBlocked} onClose={() => setShowJobs(false)} />}

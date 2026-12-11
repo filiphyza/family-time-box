@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { X, Globe, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
+import { DEFAULT_SLIDE_SECONDS } from './Slideshow';
 import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
@@ -180,6 +181,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                       onChange={event => setSettings(current => ({ ...current, archiveName: event.target.value }))}
                       className="h-10 w-full rounded border border-edge bg-paper px-3 text-[15px] text-ink focus:border-oxblood focus:outline-none" />
                     <p className="text-xs leading-relaxed text-slate-400">{t.archiveNameHelp}</p>
+                </div>
+
+                <div className="space-y-2">
+                    <label htmlFor="slide-seconds" className="block font-medium text-slate-300">{t.slideSecondsLabel}</label>
+                    <input id="slide-seconds" type="number" inputMode="numeric" min={2} max={120} step={1} value={settings.slideSeconds ?? DEFAULT_SLIDE_SECONDS}
+                      onChange={event => { const value = Math.round(Number(event.target.value)); setSettings(current => ({ ...current, slideSeconds: Number.isFinite(value) && value > 0 ? Math.min(value, 120) : undefined })); }}
+                      className="h-10 w-28 rounded border border-edge bg-paper px-3 text-[15px] tabular-nums text-ink focus:border-oxblood focus:outline-none" />
+                    <p className="text-xs leading-relaxed text-slate-400">{t.slideSecondsHelp}</p>
                 </div>
 
                 <fieldset className="space-y-3">

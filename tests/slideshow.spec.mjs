@@ -1,0 +1,88 @@
+import { test, expect } from '@playwright/test';
+
+const seed = async page => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ language: 'en', storageType: 'local', slideSeconds: 1 });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 40;
+    canvas.getContext('2d').fillRect(0, 0, 40, 40);
+    const originalUrl = canvas.toDataURL();
+    for (const [index, location] of ['Senica', 'Gbely', 'Senica', 'Senica'].entries()) {
+      await storageService.savePhoto({ id: `slide-${index + 1}`, fileName: `slide-${index + 1}.png`, originalUrl, uploadDate: 1,
+        dateOfPhoto: String(1960 + index), location, description: `Slide ${index + 1}`, people: [], tags: [], faceTags: [], isRestoring: false });
+    }
+  });
+  await page.reload();
+};
+const slideshow = page => page.getByRole('dialog', { name: 'Slideshow', exact: true });
+const current = page => slideshow(page).locator('img').getAttribute('alt');
+
+test('Play presents the filtered gallery with pause, back, forward, shuffle and repeat', async ({ page }) => {
+  await seed(page);
+  await page.getByRole('combobox', { name: 'All places', exact: true }).selectOption('Senica');
+  await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
+  await expect(slideshow(page)).toBeVisible();
+  await expect(slideshow(page).getByLabel('Photo position')).toHaveText('1 / 3');
+  expect(await current(page)).toBe('Slide 1');
+  await expect(slideshow(page).getByLabel('Time left on this photo')).toHaveText(/^-0:0[01]$/);
+
+  // Plays on by itself (one second per photo here), skipping the filtered-out Gbely photo.
+  await expect.poll(() => current(page), { timeout: 4000 }).toBe('Slide 3');
+
+  await slideshow(page).getByRole('button', { name: 'Pause', exact: true }).click();
+  const paused = await current(page);
+  await page.waitForTimeout(2500);
+  expect(await current(page)).toBe(paused);
+
+  await slideshow(page).getByRole('button', { name: 'Previous photo', exact: true }).click();
+  await slideshow(page).getByRole('button', { name: 'Previous photo', exact: true }).click();
+  await expect.poll(() => current(page)).toBe(paused === 'Slide 3' ? 'Slide 4' : 'Slide 1');
+  // Next and previous loop at both ends.
+  await slideshow(page).getByRole('button', { name: 'Previous photo', exact: true }).click();
+  await slideshow(page).getByRole('button', { name: 'Next photo', exact: true }).click();
+  await slideshow(page).getByRole('button', { name: 'Next photo', exact: true }).click();
+  await expect.poll(() => current(page)).toBe(paused === 'Slide 3' ? 'Slide 1' : 'Slide 3');
+
+  const shuffle = slideshow(page).getByRole('button', { name: 'Shuffle', exact: true });
+  const before = await current(page);
+  await shuffle.click();
+  await expect(shuffle).toHaveAttribute('aria-pressed', 'true');
+  expect(await current(page)).toBe(before); // shuffling keeps the photo on screen
+  await shuffle.click();
+  await expect(shuffle).toHaveAttribute('aria-pressed', 'false');
+
+  // Repeat cycles off → all → one → off.
+  await slideshow(page).getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect(slideshow(page).getByRole('button', { name: 'Repeat all', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await slideshow(page).getByRole('button', { name: 'Repeat all', exact: true }).click();
+  await slideshow(page).getByRole('button', { name: 'Repeat this photo', exact: true }).click();
+  await expect(slideshow(page).getByRole('button', { name: 'Repeat', exact: true })).toHaveAttribute('aria-pressed', 'false');
+
+  // Repeat off: playing through stops on the last photo.
+  while (await current(page) !== 'Slide 4') await slideshow(page).getByRole('button', { name: 'Next photo', exact: true }).click();
+  await slideshow(page).getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(slideshow(page).getByRole('button', { name: 'Play', exact: true })).toBeVisible({ timeout: 4000 });
+  expect(await current(page)).toBe('Slide 4');
+
+  await page.keyboard.press('Escape');
+  await expect(slideshow(page)).toHaveCount(0);
+});
+
+test('Play is only on the gallery page', async ({ page }) => {
+  await seed(page);
+  await expect(page.getByRole('button', { name: 'Play slideshow', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Play slideshow', exact: true })).toHaveCount(0);
+});
+
+test('seconds per photo is a setting, 10 by default', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const seconds = page.getByLabel('Slideshow: seconds per photo');
+  await expect(seconds).toHaveValue('10');
+  await seconds.fill('15');
+  await page.getByRole('button', { name: 'Save Configuration', exact: true }).click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ancestry-lens-settings')).slideSeconds)).toBe(15);
+});

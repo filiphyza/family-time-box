@@ -2,8 +2,8 @@
    below the sm breakpoint); phones held sideways get a thinner header so the tree keeps its height.
    Keep the queries in sync with COMPACT_QUERY and LANDSCAPE_QUERY in components/FamilyTree.tsx. */
 @media (max-width: 639px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
-  /* Random photo and app install stay on larger screens; the header keeps only the essentials. */
-  .app-header .app-shuffle, .app-header .app-install { display: none !important; }
+  /* App install stays on larger screens; the header keeps only the essentials (Play stays). */
+  .app-header .app-install { display: none !important; }
 }
 @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   :root { --header-height: 44px; }
