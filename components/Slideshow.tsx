@@ -9,8 +9,6 @@ export const DEFAULT_SLIDE_SECONDS = 10;
 const TICK_MS = 100;
 type RepeatMode = 'off' | 'all' | 'one';
 const NEXT_REPEAT: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
-// m:ss; elapsed rounds down and the countdown rounds up, so the two always add up to the photo's time.
-const clock = (ms: number, round: (value: number) => number) => { const seconds = Math.max(0, round(ms / 1000)); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
 const IDLE_MS = 3000;
 
 interface SlideshowProps {
@@ -157,7 +155,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
         {caption!.description && <p className="mt-1 line-clamp-2 font-display text-lg italic leading-snug text-on-plate/90">{caption!.description}</p>}
       </div>
 
-      {/* Player bar: controls, then time on this photo (elapsed, bar, countdown) */}
+      {/* Player bar: controls, then the time on this photo as a progress bar */}
       <div className={`mx-auto w-full max-w-xl shrink-0 px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
         <div className="flex items-center justify-center gap-4">
           <button type="button" onClick={toggleShuffle} aria-pressed={shuffle} aria-label={t.shuffle} title={t.shuffle}
@@ -182,12 +180,10 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
             {repeat !== 'off' && <span aria-hidden="true" className="absolute bottom-0.5 h-1 w-1 rounded-full bg-oxblood" />}
           </button>
         </div>
-        <div className="mt-2 flex items-center gap-3 text-xs tabular-nums text-on-plate/70">
-          <span className="w-10 text-right">{clock(Math.min(elapsed, duration), Math.floor)}</span>
+        <div className="mt-3 flex items-center">
           <div className="h-1 flex-1 rounded-full bg-on-plate/20" role="progressbar" aria-label={t.slideProgress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, elapsed / duration * 100))}>
             <div className="h-full rounded-full bg-on-plate/85 transition-[width] duration-100 ease-linear" style={{ width: `${Math.min(100, elapsed / duration * 100)}%` }} />
           </div>
-          <span className="w-10" aria-label={t.slideRemaining}>-{clock(duration - Math.min(elapsed, duration), Math.ceil)}</span>
         </div>
       </div>
     </div>

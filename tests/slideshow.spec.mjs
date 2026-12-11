@@ -26,7 +26,7 @@ test('Play presents the filtered gallery with pause, back, forward, shuffle and 
   await expect(slideshow(page)).toBeVisible();
   await expect(slideshow(page).getByLabel('Photo position')).toHaveText('1 / 3');
   expect(await current(page)).toBe('Slide 1');
-  await expect(slideshow(page).getByLabel('Time left on this photo')).toHaveText(/^-0:0[01]$/);
+  await expect(slideshow(page).getByRole('progressbar', { name: 'Time on this photo', exact: true })).toBeVisible();
 
   // Plays on by itself (one second per photo here), skipping the filtered-out Gbely photo.
   await expect.poll(() => current(page), { timeout: 4000 }).toBe('Slide 3');
