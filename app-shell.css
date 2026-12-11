@@ -21,7 +21,8 @@
   --painting-size: 100vw auto;
   --painting-pos: center -39vw; /* the hills and the poplar sit behind the cover band */
   --wash-faint: linear-gradient(rgb(var(--rk-ground) / var(--rk-wash-faint)), rgb(var(--rk-ground) / var(--rk-wash-faint)));
-  --wash-strong: linear-gradient(90deg, rgb(var(--rk-ground) / var(--rk-wash-a)) 0%, rgb(var(--rk-ground) / var(--rk-wash-b)) 30%, rgb(var(--rk-ground) / var(--rk-wash-c)) 65%, rgb(var(--rk-ground) / var(--rk-wash-d)) 100%);
+  /* Clear in the middle (the poplar and the hills), misty again on the right behind the tabs and buttons. */
+  --wash-strong: linear-gradient(90deg, rgb(var(--rk-ground) / var(--rk-wash-a)) 0%, rgb(var(--rk-ground) / var(--rk-wash-b)) 32%, rgb(var(--rk-ground) / var(--rk-wash-c)) 55%, rgb(var(--rk-ground) / var(--rk-wash-d)) 78%, rgb(var(--rk-ground) / var(--rk-wash-e)) 100%);
   --halo: 0 0 1px rgb(var(--rk-ground)), 0 0 4px rgb(var(--rk-ground)), 0 0 10px rgb(var(--rk-ground)), 0 0 18px rgb(var(--rk-ground) / .8);
   --halo-icon: drop-shadow(0 0 1px rgb(var(--rk-ground))) drop-shadow(0 0 4px rgb(var(--rk-ground))) drop-shadow(0 0 8px rgb(var(--rk-ground)));
 }
