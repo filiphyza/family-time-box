@@ -40,6 +40,7 @@ class TestClientProvider implements OAuthClientProvider {
   redirectToAuthorization(url: URL) { this.authorizationUrl = url; }
   saveCodeVerifier(verifier: string) { this.verifier = verifier; }
   codeVerifier() { return this.verifier; }
+  state() { return `state-${Math.random().toString(36).slice(2)}`; }
 }
 
 const idTokenFor = async (email: string) => {
@@ -61,6 +62,9 @@ const signInThroughBrowser = async (authorizationUrl: URL, email: string) => {
   const html = await page.text();
   expect(page.headers.get('x-frame-options')).toBe('DENY');
   expect(html).toContain('<strong>Claude &lt;test&gt;</strong> wants to connect'); // Client names are escaped.
+  // Phones finish with a tap on a real link (app links need a user gesture); desktops also continue automatically.
+  expect(html).toContain('id="continue-link"');
+  expect(html).toMatch(/if \(!\/Android\|iPhone/);
   const request = loginUrl.searchParams.get('request')!;
   const result = await fetch(`${base}login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request, idToken: await idTokenFor(email) }) });
   return { status: result.status, body: await result.json(), request };
@@ -79,7 +83,12 @@ const authorizeAndConnect = async (email = MEMBER) => {
   expect(provider.info?.client_id).toBeTruthy();
   const signIn = await signInThroughBrowser(provider.authorizationUrl!, email);
   expect(signIn.status).toBe(200);
-  const code = new URL(signIn.body.redirect).searchParams.get('code')!;
+  // The code goes back to the registered callback together with the client's own state.
+  const back = new URL(signIn.body.redirect);
+  expect(back.origin + back.pathname).toBe(CALLBACK);
+  expect(back.searchParams.get('state')).toMatch(/^state-/);
+  expect(back.searchParams.get('state')).toBe(provider.authorizationUrl!.searchParams.get('state'));
+  const code = back.searchParams.get('code')!;
   const transport = new StreamableHTTPClientTransport(new URL(`${base}mcp`), { authProvider: provider });
   await transport.finishAuth(code);
   return { provider, client: await connect(provider), code };

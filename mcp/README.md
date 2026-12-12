@@ -142,18 +142,23 @@ From the app folder, with the photo-analysis setup from `functions/README.md` in
    npx firebase deploy --only functions:analysis:mcp --project family-time-box
    ```
 
-   The output ends with `Function URL (mcp(<region>)): https://mcp-<id>-<region-code>.a.run.app`. Use that
-   address. The `cloudfunctions.net` one does not work, because OAuth needs the root of the address.
+   The CLI (and the Firebase console) shows a `cloudfunctions.net` address. Do not use it: OAuth needs the root
+   of the address, and that one is a path on a shared host. Use the function's Cloud Run address instead,
+   `https://mcp-<project number>.<region>.run.app` (for this project: `https://mcp-692417611400.europe-west1.run.app`).
+   Opening it shows a short page with the connector URL.
 
 3. **Allow sign-in on that address.** Go to the Firebase console → *Authentication* → *Settings* → *Authorized
-   domains* → *Add domain*, and add `mcp-<id>-<region-code>.a.run.app` (without `https://`).
+   domains* → *Add domain*, and add `mcp-<project number>.<region>.run.app` (without `https://`).
 
 4. **Connect Claude.** In claude.ai, go to *Settings* → *Connectors* → *Add custom connector*. Name it "Family Time
-   Box", set the URL to `https://mcp-<id>-<region-code>.a.run.app/mcp`, and choose *Add*, then *Connect*. A sign-in page
+   Box", set the URL to `https://mcp-<project number>.<region>.run.app/mcp`, and choose *Add*, then *Connect*. A sign-in page
    opens; sign in with your family Google account. The connector then works in claude.ai on the web, in the desktop
    app and on the phone. Each family member connects their own Claude the same way.
 
-   Claude Code can use it too: `claude mcp add --transport http family-time-box-hosted https://…a.run.app/mcp`,
+   On a phone the sign-in page ends with **Return to Claude**: tap it. The phone only hands the result to the
+   Claude app on a tap, so an automatic redirect would leave the connection unfinished.
+
+   Claude Code can use it too: `claude mcp add --transport http family-time-box-hosted https://mcp-692417611400.europe-west1.run.app/mcp`,
    then `/mcp` to sign in.
 
 Opening the root address in a browser shows a short page with the connector URL.
