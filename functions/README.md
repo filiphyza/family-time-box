@@ -24,6 +24,9 @@ It writes the same fields the app writes:
 If the original cannot be read or analysed, it records `serverAnalysis` (the error and the number of attempts).
 After 3 failed attempts on the same original, it leaves the photo to the app.
 
+The same codebase also contains `mcp`, the hosted connector for Claude. Its setup is in `mcp/README.md` ("Hosted
+connector"). Deploying everything also deploys it; once its sign-in is set up, deploy it on its own with `--only functions:analysis:mcp`.
+
 ## Deploy (about 15 minutes, once)
 
 Run these from the app folder (`E:\Photos\ancestrylens-app`) after `npm install`. Installing also prepares the

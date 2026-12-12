@@ -4,6 +4,9 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { onRequest } from 'firebase-functions/v2/https';
+import { getAuth } from 'firebase-admin/auth';
+import { createRemoteApp } from '../../mcp/src/remote/app';
 import { analyzePhoto, applyPendingSuggestions, pendingPhotoIds } from './archive';
 import { analyzeImage } from './browser';
 
@@ -34,4 +37,37 @@ export const analyzeArchive = onSchedule({ ...machine, schedule: 'every day 03:1
   }
   const applied = await applyPendingSuggestions(db);
   console.log(`Daily analysis: ${analysed} of ${ids.length} waiting photo(s) analysed; suggestions applied to ${applied}.`);
+});
+
+// The Family Time Box connector for Claude (claude.ai custom connector), with OAuth sign-in through
+// Google and the family allowlist. See mcp/README.md, "Hosted connector". Its address is the
+// function's run.app URL plus /mcp; discovery documents live at the root of that address.
+const connectorApps = new Map<string, ReturnType<typeof createRemoteApp>>();
+const connectorFor = (base: string) => {
+  let app = connectorApps.get(base);
+  if (!app) {
+    const projectId = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || '';
+    const apiKey = process.env.MCP_WEB_API_KEY || '';
+    if (!apiKey) throw new Error('Set MCP_WEB_API_KEY in functions/.env (the apiKey of the app\'s Firebase web config).');
+    app = createRemoteApp({
+      // functions/ has its own (newer) firebase-admin; the connector's types come from the app's copy.
+      db: db as unknown as Parameters<typeof createRemoteApp>[0]['db'], auth: getAuth() as unknown as Parameters<typeof createRemoteApp>[0]['auth'], baseUrl: new URL(base),
+      webConfig: { apiKey, projectId, authDomain: process.env.MCP_AUTH_DOMAIN || `${projectId}.firebaseapp.com` },
+      ...(process.env.MCP_REDIRECT_HOSTS ? { redirectHosts: process.env.MCP_REDIRECT_HOSTS.split(',').map(host => host.trim()).filter(Boolean) } : {}),
+    });
+    connectorApps.set(base, app);
+  }
+  return app;
+};
+
+export const mcp = onRequest({ region, memory: '512MiB', cpu: 1, concurrency: 20, timeoutSeconds: 120, maxInstances: 3, invoker: 'public' }, (req, res) => {
+  try {
+    // OAuth endpoints sit at the root of the address, so only an origin works (the run.app address does).
+    // MCP_PUBLIC_URL pins it (e.g. a custom domain); otherwise it is the host this request came in on.
+    const origin = process.env.MCP_PUBLIC_URL ? new URL(process.env.MCP_PUBLIC_URL).origin : `https://${req.get('x-forwarded-host') || req.get('host')}`;
+    connectorFor(`${origin}/`)(req, res);
+  } catch (error) {
+    console.error('Connector setup failed', error);
+    res.status(500).send('The connector is not configured. See the function logs.');
+  }
 });

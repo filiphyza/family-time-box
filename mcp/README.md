@@ -4,6 +4,9 @@ A local [MCP](https://modelcontextprotocol.io) server that lets Claude read the 
 (search photos, look at them, explore people and the family tree) and **suggest** additions.
 Suggestions never change family data. They wait for a person to confirm or dismiss them in the app.
 
+It comes in two forms with the same tools: this local server for Claude Code and Claude Desktop on one computer, and a
+[hosted connector](#hosted-connector-claudeai-web-and-phone) in the app's Firebase backend for claude.ai on any device.
+
 ## Set up
 
 From the app folder (`ancestrylens-app`):
@@ -103,6 +106,70 @@ suggestion arrived still has the old copy of that photo. Editing the same photo 
 the suggestion (nothing confirmed is lost). Suggested captions and the tree's Suggestions
 button need an app build that includes them. The older live site shows a suggested caption as ordinary text.
 
+## Hosted connector (claude.ai, web and phone)
+
+The same tools also run in the app's Firebase backend as the Cloud Function `mcp`. Add it in claude.ai as a
+custom connector. Everyone on the family allowlist can then connect with their own Google account, from any
+device. Uploading local files is not offered there (the server cannot see your disk).
+
+How sign-in works:
+
+- Claude registers itself and sends you to a sign-in page served by the function. Sign in with Google, like in the
+  app. The function checks the family allowlist (Firestore `access/allowlist`) and sends Claude back with a one-time code.
+- Claude trades the code for an access token (1 hour) and a refresh token (30 days, replaced on each use). Codes
+  and tokens are stored only as SHA-256 hashes, in the `mcp*` Firestore collections. The app's security rules never expose these collections.
+- The allowlist is checked at sign-in, on every refresh, and on every request (cached for a minute). Removing an
+  address cuts that person off within a minute. To sign everyone out at once, delete the `mcpTokens` collection.
+- Sign-in only sends codes to `claude.ai`, `claude.com` or a loopback address (Claude Code). `MCP_REDIRECT_HOSTS`
+  in `functions/.env` changes the hosts, comma-separated.
+- Every suggestion is written in a Firestore transaction, with an entry in `mcpBackups`: who, which fields, and the
+  record as it was.
+
+### Deploy (once, about 10 minutes)
+
+From the app folder, with the photo-analysis setup from `functions/README.md` in place (region in `functions/.env`):
+
+1. **Give the sign-in page the app's web API key.** It is the `apiKey` in the `FIREBASE_CONFIG` repository
+   variable, and it is not a secret. This adds it to `functions/.env`:
+
+   ```powershell
+   $config = gh variable get FIREBASE_CONFIG | ConvertFrom-Json; Add-Content functions\.env "MCP_WEB_API_KEY=$($config.apiKey)"
+   ```
+
+2. **Deploy the function.** The build runs first:
+
+   ```powershell
+   npx firebase deploy --only functions:analysis:mcp --project family-time-box
+   ```
+
+   The output ends with `Function URL (mcp(<region>)): https://mcp-<id>-<region-code>.a.run.app`. Use that
+   address. The `cloudfunctions.net` one does not work, because OAuth needs the root of the address.
+
+3. **Allow sign-in on that address.** Go to the Firebase console → *Authentication* → *Settings* → *Authorized
+   domains* → *Add domain*, and add `mcp-<id>-<region-code>.a.run.app` (without `https://`).
+
+4. **Connect Claude.** In claude.ai, go to *Settings* → *Connectors* → *Add custom connector*. Name it "Family Time
+   Box", set the URL to `https://mcp-<id>-<region-code>.a.run.app/mcp`, and choose *Add*, then *Connect*. A sign-in page
+   opens; sign in with your family Google account. The connector then works in claude.ai on the web, in the desktop
+   app and on the phone. Each family member connects their own Claude the same way.
+
+   Claude Code can use it too: `claude mcp add --transport http family-time-box-hosted https://…a.run.app/mcp`,
+   then `/mcp` to sign in.
+
+Opening the root address in a browser shows a short page with the connector URL.
+
+### Cost and limits
+
+- Up to 3 instances, 512 MiB each, 20 requests at a time per instance.
+- It runs only when Claude calls it; the first call after a quiet spell takes a few seconds.
+- Family use stays inside the free Cloud Functions allowance. Each request reads the token, the allowlist (cached)
+  and the archive (cached for a minute per instance).
+- Optional cleanup: in the Google Cloud console, *Firestore* → *Time-to-live*, add policies on the field `expiresAt` for
+  `mcpTokens`, `mcpCodes` and `mcpAuthRequests`. Expired entries already stop working without it.
+
+To turn it off, delete the function (`npx firebase functions:delete mcp --project family-time-box`) and remove
+the connector in claude.ai.
+
 ## Data sources
 
 - **Default: the hosted archive** (Firebase). The server uses the Firestore REST API with your own sign-in,
@@ -118,6 +185,7 @@ Data is cached for 60 seconds, so edits made in the app show up within a minute.
 
 ```powershell
 npm run mcp:test    # vitest: queries, suggestion rules, Firestore reads/writes (against a fake Firestore), the server over MCP
+npm run test:connector-remote   # the hosted connector end to end: OAuth and tools, on the Firestore and Auth emulators (needs Java)
 npx playwright test tests/connector-suggestions.spec.mjs   # the app's review UI for captions and tree suggestions
 npm run mcp:build   # bundles mcp/src (and the app utils it reuses) into mcp/dist/server.mjs
 ```

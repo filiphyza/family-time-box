@@ -1,0 +1,72 @@
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import type { FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
+import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
+import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
+import { PHOTO_FIELDS } from '../firestoreSource';
+
+/** Audit trail of every change the hosted connector makes: who, what, and the record as it was. */
+export const BACKUP_COLLECTION = 'mcpBackups';
+
+// Firestore rejects undefined; the trail keeps deletions visible as null.
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item) => item === undefined ? null : item));
+
+const toUpdate = (patch: FieldPatch) =>
+  Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value]));
+
+/**
+ * The archive as the hosted endpoint sees it. The Admin SDK skips the security rules, so the
+ * endpoint checks the allowlist itself before anything here runs (see oauth.ts). Writes are
+ * transactions: Firestore re-runs the plan if the record changed meanwhile, so a suggestion is
+ * always checked against the record it is written to.
+ */
+export class AdminSource implements ArchiveSource {
+  constructor(private readonly db: Firestore, private readonly actor: string) {}
+
+  get description() { return `hosted archive (signed in as ${this.actor})`; }
+
+  async loadPhotos(): Promise<ArchivePhoto[]> {
+    const snapshot = await this.db.collection('photos').select(...PHOTO_FIELDS).get();
+    return snapshot.docs.map(doc => toArchivePhoto({ id: doc.id, ...doc.data() }));
+  }
+
+  async loadFamilyTree(): Promise<FamilyTreeData> {
+    const doc = await this.db.doc('archive/familyTree').get();
+    return toFamilyTree(doc.exists ? doc.data() : undefined);
+  }
+
+  // Storage download URLs carry their own access token, and only come from these records.
+  loadImage(reference: string) { return loadImageReference(reference); }
+
+  private backup(target: string, fields: string[], before: unknown, after: FieldPatch) {
+    return { at: FieldValue.serverTimestamp(), by: this.actor, target, fields, before: plain(before), after: plain(after) };
+  }
+
+  readonly writer: SuggestionWriter = {
+    updatePhoto: (id, plan) => this.db.runTransaction(async tx => {
+      const ref = this.db.collection('photos').doc(id);
+      const doc = await tx.get(ref);
+      if (!doc.exists) throw new Error(`No photo with id "${id}".`);
+      const photo = toArchivePhoto({ id, ...doc.data() });
+      const patch = plan(photo);
+      const { detectedFaces, detectedFaceCount, ...before } = photo;
+      tx.update(ref, toUpdate(patch));
+      tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`photos/${id}`, Object.keys(patch), before, patch));
+      return { before: photo, patch };
+    }),
+
+    loadTreeSuggestions: async () => {
+      const doc = await this.db.doc('archive/treeSuggestions').get();
+      return doc.exists ? validateTreeSuggestions(doc.data()) : emptyTreeSuggestions();
+    },
+
+    updateTreeSuggestions: plan => this.db.runTransaction(async tx => {
+      const ref = this.db.doc('archive/treeSuggestions');
+      const doc = await tx.get(ref);
+      const current: FamilyTreeSuggestions = doc.exists ? validateTreeSuggestions(doc.data()) : emptyTreeSuggestions();
+      const next = validateTreeSuggestions(plan(current));
+      tx.set(ref, plain(next));
+      tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup('archive/treeSuggestions', ['suggestions'], current, { suggestions: next.suggestions }));
+      return next;
+    }),
+  };
+}

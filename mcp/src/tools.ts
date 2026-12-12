@@ -1,0 +1,380 @@
+import path from 'node:path';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { CachedArchive, imageReference, type ImageVariant } from './archive';
+import { AuthError } from './firestoreSource';
+import { prepareUploadFile } from './upload';
+import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
+import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
+import { describeTreeSuggestion, treeSuggestionProblem } from '../../utils/treeSuggestions';
+
+/**
+ * The connector's tools, shared by the local stdio server (mcp/src/server.ts) and the hosted
+ * endpoint (functions/src/mcp). Options decide what only makes sense locally.
+ */
+export interface ToolOptions {
+  /** upload_photos reads files from this computer's disk, so only the local server offers it. */
+  localFileUploads?: boolean;
+}
+
+const VERSION = '2.1.0';
+
+/** Same id format as the app's uploads (App.tsx generateId). */
+export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
+/** Images above this size are not sent; Claude's image input limit is about 5 MB after base64. */
+export const MAX_IMAGE_BYTES = 3_750_000;
+
+const BASE_INSTRUCTIONS = `Family Time Box is a private family photo archive (a Slovak family; many names, places and descriptions are in Slovak).
+Reading is free. Changes are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
+- Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
+- Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
+- withdraw_suggestion removes your own pending suggestions if you were wrong.
+- Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
+- Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
+- Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
+- Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
+- Prefer thumbnails in view_photo; ask for "original" only when detail matters.`;
+
+const UPLOAD_INSTRUCTIONS = `The one other change is upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.`;
+
+export const createServer = (archive: () => Promise<CachedArchive>, options: ToolOptions = { localFileUploads: true }) => {
+  const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: options.localFileUploads ? `${BASE_INSTRUCTIONS}\n${UPLOAD_INSTRUCTIONS}` : BASE_INSTRUCTIONS });
+  const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+  const suggests = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+  const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
+  const failure = (error: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: (error as Error)?.message || String(error) }] });
+  const load = async () => {
+    const source = await archive();
+    const [photos, tree] = await Promise.all([source.loadPhotos(), source.loadFamilyTree()]);
+    return { source, photos, tree };
+  };
+
+  server.registerTool('archive_overview', {
+    title: 'Archive overview',
+    description: 'Counts and coverage of the family photo archive: photos per decade, undated photos, photos without people or with unnamed faces, pending AI suggestions, most frequent people, places and tags, family tree size. A good first call.',
+    inputSchema: {},
+    annotations: readOnly,
+  }, async () => {
+    try {
+      const { source, photos, tree } = await load();
+      return json(archiveOverview(photos, tree, source.source.description));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('search_photos', {
+    title: 'Search photos',
+    description: 'Find photos by words in the description, place, file name, tags or people (accents and case are ignored), by person, tag, place or date range, or find gaps (undated, no people, unnamed faces). Returns short summaries; use get_photo for details and view_photo to look at them.',
+    inputSchema: {
+      text: z.string().optional().describe('Words that must all appear, e.g. "škôlka Senica".'),
+      person: z.string().optional().describe('Person name or family-tree id. Only confirmed tags count.'),
+      tag: z.string().optional().describe('Exact tag.'),
+      location: z.string().optional().describe('Part of the place name.'),
+      dateFrom: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD. Excludes undated photos.'),
+      dateTo: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD, inclusive. Excludes undated photos.'),
+      undated: z.boolean().optional().describe('true: only undated photos; false: only dated ones.'),
+      withoutPeople: z.boolean().optional().describe('true: photos with no confirmed person.'),
+      withUnnamedFaces: z.boolean().optional().describe('true: photos where the face detector found more faces than are named.'),
+      withPendingSuggestions: z.boolean().optional().describe('true: photos with unconfirmed AI suggestions.'),
+      sort: z.enum(['date', 'date_desc', 'uploaded']).optional().describe('date (oldest first, default), date_desc, or uploaded (newest upload first). Undated photos come last.'),
+      limit: z.number().int().min(1).max(100).optional().describe('Default 25.'),
+      offset: z.number().int().min(0).optional(),
+    },
+    annotations: readOnly,
+  }, async search => {
+    try {
+      const { photos, tree } = await load();
+      return json(searchPhotos(photos, tree, search));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('get_photo', {
+    title: 'Get photo details',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, unconfirmed AI suggestions, and which image versions exist.',
+    inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
+    annotations: readOnly,
+  }, async ({ photoId }) => {
+    try {
+      const { photos, tree } = await load();
+      const photo = photos.find(candidate => candidate.id === photoId);
+      if (!photo) throw new Error(`No photo with id "${photoId}".`);
+      return json(photoDetail(photo, tree));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('view_photo', {
+    title: 'View photos',
+    description: 'Returns the images so you can look at them: thumbnails by default (small, up to 8 at once), or the restored or original scan (up to 2 at once, large). Falls back to the thumbnail when a version is missing or too large.',
+    inputSchema: {
+      photoIds: z.array(z.string()).min(1).max(8).describe('Photo ids from search_photos.'),
+      version: z.enum(['thumbnail', 'restored', 'original']).optional().describe('Default thumbnail.'),
+    },
+    annotations: readOnly,
+  }, async ({ photoIds, version = 'thumbnail' }) => {
+    try {
+      if (version !== 'thumbnail' && photoIds.length > 2) throw new Error('Ask for at most 2 photos at a time in restored or original size, or use thumbnails.');
+      const { source, photos } = await load();
+      const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
+      for (const id of photoIds) {
+        const photo = photos.find(candidate => candidate.id === id);
+        if (!photo) { content.push({ type: 'text', text: `${id}: no such photo.` }); continue; }
+        const label = `${id} (${photo.dateOfPhoto || 'undated'}${photo.location ? `, ${photo.location}` : ''})`;
+        const attempts: ImageVariant[] = version === 'thumbnail' ? ['thumbnail', 'original'] : [version, 'thumbnail'];
+        let shown = false;
+        const notes: string[] = [];
+        for (const variant of attempts) {
+          const reference = imageReference(photo, variant);
+          if (!reference) { notes.push(`no ${variant} version`); continue; }
+          try {
+            const image = await source.loadImage(reference);
+            if (image.data.length > MAX_IMAGE_BYTES) { notes.push(`${variant} is too large to send (${(image.data.length / 1e6).toFixed(1)} MB)`); continue; }
+            content.push({ type: 'text', text: `${label}: ${variant}${notes.length ? ` (${notes.join('; ')})` : ''}` });
+            content.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.mimeType });
+            shown = true;
+            break;
+          } catch (error) { notes.push(`${variant} could not be loaded: ${(error as Error).message}`); }
+        }
+        if (!shown) content.push({ type: 'text', text: `${label}: no image (${notes.join('; ')}).` });
+      }
+      return { content };
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('list_people', {
+    title: 'List people',
+    description: 'Everyone in the family tree with birth and death dates, relationship to the archive owner and number of photos, plus names tagged on photos that have no family-tree card.',
+    inputSchema: { query: z.string().optional().describe('Part of a name, maiden name included.') },
+    annotations: readOnly,
+  }, async ({ query }) => {
+    try {
+      const { photos, tree } = await load();
+      return json(listPeople(photos, tree, { query }));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('get_person', {
+    title: 'Get person',
+    description: 'One family member: names (maiden name included), dates, places, parents, partners, siblings, children, relationship to the archive owner or to another person, and their photos, earliest first.',
+    inputSchema: {
+      person: z.string().describe('Name or family-tree id.'),
+      relativeTo: z.string().optional().describe('Another person (name or id): also returns how "person" is related to them, e.g. "Grandfather".'),
+      photoLimit: z.number().int().min(0).max(100).optional().describe('How many photo summaries to include (default 20).'),
+    },
+    annotations: readOnly,
+  }, async ({ person, relativeTo, photoLimit }) => {
+    try {
+      const { photos, tree } = await load();
+      return json(personDetail(photos, tree, person, { relativeTo, photoLimit }));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('get_family_tree', {
+    title: 'Get family tree',
+    description: 'The family tree as people and families (parents → children). Give "focus" to get only the people within a few steps of one person.',
+    inputSchema: {
+      focus: z.string().optional().describe('Name or id of the person to centre on.'),
+      steps: z.number().int().min(1).max(10).optional().describe('With focus: how many parent/child/partner links to follow (default 2).'),
+    },
+    annotations: readOnly,
+  }, async ({ focus, steps }) => {
+    try {
+      const { photos, tree } = await load();
+      return json(familyTreeView(photos, tree, { focus, steps }));
+    } catch (error) { return failure(error); }
+  });
+
+  const writerFor = async () => {
+    const source = await archive();
+    const writer = source.source.writer;
+    if (!writer) throw new Error('Suggestions can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+    source.invalidate(); // Plan against fresh data.
+    return { source, writer };
+  };
+  const pendingNote = 'It now waits for the family to confirm or dismiss it in the app (reload the app to see it).';
+  const detailsShape = {
+    birthDate: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD.'),
+    deathDate: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD.'),
+    places: z.array(z.string()).optional().describe('Places associated with the person (added to existing ones).'),
+    maidenName: z.string().optional(),
+    gender: z.enum(['male', 'female']).optional().describe('Only used for relationship titles.'),
+  };
+  const evidenceShape = {
+    reason: z.string().max(500).optional().describe('Short evidence the family will see, e.g. "Same house and clothes as img304 (July 1968)".'),
+    basedOnPhotoIds: z.array(z.string()).max(20).optional().describe('Other archive photos that are the evidence.'),
+  };
+
+  server.registerTool('suggest_photo_details', {
+    title: 'Suggest photo date, place or description',
+    description: 'Proposes a date, place and/or description (caption) for a photo. Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Descriptions should follow the archive\'s language (usually Slovak) and use people\'s caption names (nameUsedInCaptions from get_person).',
+    inputSchema: {
+      photoId: z.string(),
+      date: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD; as precise as the evidence allows.'),
+      location: z.string().optional(),
+      description: z.string().max(2000).optional(),
+      ...evidenceShape,
+    },
+    annotations: suggests,
+  }, async ({ photoId, date, location, description, reason, basedOnPhotoIds }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const known = new Set((await source.loadPhotos()).map(photo => photo.id));
+      let changed: string[] = [];
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planPhotoDetails(photo, { date, location, description, reason, basedOnPhotoIds }, known);
+        changed = plan.changed;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, suggested: changed, note: pendingNote });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('suggest_face_name', {
+    title: 'Suggest who a face is',
+    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages. Use a family-tree person when possible so the tag links to their card.',
+    inputSchema: {
+      photoId: z.string(),
+      person: z.string().describe('Family-tree name or id, or a name not yet in the tree.'),
+      faceId: z.string().optional(),
+      x: z.number().min(0).max(100).optional(),
+      y: z.number().min(0).max(100).optional(),
+    },
+    annotations: suggests,
+  }, async ({ photoId, person, faceId, x, y }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const tree = await source.loadFamilyTree();
+      let tagId = '', name = '';
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planFaceName(photo, tree, { person, faceId, x, y });
+        tagId = plan.tag.id; name = plan.tag.name;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, faceTagId: tagId, name, note: pendingNote });
+    } catch (error) { return failure(error); }
+  });
+
+  const treeTool = (kind: 'relative' | 'details') => async (input: any) => {
+    try {
+      const { source, writer } = await writerFor();
+      const [tree, photos] = await Promise.all([source.loadFamilyTree(), source.loadPhotos()]);
+      const known = new Set(photos.map(photo => photo.id));
+      let suggestion: any;
+      await writer.updateTreeSuggestions(current => {
+        const plan = planTreeSuggestion(tree, current, { ...input, kind }, known);
+        suggestion = plan.suggestion;
+        return plan.next;
+      });
+      return json({ saved: true, suggestionId: suggestion.id, summary: describeTreeSuggestion(tree, suggestion, 'en'), note: pendingNote });
+    } catch (error) { return failure(error); }
+  };
+
+  server.registerTool('suggest_relative', {
+    title: 'Suggest a family-tree relative',
+    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. The suggestion waits in the tree\'s Suggestions list until confirmed.',
+    inputSchema: {
+      person: z.string().describe('Existing person (name or id) the relative attaches to.'),
+      relation: z.enum(['parent', 'spouse', 'child']).describe('What "name" is to "person".'),
+      name: z.string().describe('Full name of the relative.'),
+      ...detailsShape,
+      ...evidenceShape,
+    },
+    annotations: suggests,
+  }, treeTool('relative'));
+
+  server.registerTool('suggest_person_details', {
+    title: 'Suggest details for a person',
+    description: 'Proposes birth/death dates, places, maiden name or gender for someone in the family tree. Only fills empty details (places are added); a value that differs from an existing one is refused.',
+    inputSchema: { person: z.string().describe('Name or id.'), ...detailsShape, ...evidenceShape },
+    annotations: suggests,
+  }, treeTool('details'));
+
+  server.registerTool('list_tree_suggestions', {
+    title: 'List pending tree suggestions',
+    description: 'Family-tree suggestions waiting for review, with ids for withdraw_suggestion. (Pending photo suggestions: search_photos with withPendingSuggestions.)',
+    inputSchema: {},
+    annotations: readOnly,
+  }, async () => {
+    try {
+      const source = await archive();
+      if (!source.source.writer) return json({ suggestions: [], note: 'Tree suggestions are only kept in the hosted archive.' });
+      const [tree, current] = await Promise.all([source.loadFamilyTree(), source.source.writer.loadTreeSuggestions()]);
+      return json({ suggestions: current.suggestions.map(suggestion => ({
+        id: suggestion.id, ...describeTreeSuggestion(tree, suggestion, 'en'),
+        suggestedBy: suggestion.suggestedBy || 'unknown', createdAt: suggestion.createdAt,
+        ...(suggestion.reason ? { reason: suggestion.reason } : {}),
+        ...(treeSuggestionProblem(tree, suggestion) ? { problem: `No longer fits the tree (${treeSuggestionProblem(tree, suggestion)})` } : {}),
+      })) });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('withdraw_suggestion', {
+    title: 'Withdraw a suggestion',
+    description: 'Removes one of Claude\'s own pending suggestions: a photo field (date, location, description), a suggested face tag (faceTagId from get_photo), or a tree suggestion (id from list_tree_suggestions). Confirmed data and the app\'s own suggestions are never touched.',
+    inputSchema: {
+      photoId: z.string().optional(),
+      field: z.enum(['date', 'location', 'description']).optional(),
+      faceTagId: z.string().optional(),
+      treeSuggestionId: z.string().optional(),
+    },
+    annotations: { ...suggests, destructiveHint: true },
+  }, async ({ photoId, field, faceTagId, treeSuggestionId }) => {
+    try {
+      const { source, writer } = await writerFor();
+      if (treeSuggestionId) {
+        await writer.updateTreeSuggestions(current => planWithdrawTreeSuggestion(current, treeSuggestionId));
+        return json({ withdrawn: true, treeSuggestionId });
+      }
+      if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
+      await writer.updatePhoto(photoId, photo => planWithdrawFromPhoto(photo, { field, faceTagId }));
+      source.invalidate();
+      return json({ withdrawn: true, photoId, ...(field ? { field } : { faceTagId }) });
+    } catch (error) { return failure(error); }
+  });
+
+  if (options.localFileUploads) server.registerTool('upload_photos', {
+    title: 'Upload photos',
+    description: 'Adds local image files to the archive exactly as the app\'s Upload button does: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg and dated from its Windows comment when it has one. New photos start with no description, place, people or tags; the app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    inputSchema: {
+      paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
+      automaticSuggestions: z.boolean().optional().describe('Like uploading in the app\'s Automatic suggestion mode: the app then proposes faces and date/place for these photos. Default false (Manual).'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ paths, automaticSuggestions }) => {
+    try {
+      const source = await archive();
+      const uploader = source.source.uploader;
+      if (!uploader) throw new Error('Photos can only be uploaded to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+      const existingNames = new Set((await source.loadPhotos()).map(photo => (photo.fileName || '').toLowerCase()));
+      const results: Record<string, unknown>[] = [];
+      for (const filePath of paths) {
+        try {
+          if (!path.isAbsolute(filePath)) throw new Error('Give an absolute path.');
+          const prepared = await prepareUploadFile(filePath);
+          const id = generatePhotoId();
+          const originalUrl = await uploader.uploadImage(`photos/${id}/original`, prepared.bytes, prepared.contentType);
+          // The record the app's upload creates (App.tsx handleUpload).
+          await uploader.createPhoto({
+            id, originalUrl, fileName: prepared.fileName, uploadDate: Date.now(),
+            description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
+            ...(automaticSuggestions ? { autoSuggestions: { faces: true, metadata: true } } : {}),
+          });
+          results.push({
+            file: filePath, uploaded: true, photoId: id, fileName: prepared.fileName, convertedFromTiff: prepared.converted,
+            date: prepared.dateOfPhoto || 'unknown', sizeBytes: prepared.bytes.length,
+            ...(existingNames.has(prepared.fileName.toLowerCase()) ? { sameNameInArchive: true } : {}),
+          });
+          existingNames.add(prepared.fileName.toLowerCase());
+        } catch (error) {
+          if (error instanceof AuthError) throw error;
+          results.push({ file: filePath, uploaded: false, error: (error as Error).message });
+        }
+      }
+      source.invalidate();
+      const uploaded = results.filter(result => result.uploaded).length;
+      return json({ uploaded, failed: results.length - uploaded, results, note: uploaded ? 'Reload the app to see the new photos.' : undefined });
+    } catch (error) { return failure(error); }
+  });
+
+  return server;
+};

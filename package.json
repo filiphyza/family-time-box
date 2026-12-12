@@ -18,6 +18,7 @@
     "mcp:build": "node mcp/build.mjs",
     "mcp:login": "node mcp/build.mjs && node mcp/dist/server.mjs login",
     "mcp:test": "vitest run --root mcp",
+    "test:connector-remote": "firebase emulators:exec --only firestore,auth --project demo-ftb \"vitest run --root mcp test/remote.test.ts\"",
     "build:functions": "node scripts/build-functions.mjs",
     "test:functions": "npm run build:functions && firebase emulators:exec --only firestore,functions --project demo-ftb \"node functions/test/e2e.mjs\""
   },
@@ -44,6 +45,7 @@
     "autoprefixer": "^10.7.1",
     "esbuild": "^0.25.12",
     "firebase-admin": "^13.10.0",
+    "firebase-tools": "^15.39.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.8.2",
