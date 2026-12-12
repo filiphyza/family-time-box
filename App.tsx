@@ -18,6 +18,7 @@ import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople, personNameKey, renamePhotoPerson } from './utils/people';
+import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations, locationKey } from './utils/locations';
 import { displaySource } from './utils/thumbnails';
 import { comparePhotoDates } from './utils/photoDates';
@@ -486,6 +487,21 @@ const App: React.FC = () => {
 
   const uniqueLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
 
+  // People filter shortcuts from the family tree, seen from its starting person; members are filter options.
+  const familyGroups = useMemo(() => {
+    if (!familyTree) return [];
+    const optionByKey = new Map(uniquePeople.map(name => [personNameKey(name), name]));
+    const { groups, spouseGender } = getFamilyGroups(familyTree);
+    const labels = {
+      all: t.familyGroupAll, mother: t.familyGroupMother, father: t.familyGroupFather, own: t.familyGroupOwn,
+      spouse: spouseGender === 'female' ? t.familyGroupWife : spouseGender === 'male' ? t.familyGroupHusband : t.familyGroupPartner,
+    };
+    return groups.map(group => ({
+      label: labels[group.key],
+      members: [...new Set(group.members.map(name => optionByKey.get(personNameKey(name))).filter((name): name is string => Boolean(name)))],
+    })).filter(group => group.members.length > 0);
+  }, [familyTree, uniquePeople, t]);
+
   const recognition = useBackgroundFaceRecognition({
     photos,
     enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
@@ -569,7 +585,8 @@ const App: React.FC = () => {
   const filterSelects = (
     <>
       <MultiFilter label={t.allPeople} icon={Users} options={uniquePeople} selected={filters.people}
-        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
+        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
+        groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} />
       <MultiFilter label={t.allPlaces} icon={MapPin} options={uniqueLocations} selected={filters.locations}
         onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
       <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
