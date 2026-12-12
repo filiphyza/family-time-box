@@ -139,3 +139,61 @@ test('people names can be shown on the photo, and the player can go full screen'
   await slideshow(page).getByRole('button', { name: 'Exit full screen', exact: true }).click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
 });
+
+test('a TV remote drives the slideshow: arrows, OK, the controls row, media keys and Back', async ({ page }) => {
+  await seed(page);
+  const remote = code => page.evaluate(keyCode => {
+    const event = new KeyboardEvent('keydown', { key: 'Unidentified', bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'keyCode', { get: () => keyCode });
+    (document.activeElement || document.body).dispatchEvent(event);
+  }, code);
+  const label = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+
+  await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
+  await expect(slideshow(page)).toBeVisible();
+  // On the photo: OK pauses, ← → change the photo.
+  await page.keyboard.press('Enter');
+  await expect(slideshow(page).getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  const first = await current(page);
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => current(page)).not.toBe(first);
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(() => current(page)).toBe(first);
+
+  // ↓ goes to the controls (on Play); ← → move between buttons and OK presses one.
+  await page.keyboard.press('ArrowDown');
+  expect(await label()).toBe('Play');
+  await page.keyboard.press('ArrowRight');
+  expect(await label()).toBe('Next photo');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => current(page)).toBe('Slide 2');
+  await page.keyboard.press('ArrowRight');
+  expect(await label()).toBe('Repeat');
+  // ↑ returns to the photo, where → is the next photo again; Back in the controls also only leaves them.
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => current(page)).toBe('Slide 3');
+  await page.keyboard.press('ArrowDown');
+  await remote(10009);
+  await expect(slideshow(page)).toBeVisible();
+  expect(await label()).toBe('Slideshow');
+
+  // Media keys (Samsung Tizen codes): play/pause, next, previous.
+  await remote(10252);
+  await expect(slideshow(page).getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await remote(10252);
+  await expect(slideshow(page).getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await remote(10233);
+  await expect.poll(() => current(page)).toBe('Slide 4');
+  await remote(10232);
+  await expect.poll(() => current(page)).toBe('Slide 3');
+
+  // Back on the remote closes it; so does the browser's Back, without leaving the app.
+  await remote(10009);
+  await expect(slideshow(page)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
+  await expect(slideshow(page)).toBeVisible();
+  await page.goBack();
+  await expect(slideshow(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Play slideshow', exact: true })).toBeVisible();
+});

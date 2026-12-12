@@ -13,6 +13,15 @@ type RepeatMode = 'off' | 'all' | 'one';
 const NEXT_REPEAT: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
 const IDLE_MS = 3000;
 const PEOPLE_KEY = 'ftb-slideshow-people'; // this viewer's choice to show names on the photos
+// TV remotes and media keyboards: key names where the browser gives them, Tizen/webOS key codes otherwise.
+type MediaAction = 'toggle' | 'play' | 'pause' | 'next' | 'previous' | 'stop';
+const MEDIA_KEYS: Record<string, MediaAction> = {
+  MediaPlayPause: 'toggle', MediaPlay: 'play', MediaPause: 'pause', MediaStop: 'stop',
+  MediaTrackNext: 'next', MediaFastForward: 'next', MediaTrackPrevious: 'previous', MediaRewind: 'previous',
+};
+const MEDIA_CODES: Record<number, MediaAction> = { 10252: 'toggle', 415: 'play', 19: 'pause', 413: 'stop', 417: 'next', 10233: 'next', 412: 'previous', 10232: 'previous' };
+const isBackKey = (event: KeyboardEvent) => event.key === 'Escape' || event.key === 'GoBack' || event.key === 'BrowserBack' || event.keyCode === 10009 || event.keyCode === 461;
+
 const readPeopleChoice = () => { try { return localStorage.getItem(PEOPLE_KEY) === 'on'; } catch { return false; } };
 
 interface SlideshowProps {
@@ -158,21 +167,64 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     setPlaying(value => !value);
   }, [playing, ended]);
 
+  // Back (TV remote, Android, browser) closes the slideshow: it has its own history entry.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!history.state?.ftbSlideshow) history.pushState({ ...history.state, ftbSlideshow: true }, '');
+    const onPop = () => onCloseRef.current();
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  const close = useCallback(() => {
+    if (history.state?.ftbSlideshow) history.back(); // popstate then closes
+    else onClose();
+  }, [onClose]);
+
+  // Remote control. On the photo: ← → previous/next, OK play/pause, ↓ or ↑ to the controls.
+  // In the controls: ← → move between buttons, OK presses, ↑ or Back returns to the photo.
+  const [rowMode, setRowMode] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  const enterRow = useCallback(() => { setRowMode(true); playButton.current?.focus(); }, []);
+  const leaveRow = useCallback(() => { setRowMode(false); rootRef.current?.focus(); }, []);
+  useEffect(() => { if (idle && playing && rowMode) leaveRow(); }, [idle, playing, rowMode, leaveRow]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       wake();
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+      const media = MEDIA_KEYS[event.key] || MEDIA_CODES[event.keyCode];
+      const onButton = event.target instanceof HTMLButtonElement;
+      if (isBackKey(event)) { event.preventDefault(); if (rowMode) leaveRow(); else close(); }
+      else if (media) {
+        event.preventDefault();
+        if (media === 'toggle') togglePlay();
+        else if (media === 'play') { if (!playing) togglePlay(); }
+        else if (media === 'pause') setPlaying(false);
+        else if (media === 'next') go(1);
+        else if (media === 'previous') go(-1);
+        else close();
+      }
+      else if (rowMode && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        const buttons = [...(row.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[Math.max(0, Math.min(buttons.length - 1, (index < 0 ? 0 : index) + (event.key === 'ArrowRight' ? 1 : -1)))]?.focus();
+      }
+      else if (rowMode && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { event.preventDefault(); if (event.key === 'ArrowUp') leaveRow(); }
       else if (event.key === 'ArrowRight') { event.preventDefault(); go(1); }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); go(-1); }
-      else if ((event.key === ' ' || event.key.toLowerCase() === 'k') && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); togglePlay(); }
-      else if (event.key.toLowerCase() === 's' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); toggleShuffle(); }
-      else if (event.key.toLowerCase() === 'r' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); setRepeat(mode => NEXT_REPEAT[mode]); }
-      else if (event.key.toLowerCase() === 't' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); togglePeople(); }
-      else if (event.key.toLowerCase() === 'f' && !event.metaKey && !event.ctrlKey && canFullScreen) { event.preventDefault(); toggleFullScreen(); }
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); enterRow(); }
+      else if (event.key === 'Enter' && !onButton) { event.preventDefault(); togglePlay(); }
+      else if ((event.key === ' ' || event.key.toLowerCase() === 'k') && !onButton) { event.preventDefault(); togglePlay(); }
+      else if (event.key.toLowerCase() === 's' && plain) { event.preventDefault(); toggleShuffle(); }
+      else if (event.key.toLowerCase() === 'r' && plain) { event.preventDefault(); setRepeat(mode => NEXT_REPEAT[mode]); }
+      else if (event.key.toLowerCase() === 't' && plain) { event.preventDefault(); togglePeople(); }
+      else if (event.key.toLowerCase() === 'f' && plain && canFullScreen) { event.preventDefault(); toggleFullScreen(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, onClose, toggleShuffle, togglePlay, togglePeople, toggleFullScreen, canFullScreen, wake]);
+  }, [go, close, toggleShuffle, togglePlay, togglePeople, toggleFullScreen, canFullScreen, wake, rowMode, enterRow, leaveRow, playing]);
 
   // Keep the screen on while presenting (where the browser allows it).
   useEffect(() => {
@@ -182,7 +234,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     return () => { lock?.release().catch(() => {}); };
   }, []);
 
-  useEffect(() => { playButton.current?.focus(); }, []);
+  useEffect(() => { rootRef.current?.focus(); }, []);
 
 
   const caption = useMemo(() => {
@@ -212,9 +264,9 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const control = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-on-plate/80 transition-colors hover:text-on-plate disabled:opacity-40';
 
   return (
-    <div ref={rootRef} role="dialog" aria-modal="true" aria-label={t.slideshow} onPointerMove={wake} onPointerDown={wake}
-      className={`rk-plate fixed inset-0 z-50 flex flex-col bg-plate text-on-plate ${hidden ? 'cursor-none' : ''}`}>
-      <button type="button" onClick={onClose} aria-label={t.closeSlideshow} title={t.closeSlideshow}
+    <div ref={rootRef} role="dialog" aria-modal="true" aria-label={t.slideshow} tabIndex={-1} onPointerMove={wake} onPointerDown={wake}
+      className={`rk-plate fixed inset-0 outline-none z-50 flex flex-col bg-plate text-on-plate ${hidden ? 'cursor-none' : ''}`}>
+      <button type="button" onClick={close} aria-label={t.closeSlideshow} title={t.closeSlideshow}
         className={`absolute right-4 top-4 z-10 ${control} transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
         <X size={22} strokeWidth={1.75} aria-hidden="true" />
       </button>
@@ -256,7 +308,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
 
       {/* Player bar: people and full screen on the outside, the transport in the middle, then the time on this photo as a progress bar */}
       <div className={`mx-auto w-full max-w-xl shrink-0 px-4 sm:px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
-        <div className="flex items-center justify-center gap-1 sm:gap-4">
+        <div ref={row} className="flex items-center justify-center gap-1 sm:gap-4">
           <button type="button" onClick={togglePeople} aria-pressed={showPeople} aria-label={showPeople ? t.hidePeople : t.showPeople} title={showPeople ? t.hidePeople : t.showPeople}
             className={`${control} relative ${showPeople ? '!text-oxblood' : ''}`}>
             <Tags size={20} strokeWidth={1.75} aria-hidden="true" />
