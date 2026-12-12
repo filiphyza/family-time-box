@@ -2,8 +2,8 @@
    below the sm breakpoint); phones held sideways get a thinner header so the tree keeps its height.
    Keep the queries in sync with COMPACT_QUERY and LANDSCAPE_QUERY in components/FamilyTree.tsx. */
 @media (max-width: 639px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
-  /* Random photo and app install stay on larger screens; the header keeps only the essentials. */
-  .app-header .app-shuffle, .app-header .app-install { display: none !important; }
+  /* App install stays on larger screens; the header keeps only the essentials (Play stays). */
+  .app-header .app-install { display: none !important; }
 }
 @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   :root { --header-height: 44px; }
@@ -37,9 +37,8 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .app-header { border-bottom: 1px solid var(--hairline); }
 .rk-backdrop-faint { --wash: var(--wash-faint); }
 
-/* Page title block: the archive (eyebrow), the page (title) and a line of facts. */
+/* Page title block: the page (title) and a line of facts. */
 .rk-titleblock { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rk-eyebrow { font-family: var(--font-display); font-size: 12px; line-height: 16px; letter-spacing: .2em; text-transform: uppercase; color: var(--oxblood); }
 .rk-title-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 14px; }
 .rk-title-meta { font-family: var(--font-display); font-size: 15px; letter-spacing: .03em; color: var(--ink-soft); }
 .rk-title-meta::before { content: "— "; color: var(--brace); }
@@ -51,3 +50,12 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 @media (min-width: 640px) { .rk-gallery { --main-px: 24px; --main-pt: 32px; } }
 @media (min-width: 1024px) { .rk-gallery { --main-px: 32px; } }
 .rk-titleband { padding-bottom: 18px; }
+
+/* Gallery hero action: a round Play beside the page title (like a music player's), filled in ink so it
+   does not compete with the red Upload button; on Plate it turns cream. Disabled stays visible, greyed. */
+.rk-hero-play { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 9999px;
+  background: var(--ink); color: var(--paper); box-shadow: var(--shadow-card); transition: background-color .2s var(--ease); }
+.rk-hero-play svg { transform: translateX(2px); }
+.rk-hero-play:hover { background: var(--ink-mid); }
+.rk-hero-play[aria-disabled="true"] { background: rgb(var(--rk-ink) / .25); color: var(--paper); box-shadow: none; cursor: not-allowed; }
+@media (max-width: 639px) { .rk-hero-play { width: 44px; height: 44px; } }

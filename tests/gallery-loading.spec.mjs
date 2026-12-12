@@ -32,7 +32,7 @@ test('manual loading works without IntersectionObserver and filtering resets the
   await seed(page, { automatic: false });
   await page.getByRole('button', { name: 'Load more photos', exact: true }).click();
   await expect(page.locator('main img')).toHaveCount(48);
-  const search = page.getByPlaceholder('Search memories, people, tags...');
+  const search = page.getByPlaceholder('Search memories, people, places...');
   await search.fill('Memory 075');
   await expect(page.locator('main img')).toHaveCount(1);
   await expect(page.getByRole('img', { name: 'Memory 075', exact: true })).toBeVisible();

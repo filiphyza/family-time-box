@@ -1,7 +1,8 @@
-import React, { useState, useRef, useEffect, MouseEvent } from 'react';
+import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from 'react';
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
-import { X, Tag, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload } from 'lucide-react';
+import { collectArchiveLocations } from '../utils/locations';
+import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload } from 'lucide-react';
 import * as GeminiService from '../services/geminiService';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
@@ -60,12 +61,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const imageRef = useRef<HTMLImageElement>(null);
 
   const t = translations[language];
+  const locationListId = useId();
+  const knownLocations = useMemo(() => collectArchiveLocations(archivePhotos), [archivePhotos]);
   const ai = aiSuggestionTranslations[language];
   const recognitionResult = validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID) ? photo.faceRecognition : null;
   const isRecognizingThisPhoto = recognition.running && recognition.currentPhotoId === photo.id;
 
   // Input states for adding new items via sidebar
-  const [newTag, setNewTag] = useState('');
 
   const handleRestore = async () => {
     // Set loading state
@@ -105,19 +107,16 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
          );
          
          // Use safe checks
-         if (!analysis || (!analysis.description && (!analysis.tags || analysis.tags.length === 0))) {
+         if (!analysis || !analysis.description) {
              throw new Error("No analysis data returned");
          }
 
          const current = getCurrentPhoto(photo.id);
          if (!current || current.originalUrl !== photo.originalUrl) return;
-         const currentTags = current.tags || [];
-         const newTags = analysis.tags || [];
          const updated = {
              ...current,
              description: current.description === photo.description ? (analysis.description || current.description) : current.description, 
              location: current.location === photo.location ? (analysis.location || current.location) : current.location,
-             tags: [...new Set([...currentTags, ...newTags])]
          };
          onUpdate(updated);
          
@@ -244,18 +243,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const addTag = () => {
-    if (!newTag.trim()) return;
-    const current = getCurrentPhoto(photo.id);
-    if (!current || current.originalUrl !== photo.originalUrl) return;
-    const currentTags = current.tags || [];
-    if (currentTags.includes(newTag.trim())) return;
-
-    const updated = { ...current, tags: [...currentTags, newTag.trim()] };
-    onUpdate(updated);
-    setNewTag('');
-  };
-
   const removePerson = (p: string) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
@@ -263,14 +250,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     const updated = { ...current, people: currentPeople.filter(person => personNameKey(person) !== personNameKey(p)),
       faceTags: (current.faceTags || []).filter(tag => personNameKey(tag.name) !== personNameKey(p)),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) };
-    onUpdate(updated);
-  };
-
-  const removeTag = (t: string) => {
-    const current = getCurrentPhoto(photo.id);
-    if (!current || current.originalUrl !== photo.originalUrl) return;
-    const currentTags = current.tags || [];
-    const updated = { ...current, tags: currentTags.filter(x => x !== t) };
     onUpdate(updated);
   };
 
@@ -580,10 +559,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                         value={photo.location || ''}
                         onChange={(e) => updateField('location', e.target.value)}
                         aria-label={t.location}
+                        list={locationListId}
+                        autoComplete="off"
                         placeholder="e.g. Grandma's Garden, Paris"
                         className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 pl-10 pr-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none placeholder-slate-500"
                     />
                 </div>
+                {/* Places already used in the archive, suggested while typing (like people's names). */}
+                <datalist id={locationListId}>{knownLocations.map(place => <option key={place} value={place} />)}</datalist>
                 {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmPlace} onClick={() => confirmAiMetadata('location')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmPlace}</button></div>}
             </div>
 
@@ -635,31 +618,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 </div>
                 <PersonPicker knownPeople={knownPeople} excludedPeople={photo.people || []} language={language} onSelect={addPerson} />
                 <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
-            </div>
-            {/* Tags */}
-            <div className="space-y-2">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.tags}</label>
-                <div className="flex flex-wrap gap-2 mb-2">
-                    {(photo.tags || []).map(t => (
-                        <span key={t} className="bg-sepia-900/30 border border-sepia-800 text-sepia-300 px-2 py-1 rounded text-xs flex items-center gap-1">
-                            #{t}
-                            <button onClick={() => removeTag(t)} className="hover:text-red-400" type="button"><X size={12}/></button>
-                        </span>
-                    ))}
-                </div>
-                <div className="flex gap-2">
-                    <input 
-                        type="text" 
-                        value={newTag}
-                        onChange={(e) => setNewTag(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && addTag()}
-                        placeholder={t.addTagPlaceholder}
-                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none"
-                    />
-                    <button onClick={addTag} className="bg-slate-700 hover:bg-slate-600 p-2 rounded-lg text-slate-300" type="button">
-                        <Tag size={18} />
-                    </button>
-                </div>
             </div>
         </div>
         </fieldset>

@@ -13,8 +13,8 @@ async function seed(page) {
       context.fillRect(0, 0, canvas.width, canvas.height);
       await storageService.savePhoto({
         id: `navigation-${index}`, fileName: `photo-${index}.png`, originalUrl: canvas.toDataURL(), uploadDate: index,
-        description: `Navigation memory ${index}`, location: `Location ${index}`, people: [],
-        tags: index === 2 ? [] : ['selected'], faceTags: [], dateOfPhoto: '', isRestoring: false,
+        description: `Navigation memory ${index}`, location: index === 2 ? 'Other place' : 'Selected place', people: [],
+        tags: [], faceTags: [], dateOfPhoto: '', isRestoring: false,
       });
     }
   });
@@ -108,11 +108,9 @@ test('editor navigation keeps saved metadata and clears unsubmitted drafts betwe
   await mode(page).click();
   await open(page, 3);
   await editor(page).locator('textarea').fill('Edited while browsing');
-  await editor(page).getByPlaceholder('Add tag (e.g. Vacation)...').fill('unsubmitted tag');
   await editor(page).getByRole('combobox', { name: 'Person name', exact: true }).fill('Unsubmitted person');
   await navigate(page, 'next');
   await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
-  await expect(editor(page).getByPlaceholder('Add tag (e.g. Vacation)...')).toHaveValue('');
   await expect(editor(page).getByRole('combobox', { name: 'Person name', exact: true })).toHaveValue('');
   await expect(position(page)).toHaveText('2 / 3');
   await navigate(page, 'previous');
@@ -158,7 +156,9 @@ test('arrow keys edit fields without navigating and still navigate outside field
 
 test('both modes navigate only the filtered gallery and keep the current position when switching modes', async ({ page }) => {
   await seed(page);
-  await page.locator('select').nth(1).selectOption('selected');
+  await page.getByRole('button', { name: 'All places', exact: true }).click();
+  await page.getByRole('group', { name: 'All places', exact: true }).getByRole('checkbox', { name: 'Selected place', exact: true }).check();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('img', { name: 'Navigation memory 2', exact: true })).toHaveCount(0);
   await open(page, 3);
   await expect(position(page)).toHaveText('1 / 2');
@@ -178,7 +178,7 @@ test('both modes navigate only the filtered gallery and keep the current positio
 
 test('edits do not reorder the open photo sequence or remove the current photo mid-edit', async ({ page }) => {
   await seed(page);
-  await page.getByPlaceholder('Search memories, people, tags...').fill('Navigation memory');
+  await page.getByPlaceholder('Search memories, people, places...').fill('Navigation memory');
   await mode(page).click();
   await open(page, 3);
   await editor(page).getByRole('combobox', { name: 'Date Taken precision', exact: true }).selectOption('date');

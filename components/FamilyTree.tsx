@@ -20,7 +20,6 @@ interface Props {
   knownPeople: string[];
   photos: Photo[];
   language: Language;
-  archiveLabel?: string; // Eyebrow above the page title (Settings › Archive name).
   onSave: (tree: FamilyTreeData) => Promise<void>;
   onPersonSave: (tree: FamilyTreeData, personId: string) => Promise<void>;
   suggestions?: FamilyTreeSuggestion[];
@@ -40,7 +39,7 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, archiveLabel, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -334,7 +333,6 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const heading = (
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
       <div className="rk-titleblock">
-        {archiveLabel && <p className="rk-eyebrow">{archiveLabel}</p>}
         <div className="rk-title-line">
           <h1>{t.familyTree}</h1>
           {tree.rootId && <span className="rk-title-meta ft-count-meta">{tree.people.length} {t.peopleCount}</span>}
