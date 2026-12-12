@@ -38,6 +38,7 @@ const startServer = () => server ||= new Promise<number>((resolve, reject) => {
     } catch { response.writeHead(404).end(); }
   });
   instance.on('error', reject);
+  instance.unref(); // never keeps the process alive on its own
   instance.listen(0, '127.0.0.1', () => resolve((instance.address() as AddressInfo).port));
 });
 

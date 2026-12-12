@@ -71,3 +71,9 @@ for Cloud Storage. Set a budget alert.
 - Each app start reads every photo record (about 21 MB with the face and scene data). That is well within the free
   allowance for family use.
 - The service-account key gives full control of the project. Keep it private and delete it in the console after the upload.
+
+## Optional: analyse photos on the server
+
+By default, face signatures, scene fingerprints and automatic suggestions are computed in the browser while the app is open.
+To have them computed on Google's servers as soon as a photo is added (and nightly for anything missed), deploy the
+photo-analysis function: see [functions/README.md](functions/README.md).

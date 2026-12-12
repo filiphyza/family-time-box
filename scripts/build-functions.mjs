@@ -26,6 +26,7 @@ for (const [folder, names] of assets) {
   }
 }
 
+await fs.rm(path.join(functions, 'lib'), { recursive: true, force: true });
 await esbuild({
   entryPoints: [path.join(functions, 'src', 'index.ts')],
   outfile: path.join(functions, 'lib', 'index.js'),

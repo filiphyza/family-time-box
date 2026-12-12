@@ -15,7 +15,8 @@
     "predev": "node scripts/prepare-face-detection.mjs && node scripts/prepare-face-recognition.mjs && node scripts/prepare-scene-embedding.mjs",
     "prebuild": "node scripts/prepare-face-detection.mjs && node scripts/prepare-face-recognition.mjs && node scripts/prepare-scene-embedding.mjs",
     "screenshots:mobile": "node scripts/mobile-screenshots.mjs",
-    "build:functions": "node scripts/build-functions.mjs"
+    "build:functions": "node scripts/build-functions.mjs",
+    "test:functions": "npm run build:functions && firebase emulators:exec --only firestore,functions --project demo-ftb \"node functions/test/e2e.mjs\""
   },
   "dependencies": {
     "@fontsource/cardo": "^5.3.1",
