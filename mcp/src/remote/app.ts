@@ -83,6 +83,19 @@ export const createRemoteApp = (settings: RemoteSettings) => {
     const server = createServer(async () => archiveFor(email), { localFileUploads: false });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
+    // A refused request is logged with what identifies it (no tokens, no arguments): the JSON-RPC
+    // method(s), the protocol version the client asked for, and the transport's reason.
+    transport.onerror = error => {
+      const messages = Array.isArray(req.body) ? req.body : [req.body];
+      console.warn('MCP request refused', JSON.stringify({
+        reason: error.message.slice(0, 300),
+        methods: messages.map(message => (message && typeof message === 'object' && 'method' in message) ? String(message.method) : 'response').slice(0, 10),
+        protocolVersionHeader: req.get('mcp-protocol-version') || null,
+        initializeVersion: messages.find(message => message?.method === 'initialize')?.params?.protocolVersion ?? null,
+        sessionIdHeader: Boolean(req.get('mcp-session-id')),
+        userAgent: (req.get('user-agent') || '').slice(0, 60),
+      }));
+    };
     try {
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);

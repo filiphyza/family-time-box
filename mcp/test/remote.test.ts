@@ -4,7 +4,7 @@
 // own OAuth client (dynamic registration, PKCE, token refresh), as claude.ai would do it.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initializeApp, deleteApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
@@ -181,6 +181,23 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await call(client, 'withdraw_suggestion', { photoId: 'p3', field: 'date' });
     expect((await db.doc('photos/p3').get()).data()).toMatchObject({ dateOfPhoto: '' });
     expect((await db.doc('photos/p3').get()).data()!.aiMetadata).toBeUndefined();
+    await client.close();
+  });
+
+  it('logs why a request was refused, without tokens or arguments', async () => {
+    const { provider, client } = await authorizeAndConnect();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await fetch(`${base}mcp`, { method: 'POST', headers: { Authorization: `Bearer ${provider.saved.access_token}`, 'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2099-01-01' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { secret: 'x' } }) });
+    expect(response.status).toBe(400);
+    const line = warn.mock.calls.find(call => call[0] === 'MCP request refused');
+    warn.mockRestore();
+    expect(line).toBeTruthy();
+    const logged = JSON.parse(line![1]);
+    expect(logged).toMatchObject({ methods: ['tools/list'], protocolVersionHeader: '2099-01-01', initializeVersion: null });
+    expect(logged.reason).toContain('Unsupported protocol version');
+    expect(line!.join(' ')).not.toContain(provider.saved.access_token);
+    expect(line!.join(' ')).not.toContain('secret');
     await client.close();
   });
 
