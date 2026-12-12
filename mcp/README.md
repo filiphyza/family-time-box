@@ -158,7 +158,7 @@ From the app folder, with the photo-analysis setup from `functions/README.md` in
    On a phone the sign-in page ends with **Return to Claude**: tap it. The phone only hands the result to the
    Claude app on a tap, so an automatic redirect would leave the connection unfinished.
 
-   Claude Code can use it too: `claude mcp add --transport http family-time-box-hosted https://…a.run.app/mcp`,
+   Claude Code can use it too: `claude mcp add --transport http family-time-box-hosted https://mcp-692417611400.europe-west1.run.app/mcp`,
    then `/mcp` to sign in.
 
 Opening the root address in a browser shows a short page with the connector URL.
