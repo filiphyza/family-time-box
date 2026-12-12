@@ -124,7 +124,7 @@ test('family groups from the tree tick their people in the People filter', async
   await filterButton.click();
   const groups = page.getByRole('group', { name: 'From the family tree', exact: true });
   const group = label => groups.getByRole('checkbox', { name: label });
-  await expect(groups.locator('label')).toHaveText(['All family members9', "My mother's family2", "My father's family2", 'My family6', "My wife's family2"]);
+  await expect(groups.locator('label')).toHaveText(['All family members9', "My mother's family2", "My father's family2", 'My family3', "My wife's family2"]);
 
   await group("My wife's family").check();
   await expect.poll(async () => (await shown(page)).sort()).toEqual(['Oľga', 'Zuzana']);
@@ -141,7 +141,7 @@ test('family groups from the tree tick their people in the People filter', async
 
   await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
   await group('My family').check();
-  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Eva', 'Filip', 'Ján', 'Mária', 'Peter', 'Zuzana']);
+  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Filip', 'Peter', 'Zuzana']); // me, my wife and our children
   await group('All family members').check();
   await expect.poll(() => shown(page)).toHaveLength(9);
   await expect(filterButton).toHaveText('All family members');
