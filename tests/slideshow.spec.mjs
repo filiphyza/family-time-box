@@ -98,3 +98,44 @@ test('Play is greyed out with an explanation when no photo matches', async ({ pa
   await play.click({ force: true }); // aria-disabled keeps it focusable with its tooltip; clicking does nothing
   await expect(page.getByRole('dialog', { name: 'Slideshow', exact: true })).toHaveCount(0);
 });
+
+test('people names can be shown on the photo, and the player can go full screen', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ language: 'en', storageType: 'local', slideSeconds: 60 });
+    const canvas = document.createElement('canvas');
+    canvas.width = 600; canvas.height = 400;
+    canvas.getContext('2d').fillRect(0, 0, 600, 400);
+    await storageService.savePhoto({ id: 'tagged', fileName: 'tagged.png', originalUrl: canvas.toDataURL(), uploadDate: 1, dateOfPhoto: '1968',
+      description: 'Tagged photo', people: ['Anna', 'Ján', 'Mária'], tags: [], isRestoring: false,
+      faceTags: [{ id: 'a', name: 'Anna', x: 30, y: 40 }, { id: 'j', name: 'Ján', x: 70, y: 45 }] });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
+  const show = slideshow(page).getByRole('button', { name: 'Show people', exact: true });
+  await expect(show).toHaveAttribute('aria-pressed', 'false');
+  await expect(slideshow(page).getByRole('list', { name: 'People in this photo' })).toHaveCount(0);
+
+  await show.click();
+  const names = slideshow(page).getByRole('list', { name: 'People in this photo' });
+  await expect(names.getByRole('listitem')).toHaveText(['Anna', 'Ján']);
+  await expect(slideshow(page).getByText('Mária', { exact: true })).toBeVisible(); // tagged without a face position: under the caption
+  // Anna's label sits left of Ján's, where their faces are.
+  const [anna, jan] = await names.getByRole('listitem').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
+  expect(anna).toBeLessThan(jan);
+
+  // T toggles too, and the choice is remembered for the next slideshow.
+  await page.keyboard.press('t');
+  await expect(slideshow(page).getByRole('button', { name: 'Show people', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('t');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
+  await expect(slideshow(page).getByRole('button', { name: 'Hide people', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  const full = slideshow(page).getByRole('button', { name: 'Full screen', exact: true });
+  await full.click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)).toBe('Slideshow');
+  await slideshow(page).getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+});

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X, MapPin } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Maximize, Minimize, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tags, Users, X, MapPin } from 'lucide-react';
+import { personNameKey } from '../utils/people';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
@@ -10,6 +11,8 @@ const TICK_MS = 100;
 type RepeatMode = 'off' | 'all' | 'one';
 const NEXT_REPEAT: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
 const IDLE_MS = 3000;
+const PEOPLE_KEY = 'ftb-slideshow-people'; // this viewer's choice to show names on the photos
+const readPeopleChoice = () => { try { return localStorage.getItem(PEOPLE_KEY) === 'on'; } catch { return false; } };
 
 interface SlideshowProps {
   photos: Photo[]; // the gallery's filtered photos, in gallery order
@@ -39,7 +42,14 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const duration = Math.max(1, seconds) * 1000;
   const [elapsed, setElapsed] = useState(0);
   const [idle, setIdle] = useState(false);
+  const [showPeople, setShowPeople] = useState(readPeopleChoice);
+  const [fullScreen, setFullScreen] = useState(false);
+  const canFullScreen = typeof document !== 'undefined' && document.fullscreenEnabled;
   const playButton = useRef<HTMLButtonElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const [printBox, setPrintBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const total = photos.length;
   const photo = photos[order[position]];
 
@@ -88,6 +98,39 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   }, []);
   useEffect(() => { wake(); return () => window.clearTimeout(idleTimer.current); }, [wake]);
 
+  const togglePeople = useCallback(() => setShowPeople(on => {
+    try { localStorage.setItem(PEOPLE_KEY, on ? 'off' : 'on'); } catch { /* storage blocked: the choice lasts for this slideshow */ }
+    return !on;
+  }), []);
+
+  // Full screen for the whole player; leaving the slideshow leaves full screen too.
+  const toggleFullScreen = useCallback(() => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else rootRef.current?.requestFullscreen().catch(() => {});
+  }, []);
+  useEffect(() => {
+    const sync = () => setFullScreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    };
+  }, []);
+
+  // Where the print's picture sits inside the stage, so names can be pinned to faces (tags are % of the image).
+  const measure = useCallback(() => {
+    const img = image.current;
+    if (!img || !img.naturalWidth) return setPrintBox(null);
+    const border = (img.offsetWidth - img.clientWidth) / 2;
+    setPrintBox({ left: img.offsetLeft + border, top: img.offsetTop + border, width: img.clientWidth, height: img.clientHeight });
+  }, []);
+  useLayoutEffect(() => {
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (stage.current) observer.observe(stage.current);
+    return () => observer.disconnect();
+  }, [measure, photo?.id]);
+
   // Play after the list ran out (repeat off) starts again from the first photo.
   const togglePlay = useCallback(() => {
     if (!playing && repeat === 'off' && position === total - 1 && elapsed >= duration) { setPosition(0); setElapsed(0); }
@@ -103,10 +146,12 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
       else if ((event.key === ' ' || event.key.toLowerCase() === 'k') && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); togglePlay(); }
       else if (event.key.toLowerCase() === 's' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); toggleShuffle(); }
       else if (event.key.toLowerCase() === 'r' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); setRepeat(mode => NEXT_REPEAT[mode]); }
+      else if (event.key.toLowerCase() === 't' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); togglePeople(); }
+      else if (event.key.toLowerCase() === 'f' && !event.metaKey && !event.ctrlKey && canFullScreen) { event.preventDefault(); toggleFullScreen(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, onClose, toggleShuffle, togglePlay, wake]);
+  }, [go, onClose, toggleShuffle, togglePlay, togglePeople, toggleFullScreen, canFullScreen, wake]);
 
   // Keep the screen on while presenting (where the browser allows it).
   useEffect(() => {
@@ -122,7 +167,10 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const caption = useMemo(() => {
     if (!photo) return null;
     const date = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : '';
-    return { facts: [date, photo.location?.trim()].filter(Boolean) as string[], description: photo.description?.trim() };
+    // People named on the photo without a face position are listed under the caption instead.
+    const placed = new Set((photo.faceTags || []).map(tag => personNameKey(tag.name)));
+    const unplaced = (photo.people || []).filter(name => !placed.has(personNameKey(name)));
+    return { facts: [date, photo.location?.trim()].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
   }, [photo, language]);
 
   if (!photo) return null;
@@ -130,7 +178,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const control = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-on-plate/80 transition-colors hover:text-on-plate disabled:opacity-40';
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={t.slideshow} onPointerMove={wake} onPointerDown={wake}
+    <div ref={rootRef} role="dialog" aria-modal="true" aria-label={t.slideshow} onPointerMove={wake} onPointerDown={wake}
       className={`rk-plate fixed inset-0 z-50 flex flex-col bg-plate text-on-plate ${hidden ? 'cursor-none' : ''}`}>
       <button type="button" onClick={onClose} aria-label={t.closeSlideshow} title={t.closeSlideshow}
         className={`absolute right-4 top-4 z-10 ${control} transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
@@ -140,9 +188,20 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
       <span aria-label={t.photoPosition} className={`absolute left-5 top-6 z-10 text-xs tabular-nums tracking-[.06em] text-on-plate/70 transition-opacity duration-500 ${hidden ? 'opacity-0' : 'opacity-100'}`}>{position + 1} / {total}</span>
 
       {/* The print, cross-fading from slide to slide */}
-      <div className="flex min-h-0 flex-1 items-center justify-center px-4 pt-14 sm:px-10">
-        <img key={photo.id} src={photo.restoredUrl || photo.originalUrl} alt={photo.description || ''}
+      <div ref={stage} className="relative flex min-h-0 flex-1 items-center justify-center px-4 pt-14 sm:px-10">
+        <img ref={image} key={photo.id} src={photo.restoredUrl || photo.originalUrl} alt={photo.description || ''} onLoad={measure}
           className="max-h-full max-w-full animate-[rk-fade_.6s_ease-out] border-[6px] border-on-plate/90 object-contain shadow-[0_12px_40px_rgba(0,0,0,.5)]" />
+        {/* People: each tagged name pinned below its face */}
+        {showPeople && printBox && (photo.faceTags || []).length > 0 && (
+          <ul aria-label={t.peopleInPhoto} className="pointer-events-none absolute m-0 list-none p-0" style={printBox}>
+            {photo.faceTags.map(tag => (
+              <li key={tag.id} className="absolute flex -translate-x-1/2 flex-col items-center animate-[rk-fade_.3s_ease-out]" style={{ left: `${tag.x}%`, top: `${tag.y}%` }}>
+                <span aria-hidden="true" className="h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-on-plate bg-plate/40 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
+                <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{tag.name}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       {/* Caption: when and where, then the memory */}
@@ -153,11 +212,21 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
           </p>
         )}
         {caption!.description && <p className="mt-1 line-clamp-2 font-display text-lg italic leading-snug text-on-plate/90">{caption!.description}</p>}
+        {showPeople && caption!.unplaced.length > 0 && (
+          <p className="mt-1.5 flex items-center justify-center gap-2 font-ui text-[13px] text-on-plate/75">
+            <Users size={14} strokeWidth={1.5} aria-hidden="true" /><span>{caption!.unplaced.join(' · ')}</span>
+          </p>
+        )}
       </div>
 
-      {/* Player bar: controls, then the time on this photo as a progress bar */}
-      <div className={`mx-auto w-full max-w-xl shrink-0 px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
-        <div className="flex items-center justify-center gap-4">
+      {/* Player bar: people and full screen on the outside, the transport in the middle, then the time on this photo as a progress bar */}
+      <div className={`mx-auto w-full max-w-xl shrink-0 px-4 sm:px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
+        <div className="flex items-center justify-center gap-1 sm:gap-4">
+          <button type="button" onClick={togglePeople} aria-pressed={showPeople} aria-label={showPeople ? t.hidePeople : t.showPeople} title={showPeople ? t.hidePeople : t.showPeople}
+            className={`${control} relative ${showPeople ? '!text-oxblood' : ''}`}>
+            <Tags size={20} strokeWidth={1.75} aria-hidden="true" />
+            {showPeople && <span aria-hidden="true" className="absolute bottom-0.5 h-1 w-1 rounded-full bg-oxblood" />}
+          </button>
           <button type="button" onClick={toggleShuffle} aria-pressed={shuffle} aria-label={t.shuffle} title={t.shuffle}
             className={`${control} relative ${shuffle ? '!text-oxblood' : ''}`}>
             <Shuffle size={20} strokeWidth={1.75} aria-hidden="true" />
@@ -179,6 +248,11 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
             {repeat === 'one' ? <Repeat1 size={20} strokeWidth={1.75} aria-hidden="true" /> : <Repeat size={20} strokeWidth={1.75} aria-hidden="true" />}
             {repeat !== 'off' && <span aria-hidden="true" className="absolute bottom-0.5 h-1 w-1 rounded-full bg-oxblood" />}
           </button>
+          {canFullScreen && (
+            <button type="button" onClick={toggleFullScreen} aria-pressed={fullScreen} aria-label={fullScreen ? t.exitFullScreen : t.fullScreen} title={fullScreen ? t.exitFullScreen : t.fullScreen} className={control}>
+              {fullScreen ? <Minimize size={20} strokeWidth={1.75} aria-hidden="true" /> : <Maximize size={20} strokeWidth={1.75} aria-hidden="true" />}
+            </button>
+          )}
         </div>
         <div className="mt-3 flex items-center">
           <div className="h-1 flex-1 rounded-full bg-on-plate/20" role="progressbar" aria-label={t.slideProgress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, elapsed / duration * 100))}>
