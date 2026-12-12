@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize, Minimize, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tags, Users, X, MapPin } from 'lucide-react';
 import { personNameKey } from '../utils/people';
+import { hasThumbnail } from '../utils/thumbnails';
+import { screenImage } from '../utils/screenImage';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
 
 /** Seconds each photo stays on screen while playing, unless Settings says otherwise. */
 export const DEFAULT_SLIDE_SECONDS = 10;
-const TICK_MS = 100;
 type RepeatMode = 'off' | 'all' | 'one';
 const NEXT_REPEAT: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
 const IDLE_MS = 3000;
@@ -40,7 +41,10 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
   const duration = Math.max(1, seconds) * 1000;
-  const [elapsed, setElapsed] = useState(0);
+  // Each showing of a slide gets a new key, which restarts the progress bar's CSS animation;
+  // the bar's animationend is what moves the show on, so nothing re-renders while a photo plays.
+  const [slideKey, setSlideKey] = useState(0);
+  const [ended, setEnded] = useState(false); // repeat off ran past the last photo
   const [idle, setIdle] = useState(false);
   const [showPeople, setShowPeople] = useState(readPeopleChoice);
   const [fullScreen, setFullScreen] = useState(false);
@@ -50,12 +54,14 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [printBox, setPrintBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [stageBox, setStageBox] = useState<{ width: number; height: number } | null>(null);
   const total = photos.length;
   const photo = photos[order[position]];
 
   const go = useCallback((step: -1 | 1) => {
     setPosition(current => (current + step + total) % total); // loops at both ends
-    setElapsed(0);
+    setSlideKey(key => key + 1);
+    setEnded(false);
   }, [total]);
 
   // Shuffle on: the rest of the photos in random order after the current one. Off: back to gallery order, same photo.
@@ -67,27 +73,35 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     setShuffle(!shuffle);
   }, [order, position, shuffle, photos, total]);
 
-  // Auto-advance: the timer counts only while playing, so a pause keeps the slide's progress.
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setInterval(() => setElapsed(value => value + TICK_MS), TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [playing]);
   // When a photo's time is up: repeat one stays, repeat all loops, repeat off stops on the last photo.
-  useEffect(() => {
-    if (elapsed < duration) return;
-    if (repeat === 'one' || total < 2) setElapsed(0);
-    else if (repeat === 'off' && position === total - 1) { setPlaying(false); setElapsed(duration); }
+  const onSlideEnd = useCallback(() => {
+    if (repeat === 'one' || total < 2) setSlideKey(key => key + 1);
+    else if (repeat === 'off' && position === total - 1) { setPlaying(false); setEnded(true); }
     else go(1);
-  }, [elapsed, duration, repeat, position, total, go]);
+  }, [repeat, position, total, go]);
 
-  // Warm the next photo so the cross-fade never waits on the network.
+  // Photos are shown at screen size (made off the main thread), with the gallery thumbnail standing in
+  // until that is ready. The next photo is prepared while this one plays.
+  const [screenUrls, setScreenUrls] = useState<Record<string, string>>({});
+  const [loadedId, setLoadedId] = useState<string | null>(null);
+  const [aspects, setAspects] = useState<Record<string, number>>({});
   const nextPhoto = photos[order[(position + 1) % total]];
   useEffect(() => {
-    if (!nextPhoto) return;
-    const image = new Image();
-    image.src = nextPhoto.restoredUrl || nextPhoto.originalUrl;
-  }, [nextPhoto]);
+    let active = true;
+    for (const item of [photo, nextPhoto]) {
+      if (!item) continue;
+      const full = item.restoredUrl || item.originalUrl;
+      screenImage(full).then(url => {
+        if (!active) return;
+        // Decode before swapping in, so the swap never shows a half-drawn picture.
+        const probe = new Image();
+        probe.src = url;
+        probe.decode().catch(() => {}).then(() => { if (active) setScreenUrls(urls => urls[item.id] === url ? urls : { ...urls, [item.id]: url }); });
+      });
+    }
+    return () => { active = false; };
+  }, [photo, nextPhoto]);
+  const source = photo ? (screenUrls[photo.id] || (hasThumbnail(photo) ? photo.thumbnailUrl! : photo.restoredUrl || photo.originalUrl)) : '';
 
   // Controls step aside while a slideshow plays untouched, and come back on any movement or key.
   const idleTimer = useRef<number>();
@@ -119,6 +133,12 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
 
   // Where the print's picture sits inside the stage, so names can be pinned to faces (tags are % of the image).
   const measure = useCallback(() => {
+    if (stage.current) {
+      const style = getComputedStyle(stage.current);
+      const width = stage.current.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const height = stage.current.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      setStageBox(box => box && box.width === width && box.height === height ? box : { width, height });
+    }
     const img = image.current;
     if (!img || !img.naturalWidth) return setPrintBox(null);
     const border = (img.offsetWidth - img.clientWidth) / 2;
@@ -130,12 +150,13 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     if (stage.current) observer.observe(stage.current);
     return () => observer.disconnect();
   }, [measure, photo?.id]);
+  useLayoutEffect(measure, [measure, source, aspects]);
 
   // Play after the list ran out (repeat off) starts again from the first photo.
   const togglePlay = useCallback(() => {
-    if (!playing && repeat === 'off' && position === total - 1 && elapsed >= duration) { setPosition(0); setElapsed(0); }
+    if (!playing && ended) { setPosition(0); setSlideKey(key => key + 1); setEnded(false); }
     setPlaying(value => !value);
-  }, [playing, repeat, position, total, elapsed, duration]);
+  }, [playing, ended]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -175,6 +196,19 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
 
   if (!photo) return null;
   const hidden = idle && playing;
+  // The print fills the stage at the photo's shape, whichever image (thumbnail or screen copy) is in it.
+  const aspect = aspects[photo.id];
+  const MAT = 12; // 6px border each side
+  const printSize = aspect && stageBox ? (() => {
+    const width = Math.min(stageBox.width - MAT, (stageBox.height - MAT) * aspect);
+    return { width: Math.max(0, Math.round(width)) + MAT, height: Math.max(0, Math.round(width / aspect)) + MAT };
+  })() : undefined;
+  const onImageLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = event.currentTarget;
+    if (img.naturalWidth && img.naturalHeight && !aspects[photo.id]) setAspects(map => ({ ...map, [photo.id]: img.naturalWidth / img.naturalHeight }));
+    setLoadedId(photo.id);
+    measure();
+  };
   const control = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-on-plate/80 transition-colors hover:text-on-plate disabled:opacity-40';
 
   return (
@@ -189,7 +223,8 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
 
       {/* The print, cross-fading from slide to slide */}
       <div ref={stage} className="relative flex min-h-0 flex-1 items-center justify-center px-4 pt-14 sm:px-10">
-        <img ref={image} key={photo.id} src={photo.restoredUrl || photo.originalUrl} alt={photo.description || ''} onLoad={measure}
+        <img ref={image} key={photo.id} src={source} alt={photo.description || ''} onLoad={onImageLoad} decoding="async"
+          style={printSize}
           className="max-h-full max-w-full animate-[rk-fade_.6s_ease-out] border-[6px] border-on-plate/90 object-contain shadow-[0_12px_40px_rgba(0,0,0,.5)]" />
         {/* People: each tagged name pinned below its face */}
         {showPeople && printBox && (photo.faceTags || []).length > 0 && (
@@ -255,8 +290,11 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
           )}
         </div>
         <div className="mt-3 flex items-center">
-          <div className="h-1 flex-1 rounded-full bg-on-plate/20" role="progressbar" aria-label={t.slideProgress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, elapsed / duration * 100))}>
-            <div className="h-full rounded-full bg-on-plate/85 transition-[width] duration-100 ease-linear" style={{ width: `${Math.min(100, elapsed / duration * 100)}%` }} />
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-on-plate/20" role="progressbar" aria-label={t.slideProgress}>
+            {/* Runs only while playing and once the photo is on screen; its end moves the show on. */}
+            <div key={`${photo.id}-${slideKey}`} onAnimationEnd={onSlideEnd}
+              className={`rk-slide-progress h-full rounded-full bg-on-plate/85 ${ended ? 'rk-slide-progress-done' : ''}`}
+              style={{ '--slide-ms': `${duration}ms`, animationPlayState: playing && loadedId === photo.id ? 'running' : 'paused' } as React.CSSProperties} />
           </div>
         </div>
       </div>

@@ -486,7 +486,7 @@ const App: React.FC = () => {
 
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0,
+    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -494,7 +494,7 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0,
+    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -542,7 +542,7 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0,
+    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });

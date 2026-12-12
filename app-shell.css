@@ -59,3 +59,19 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .rk-hero-play:hover { background: var(--ink-mid); }
 .rk-hero-play[aria-disabled="true"] { background: rgb(var(--rk-ink) / .25); color: var(--paper); box-shadow: none; cursor: not-allowed; }
 @media (max-width: 639px) { .rk-hero-play { width: 44px; height: 44px; } }
+
+/* Slideshow progress: a compositor-only animation per photo; its end advances the show.
+   It is the show's clock, so it keeps its duration under prefers-reduced-motion. */
+@keyframes rk-slide-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.rk-slide-progress {
+  transform-origin: left center;
+  transform: scaleX(0);
+  animation-name: rk-slide-progress;
+  animation-duration: var(--slide-ms, 10s);
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-slide-progress { animation-duration: var(--slide-ms, 10s) !important; }
+}
+.rk-slide-progress-done { animation: none; transform: scaleX(1); }
