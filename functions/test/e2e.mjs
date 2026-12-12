@@ -4,7 +4,7 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
 const response = await fetch('https://raw.githubusercontent.com/ageitgey/face_recognition/master/examples/obama.jpg');
 const image = Buffer.from(await response.arrayBuffer());
@@ -20,7 +20,9 @@ let failed = false;
 const waitFor = async (id, test, label, ms = 120_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const data = (await db.doc(`photos/${id}`).get()).data();
+    // Search data lives in photoIndexes; the rest of the photo in its record.
+    const [record, index] = await Promise.all([db.doc(`photos/${id}`).get(), db.doc(`photoIndexes/${id}`).get()]);
+    const data = record.exists ? { ...record.data(), ...index.data() } : undefined;
     if (data && test(data)) { console.log('PASS', label); return data; }
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
@@ -30,6 +32,8 @@ const waitFor = async (id, test, label, ms = 120_000) => {
 // 1. A new photo gets face signatures and a scene fingerprint.
 await db.doc('photos/p1').set(photo('p1', { dateOfPhoto: '2009', location: 'Washington' }));
 const p1 = await waitFor('p1', d => d.faceRecognition?.faces?.length === 1 && d.similarityIndex?.descriptor, 'a new photo is analysed');
+const record = (await db.doc('photos/p1').get()).data();
+if (record.faceRecognition || record.similarityIndex) { console.log('FAIL search data stays out of the photo record'); failed = true; } else console.log('PASS search data stays out of the photo record');
 // 2. With the face confirmed, a later upload with automatic suggestions gets the name, date and place.
 if (p1) {
   const face = p1.faceRecognition.faces[0];
@@ -43,9 +47,14 @@ await db.doc('photos/p3').set(photo('p3', { originalUrl: `${base}/missing.jpg` }
 await waitFor('p3', d => d.serverAnalysis?.attempts === 3, 'an unreadable photo is tried 3 times');
 await new Promise(resolve => setTimeout(resolve, 8000));
 if ((await db.doc('photos/p3').get()).data().serverAnalysis.attempts !== 3) { console.log('FAIL no further attempts'); failed = true; } else console.log('PASS no further attempts');
-// 4. A removed fingerprint is computed again.
-await db.doc('photos/p1').update({ similarityIndex: null });
+// 4. A removed fingerprint is computed again (on the next change to the photo).
+await db.doc('photoIndexes/p1').update({ similarityIndex: FieldValue.delete() });
+await db.doc('photos/p1').update({ description: 'changed' });
 await waitFor('p1', d => d.similarityIndex?.descriptor, 'a removed fingerprint is recomputed');
+// 5. A record not yet migrated keeps its own search data; the function does not analyse it again.
+await db.doc('photos/p4').set(photo('p4', { faceRecognition: p1.faceRecognition, similarityIndex: (await db.doc('photoIndexes/p1').get()).data().similarityIndex }));
+await new Promise(resolve => setTimeout(resolve, 8000));
+if ((await db.doc('photoIndexes/p4').get()).exists) { console.log('FAIL a migrated-in-place photo is analysed again'); failed = true; } else console.log('PASS a record not yet migrated is not analysed again');
 
 server.close();
 process.exit(failed ? 1 : 0);

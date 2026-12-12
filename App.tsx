@@ -28,6 +28,7 @@ import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilari
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
+import { withIndexes } from './utils/photoIndexes';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -55,6 +56,8 @@ const App: React.FC = () => {
   const [showJobs, setShowJobs] = useState(false);
   const [similarityJob, setSimilarityJob] = useState<PhotoSimilarityJob | null>(null);
   const [isLoading, setIsLoading] = useState(true); // the archive loads on start
+  // Cloud search data (face signatures, scene fingerprints) arrives after the gallery; background jobs wait for it.
+  const [indexesLoading, setIndexesLoading] = useState(false);
 
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
@@ -124,6 +127,7 @@ const App: React.FC = () => {
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();
     setIsLoading(true);
+    setIndexesLoading(false);
     setFamilyTree(null);
     setTreeLoadError(false);
     setTreeSuggestions([]);
@@ -154,6 +158,7 @@ const App: React.FC = () => {
           photosRef.current = photoResult.value;
           committedPhotos.current = new Map(photoResult.value.map(photo => [photo.id, photo]));
           setPhotos(photoResult.value);
+          void loadPhotoIndexes(version);
           void storageService.backfillThumbnails(photoResult.value, prepared => {
             if (version !== loadVersion.current || deletedPhotoIds.current.has(prepared.id)) return;
             setPhotos(current => current.map(photo => photo.id === prepared.id && displaySource(photo) === displaySource(prepared)
@@ -173,6 +178,27 @@ const App: React.FC = () => {
         console.error("Failed to load photos", e);
     } finally {
         if (version === loadVersion.current) setIsLoading(false);
+    }
+  };
+
+  // The gallery is already on screen; merge the search data into it as it arrives.
+  const loadPhotoIndexes = async (version: number) => {
+    setIndexesLoading(true);
+    try {
+      const indexes = await storageService.loadPhotoIndexes();
+      if (version !== loadVersion.current || !indexes?.size) return;
+      const merge = (photo: Photo): Photo => {
+        const index = indexes.get(photo.id);
+        return index && photo.originalUrl === index.originalUrl ? withIndexes(photo, index.indexes) : photo;
+      };
+      photosRef.current = photosRef.current.map(merge);
+      for (const [id, photo] of committedPhotos.current) committedPhotos.current.set(id, merge(photo));
+      setPhotos(current => current.map(merge));
+      setSelectedPhoto(current => current ? merge(current) : current);
+    } catch (error) {
+      console.error('Failed to load photo search data', error);
+    } finally {
+      if (version === loadVersion.current) setIndexesLoading(false);
     }
   };
 
@@ -526,7 +552,7 @@ const App: React.FC = () => {
 
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -534,7 +560,7 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -582,7 +608,7 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
@@ -892,7 +918,7 @@ const App: React.FC = () => {
           language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
-        waitingForArchive={isLoading || archiveBlocked} onClose={() => setShowJobs(false)} />}
+        waitingForArchive={isLoading || indexesLoading || archiveBlocked} onClose={() => setShowJobs(false)} />}
     </div>
   );
 };

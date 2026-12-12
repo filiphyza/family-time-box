@@ -9,6 +9,7 @@ allowlist can read or change them. Everyone else sees a sign-in screen, and afte
 | --- | --- | --- |
 | App code | GitHub (public) | Anyone (contains no photos and no secrets) |
 | Photo records, family tree | Firestore `photos/*`, `archive/familyTree` | Allowlisted accounts (`firebase/firestore.rules`) |
+| Search data (face signatures, scene fingerprints) | Firestore `photoIndexes/*`, one per photo | Allowlisted accounts (`firebase/firestore.rules`) |
 | Image files | Cloud Storage `photos/<id>/…` | Allowlisted accounts (`firebase/storage.rules`) |
 | Allowlist | Firestore `access/allowlist` → `emails` | Edited only in the console or by the upload script |
 | Gemini key | Each person's browser (Settings > General) | Only that person |
@@ -77,3 +78,29 @@ for Cloud Storage. Set a budget alert.
 By default, face signatures, scene fingerprints and automatic suggestions are computed in the browser while the app is open.
 To have them computed on Google's servers as soon as a photo is added (and nightly for anything missed), deploy the
 photo-analysis function: see [functions/README.md](functions/README.md).
+
+## Search data in its own collection (December 2026)
+
+Face signatures and scene fingerprints used to be stored inside each photo record, so opening the app downloaded
+about 60 KB per photo (roughly 68 MB for the whole archive) before the gallery could appear. They now live in
+`photoIndexes/<photo id>`. The gallery loads only the photo records, and the app fetches the search data in the
+background. A device that has opened the app before keeps that data in its browser and downloads only what has
+changed since its last visit.
+
+To move an archive created before this change, do these steps once, in this order:
+
+1. Deploy the new rules and functions. Without the new rules the app cannot read `photoIndexes`. The old analysis
+   function would take each photo emptied by step 2 for a new photo and analyse it again.
+   ```powershell
+   npx firebase-tools deploy --only firestore:rules,functions --project <projectId>
+   ```
+2. Move the data (dry run first, then with `--apply`). It is safe to re-run.
+   ```powershell
+   node scripts/migrate-photo-indexes.mjs --key E:\keys\family-time-box-sa.json
+   node scripts/migrate-photo-indexes.mjs --key E:\keys\family-time-box-sa.json --apply
+   ```
+3. Deploy the site (merge to `main`).
+
+The app, the analysis function and the connector all read search data still inside a photo record while that photo
+has no `photoIndexes` record, so nothing breaks before or during the move.
+

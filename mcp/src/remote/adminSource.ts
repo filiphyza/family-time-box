@@ -2,7 +2,8 @@ import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type { FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
-import { PHOTO_FIELDS } from '../firestoreSource';
+import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS } from '../firestoreSource';
+import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../../utils/photoIndexes';
 
 /** Audit trail of every change the hosted connector makes: who, what, and the record as it was. */
 export const BACKUP_COLLECTION = 'mcpBackups';
@@ -25,8 +26,12 @@ export class AdminSource implements ArchiveSource {
   get description() { return `hosted archive (signed in as ${this.actor})`; }
 
   async loadPhotos(): Promise<ArchivePhoto[]> {
-    const snapshot = await this.db.collection('photos').select(...PHOTO_FIELDS).get();
-    return snapshot.docs.map(doc => toArchivePhoto({ id: doc.id, ...doc.data() }));
+    const [snapshot, indexes] = await Promise.all([
+      this.db.collection('photos').select(...PHOTO_FIELDS).get(),
+      this.db.collection(PHOTO_INDEX_COLLECTION).select(...PHOTO_INDEX_FIELDS).get(),
+    ]);
+    const byId = new Map(indexes.docs.map(doc => [doc.id, doc.data()]));
+    return snapshot.docs.map(doc => toArchivePhoto(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id))));
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {
@@ -44,9 +49,9 @@ export class AdminSource implements ArchiveSource {
   readonly writer: SuggestionWriter = {
     updatePhoto: (id, plan) => this.db.runTransaction(async tx => {
       const ref = this.db.collection('photos').doc(id);
-      const doc = await tx.get(ref);
+      const [doc, index] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id))]);
       if (!doc.exists) throw new Error(`No photo with id "${id}".`);
-      const photo = toArchivePhoto({ id, ...doc.data() });
+      const photo = toArchivePhoto(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined));
       const patch = plan(photo);
       const { detectedFaces, detectedFaceCount, ...before } = photo;
       tx.update(ref, toUpdate(patch));

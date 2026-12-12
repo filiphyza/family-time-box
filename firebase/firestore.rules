@@ -16,6 +16,12 @@ service cloud.firestore {
       allow read, write: if isFamily();
     }
 
+    // Search data (face signatures, scene fingerprints), one record per photo, kept apart so the
+    // gallery does not download it.
+    match /photoIndexes/{photoId} {
+      allow read, write: if isFamily();
+    }
+
     match /archive/{documentId} {
       allow read, write: if isFamily();
     }

@@ -7,7 +7,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onRequest } from 'firebase-functions/v2/https';
 import { getAuth } from 'firebase-admin/auth';
 import { createRemoteApp } from '../../mcp/src/remote/app';
-import { analyzePhoto, applyPendingSuggestions, pendingPhotoIds, worthARun } from './archive';
+import { analyzePhoto, applyPendingSuggestions, loadIndexedPhoto, pendingPhotoIds, worthARun } from './archive';
 import { analyzeImage } from './browser';
 
 initializeApp();
@@ -20,8 +20,8 @@ const machine = { region, memory: '2GiB' as const, cpu: 1, concurrency: 1 };
 export const analyzeNewPhoto = onDocumentWritten({ ...machine, document: 'photos/{photoId}', timeoutSeconds: 300, maxInstances: 3, retry: false }, async event => {
   if (!event.data?.after.exists) return;
   // Metadata edits to an analysed photo (and this function's own writes once it is done) need no run.
-  if (!worthARun({ id: event.params.photoId, ...event.data.after.data() } as Parameters<typeof worthARun>[0])) return;
   const id = event.params.photoId;
+  if (!worthARun(await loadIndexedPhoto(db, id, event.data.after.data()))) return;
   const outcome = await analyzePhoto(db, id, analyzeImage);
   if (outcome === 'analyzed') console.log(`Analysed photo ${id}.`);
   const applied = await applyPendingSuggestions(db);

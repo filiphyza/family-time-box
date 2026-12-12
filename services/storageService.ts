@@ -7,7 +7,13 @@ import { collectArchivePeople, personNameKey, renamePhotoPerson } from '../utils
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
-import { getFirestore, collection, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, writeBatch, deleteField, runTransaction } from 'firebase/firestore';
+import {
+  getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
+  collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
+  writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore,
+} from 'firebase/firestore';
+import type { FirebaseApp } from 'firebase/app';
+import { PHOTO_INDEX_COLLECTION, indexesOf, withIndexes, withoutIndexes, type PhotoIndexes } from '../utils/photoIndexes';
 import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 
 
@@ -25,7 +31,13 @@ interface StorageAdapter {
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
   saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void>;
   loadPhotos(): Promise<Photo[]>;
-  savePhoto(photo: Photo, replaceOriginal?: boolean): Promise<void>;
+  /**
+   * Search data kept apart from the photo records (cloud only): photo id to its indexes, for every
+   * photo that has an index record. Adapters that keep the data inside the records leave this out.
+   */
+  loadPhotoIndexes?(): Promise<Map<string, PhotoIndexes>>;
+  /** `resetIndexes`: the original image is new, so search data computed for an earlier one is dropped. */
+  savePhoto(photo: Photo, replaceOriginal?: boolean, resetIndexes?: boolean): Promise<void>;
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void>;
@@ -396,6 +408,32 @@ class FileSystemAdapter implements StorageAdapter {
 
 // --- Cloud (Firebase) Adapter ---
 
+// One Firestore instance per app, with a persistent on-device cache: search data that has not
+// changed since the last visit is read from the device instead of downloaded again. Browsers
+// without IndexedDB (or a private window) fall back to an in-memory cache.
+const firestores = new WeakMap<FirebaseApp, Firestore>();
+const firestoreFor = (app: FirebaseApp): Firestore => {
+  let db = firestores.get(app);
+  if (!db) {
+    try {
+      db = initializeFirestore(app, {
+        // Unlimited: a cache trimmed by size would silently miss search data (see loadPhotoIndexes).
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: CACHE_SIZE_UNLIMITED }),
+      });
+    } catch (error) {
+      // Already initialized elsewhere (e.g. after a hot reload): use that instance.
+      console.warn('Firestore cache settings not applied', error);
+      db = getFirestore(app);
+    }
+    firestores.set(app, db);
+  }
+  return db;
+};
+
+// Index records read from the server again on each visit despite the cache: a margin for clock
+// differences between writers, since server timestamps are not strictly ordered by commit.
+const INDEX_SYNC_MARGIN_MS = 10 * 60 * 1000;
+
 class CloudStorageAdapter implements StorageAdapter {
   async loadFamilyTree(): Promise<FamilyTreeData> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
@@ -425,7 +463,7 @@ class CloudStorageAdapter implements StorageAdapter {
   constructor(config: FirebaseConfig) {
     try {
       const app = firebaseAppFor(config);
-      this.db = getFirestore(app);
+      this.db = firestoreFor(app);
       this.storage = getStorage(app);
       this.initialized = true;
     } catch (e) {
@@ -437,6 +475,7 @@ class CloudStorageAdapter implements StorageAdapter {
   async loadPhotos(): Promise<Photo[]> {
     if (!this.initialized) return [];
     try {
+      // Photo records are small (the search data lives in photoIndexes) and always come from the server.
       const querySnapshot = await getDocs(collection(this.db, "photos"));
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
@@ -450,10 +489,42 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
-  async savePhoto(photo: Photo, replaceOriginal = false): Promise<void> {
+  /**
+   * Every index record, read from the on-device cache first; from the server only the records
+   * changed since the newest one in the cache. If the cache is missing records (cleared, another
+   * device, first visit), all of them come from the server.
+   */
+  async loadPhotoIndexes(): Promise<Map<string, PhotoIndexes>> {
+    if (!this.initialized) return new Map();
+    const indexes = collection(this.db, PHOTO_INDEX_COLLECTION);
+    const records = new Map<string, Record<string, any>>();
+    let newest = 0;
+    try {
+      for (const snapshot of (await getDocsFromCache(indexes)).docs) {
+        const data = snapshot.data();
+        records.set(snapshot.id, data);
+        if (data.updatedAt instanceof Timestamp) newest = Math.max(newest, data.updatedAt.toMillis());
+      }
+    } catch { /* no cache in this browser */ }
+    let complete = false;
+    if (records.size && newest) {
+      const changed = await getDocsFromServer(query(indexes, where('updatedAt', '>', Timestamp.fromMillis(newest - INDEX_SYNC_MARGIN_MS))));
+      for (const snapshot of changed.docs) records.set(snapshot.id, snapshot.data());
+      // Records deleted elsewhere may linger in the cache (harmless: their photos are gone), so
+      // only fewer records than the server has means the cache missed some.
+      complete = records.size >= (await getCountFromServer(indexes)).data().count;
+    }
+    if (!complete) {
+      records.clear();
+      for (const snapshot of (await getDocsFromServer(indexes)).docs) records.set(snapshot.id, snapshot.data());
+    }
+    return new Map([...records].map(([id, data]) => [id, indexesOf(data)]));
+  }
+
+  async savePhoto(photo: Photo, replaceOriginal = false, resetIndexes = false): Promise<void> {
     if (!this.initialized) return;
 
-    const photoToSave = { ...photo };
+    const photoToSave = withoutIndexes(photo) as Photo;
     // Keep committed cloud objects untouched until the new record is saved.
     const revision = replaceOriginal ? `-${crypto.randomUUID()}` : '';
 
@@ -478,8 +549,12 @@ class CloudStorageAdapter implements StorageAdapter {
         photoToSave.thumbnailUrl = await getDownloadURL(thumbnailRef);
       }
 
-      // 3. Save Metadata to Firestore
-      await setDoc(doc(this.db, "photos", photo.id), photoToSave);
+      // 3. Save Metadata to Firestore. A new original starts with an empty index record, which
+      // tells every reader that search data still inside an old record is outdated.
+      const batch = writeBatch(this.db);
+      batch.set(doc(this.db, "photos", photo.id), photoToSave);
+      if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
+      await batch.commit();
 
     } catch (e) {
       console.error("Error saving to cloud:", e);
@@ -498,9 +573,13 @@ class CloudStorageAdapter implements StorageAdapter {
 
   async saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
-    // updateDoc fails for a removed record, and preserves all other metadata.
-    await updateDoc(doc(this.db, 'photos', id), {
-      faceRecognition: index === null ? deleteField() : index,
+    const reference = doc(this.db, 'photos', id);
+    await runTransaction(this.db, async transaction => {
+      // Never recreate search data for a removed photo.
+      if (!(await transaction.get(reference)).exists()) throw new Error('The photo is no longer in this archive.');
+      transaction.set(doc(this.db, PHOTO_INDEX_COLLECTION, id), {
+        faceRecognition: index === null ? deleteField() : index, updatedAt: serverTimestamp(),
+      }, { merge: true });
     });
   }
 
@@ -513,8 +592,10 @@ class CloudStorageAdapter implements StorageAdapter {
       if (originalRevision !== undefined && (snapshot.data().originalRevision || 'legacy-v1') !== originalRevision) {
         throw new Error('The original photo changed while indexing similarity.');
       }
-      // Transactional field updates preserve edits and cannot recreate removed records.
-      transaction.update(reference, { similarityIndex: index === null ? deleteField() : index });
+      // Checked in the same transaction, so search data is never written for a removed or replaced photo.
+      transaction.set(doc(this.db, PHOTO_INDEX_COLLECTION, id), {
+        similarityIndex: index === null ? deleteField() : index, updatedAt: serverTimestamp(),
+      }, { merge: true });
     });
   }
 
@@ -531,6 +612,9 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) return;
     try {
         await deleteDoc(doc(this.db, "photos", id));
+        // Its search data goes too; a leftover record would only cost downloads.
+        try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
+        catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
         // Remove the image files too; leftover files would keep using storage quota.
         try {
           const files = await listAll(ref(this.storage, `photos/${id}`));
@@ -549,6 +633,8 @@ class StorageService {
   private writeQueue: Promise<void> = Promise.resolve();
   private recognitionGeneration = 0;
   private thumbnailCaches = new WeakMap<StorageAdapter, Map<string, { source: string; photo: Photo }>>();
+  // Photos whose search data was written while loadPhotoIndexes ran: what it read for them is outdated.
+  private indexesTouched = new Set<string>();
 
   private thumbnailCache(adapter: StorageAdapter) {
     let cache = this.thumbnailCaches.get(adapter);
@@ -750,6 +836,30 @@ class StorageService {
     return read;
   }
 
+  /**
+   * Search data stored apart from the photo records (cloud), merged into the committed records.
+   * Not queued with the writes: it is a long background read, and writes made meanwhile win.
+   * Returns, per photo, the indexes and the original they belong to; null when the archive keeps
+   * the data inside the photo records (already loaded with them).
+   */
+  public async loadPhotoIndexes(): Promise<Map<string, { originalUrl: string; indexes: PhotoIndexes }> | null> {
+    const adapter = this.adapter;
+    const generation = this.recognitionGeneration;
+    if (!adapter.loadPhotoIndexes) return null;
+    this.indexesTouched.clear();
+    const indexes = await adapter.loadPhotoIndexes();
+    if (adapter !== this.adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed while loading photos.');
+    const cache = this.thumbnailCache(adapter);
+    const result = new Map<string, { originalUrl: string; indexes: PhotoIndexes }>();
+    for (const [id, value] of indexes) {
+      const entry = cache.get(id);
+      if (!entry || this.indexesTouched.has(id)) continue;
+      cache.set(id, { ...entry, photo: withIndexes(entry.photo, value) });
+      result.set(id, { originalUrl: entry.photo.originalUrl, indexes: value });
+    }
+    return result;
+  }
+
   public async savePhoto(photo: Photo, baseline?: Photo, committedBaseline?: Photo): Promise<Photo> {
     const adapter = this.adapter;
     const write = this.writeQueue.then(async () => {
@@ -792,8 +902,10 @@ class StorageService {
         current.originalRevision = crypto.randomUUID();
         delete current.similarityIndex;
       }
+      const newOriginal = !(cached && cached.originalUrl === photo.originalUrl);
+      if (newOriginal) this.indexesTouched.add(photo.id);
       const prepared = await this.prepareThumbnail(current, adapter);
-      await adapter.savePhoto(prepared);
+      await adapter.savePhoto(prepared, false, newOriginal);
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(photo), photo: prepared });
       return prepared;
     });
@@ -839,6 +951,7 @@ class StorageService {
       const entry = cache.get(photo.id);
       if (!entry) throw new Error('The photo is no longer in this archive.');
       if (entry.photo.originalUrl !== photo.originalUrl) throw new Error('The original photo changed while recognizing faces.');
+      this.indexesTouched.add(photo.id);
       await adapter.saveFaceRecognition(photo.id, value);
       if (this.adapter !== adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed while recognizing faces.');
       const updated = { ...entry.photo };
@@ -867,6 +980,7 @@ class StorageService {
       if (entry.photo.originalUrl !== originalUrl || (entry.photo.originalRevision || 'legacy-v1') !== originalRevision) {
         throw new Error('The original photo changed while indexing similarity.');
       }
+      this.indexesTouched.add(photo.id);
       await adapter.savePhotoSimilarity(photo.id, value, originalRevision);
       if (this.adapter !== adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed while indexing similarity.');
       const updated = { ...entry.photo };
@@ -889,7 +1003,8 @@ class StorageService {
     delete replacement.autoSuggestions;
     const write = this.writeQueue.then(async () => {
       const prepared = await this.prepareThumbnail(replacement, adapter);
-      await adapter.savePhoto(prepared, true);
+      this.indexesTouched.add(photo.id);
+      await adapter.savePhoto(prepared, true, true);
       this.thumbnailCache(adapter).set(photo.id, { source: originalUrl, photo: prepared });
       return prepared;
     });

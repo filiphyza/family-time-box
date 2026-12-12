@@ -17,8 +17,8 @@ finds less to do.
 
 It writes the same fields the app writes:
 
-- `faceRecognition`
-- `similarityIndex`
+- `faceRecognition` and `similarityIndex`, in the photo's record in `photoIndexes` (see "Search data in its own
+  collection" in `FIREBASE_HOSTING.md`)
 - for automatic suggestions: `faceTags`, `people`, `dateOfPhoto`, `location`, `aiMetadata`, `autoSuggestions`
 
 If the original cannot be read or analysed, it records `serverAnalysis` (the error and the number of attempts).

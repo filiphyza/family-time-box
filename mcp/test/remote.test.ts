@@ -103,7 +103,7 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
   beforeAll(async () => {
     adminApp = initializeApp({ projectId: 'demo-ftb' }, `remote-${Date.now()}`);
     db = getFirestore(adminApp);
-    for (const name of [...Object.values(COLLECTIONS), 'photos', 'mcpBackups']) {
+    for (const name of [...Object.values(COLLECTIONS), 'photos', 'photoIndexes', 'mcpBackups']) {
       const docs = await db.collection(name).listDocuments();
       await Promise.all(docs.map(doc => doc.delete()));
     }
@@ -111,6 +111,9 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await db.doc('archive/familyTree').set(JSON.parse(JSON.stringify(tree)));
     await db.doc('archive/treeSuggestions').delete();
     for (const photo of rawPhotos) await db.collection('photos').doc(photo.id).set(JSON.parse(JSON.stringify(photo)));
+    // p3 is migrated: its search data lives in photoIndexes, and the copy left in its record is outdated.
+    const p3 = rawPhotos.find(photo => photo.id === 'p3')!;
+    await db.doc('photoIndexes/p3').set(JSON.parse(JSON.stringify({ faceRecognition: { ...p3.faceRecognition, faces: [...p3.faceRecognition!.faces, { id: 'e', x: 50, y: 50, width: 10, height: 10, confidence: 1, embedding: [0.6] }] } })));
 
     // The endpoint needs its own address before it is created.
     let app: ReturnType<typeof createRemoteApp> | undefined;
@@ -165,11 +168,16 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     const photo = (await db.doc('photos/p3').get()).data()!;
     expect(photo).toMatchObject({ dateOfPhoto: '1975', aiMetadata: { dateOfPhoto: { value: '1975', suggestedBy: 'Claude', reason: 'test' } } });
     expect(photo.faceRecognition.faces).toHaveLength(1); // Untouched.
+    expect((await db.doc('photoIndexes/p3').get()).data()!.faceRecognition.faces).toHaveLength(2); // Untouched.
     const audit = (await db.collection('mcpBackups').where('target', '==', 'photos/p3').get()).docs.map(doc => doc.data());
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ by: MEMBER, fields: ['dateOfPhoto', 'aiMetadata.dateOfPhoto'], before: { dateOfPhoto: '' } });
     expect(JSON.stringify(audit)).not.toContain('embedding');
 
+    // Faces come from the index record: its second face can be named.
+    expect((await call(client, 'get_photo', { photoId: 'p3' })).data).toMatchObject({ detectedFaces: 2 });
+    expect((await call(client, 'suggest_face_name', { photoId: 'p3', person: 'Ján Hyža', faceId: 'e' })).data).toMatchObject({ saved: true });
+    expect((await db.doc('photos/p3').get()).data()!.faceTags).toEqual([expect.objectContaining({ name: 'Ján Hyža', x: 55, y: 55, aiSuggested: true })]);
     // Confirmed data stays protected exactly as with the local connector.
     expect((await call(client, 'suggest_photo_details', { photoId: 'p1', location: 'Bratislava' })).text).toContain('already has a place');
 
