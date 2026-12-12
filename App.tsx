@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
 import { FamilyTree } from './components/FamilyTree';
+import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
@@ -50,7 +51,8 @@ const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showJobs, setShowJobs] = useState(false);
   const [similarityJob, setSimilarityJob] = useState<PhotoSimilarityJob | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true); // the archive loads on start
+
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number } | null>(null);
@@ -548,6 +550,8 @@ const App: React.FC = () => {
   });
 
   // Facts under the gallery title: how many photos the filters show, the years they span, and how many people the archive knows.
+  // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
+  const galleryLoading = isLoading && !uploadProgress && photos.length === 0;
   const galleryMeta = useMemo(() => {
     const years = filteredPhotos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
     const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
@@ -601,7 +605,7 @@ const App: React.FC = () => {
           </nav>
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
-            {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
+            {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
               active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
@@ -699,7 +703,7 @@ const App: React.FC = () => {
               <div className="rk-titleblock">
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
-                  {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}
+                  {galleryMeta && !galleryLoading && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
               </div>
             </div>
@@ -751,8 +755,8 @@ const App: React.FC = () => {
             </div>
 
             <div className="pt-6 sm:pt-8">
-            {/* Gallery Grid */}
-            {!archiveBlocked && filteredPhotos.length === 0 ? (
+            {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
+            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : !archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
                     <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">

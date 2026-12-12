@@ -257,7 +257,9 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
   })() : undefined;
   const onImageLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
     const img = event.currentTarget;
-    if (img.naturalWidth && img.naturalHeight && !aspects[photo.id]) setAspects(map => ({ ...map, [photo.id]: img.naturalWidth / img.naturalHeight }));
+    // Each image that arrives (thumbnail, then the screen copy) refines the print's shape.
+    const ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 0;
+    if (ratio && Math.abs((aspects[photo.id] || 0) - ratio) > 0.0005) setAspects(map => ({ ...map, [photo.id]: ratio }));
     setLoadedId(photo.id);
     measure();
   };
@@ -292,13 +294,14 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
       </div>
 
       {/* Caption: when and where, then the memory */}
-      <div className="mx-auto w-full max-w-2xl shrink-0 px-6 pt-5 text-center" aria-live="polite">
+      {/* Read from across the room: 2.5× the gallery's sizes from tablet width up, a bit smaller on phones. */}
+      <div className="mx-auto w-full max-w-6xl shrink-0 px-6 pt-5 text-center sm:pt-7" aria-live="polite">
         {caption!.facts.length > 0 && (
-          <p className="flex items-center justify-center gap-2 font-display text-[15px] tracking-[.03em] text-on-plate/75">
-            {photo.location && <MapPin size={14} strokeWidth={1.5} aria-hidden="true" />}{caption!.facts.join(' · ')}
+          <p className="flex items-center justify-center gap-2 font-display text-[21px] leading-tight tracking-[.03em] text-on-plate/75 sm:gap-3 sm:text-[38px]">
+            {photo.location && <MapPin strokeWidth={1.5} className="h-5 w-5 shrink-0 sm:h-9 sm:w-9" aria-hidden="true" />}{caption!.facts.join(' · ')}
           </p>
         )}
-        {caption!.description && <p className="mt-1 line-clamp-2 font-display text-lg italic leading-snug text-on-plate/90">{caption!.description}</p>}
+        {caption!.description && <p className="mt-1 line-clamp-2 font-display text-[25px] italic leading-snug text-on-plate/90 sm:mt-2 sm:text-[45px] sm:leading-[1.2]">{caption!.description}</p>}
         {showPeople && caption!.unplaced.length > 0 && (
           <p className="mt-1.5 flex items-center justify-center gap-2 font-ui text-[13px] text-on-plate/75">
             <Users size={14} strokeWidth={1.5} aria-hidden="true" /><span>{caption!.unplaced.join(' · ')}</span>

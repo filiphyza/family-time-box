@@ -20,3 +20,13 @@
 .rk-frame { border: 7px solid rgb(var(--rk-print-mat)); box-shadow: var(--shadow-card); }
 .rk-tile-meta { color: var(--ink); }
 @media (max-width: 639px) { .rk-frame { border-width: 4px; } }
+
+/* Rieky Skeleton: the gallery while the archive loads. Flat print and caption shapes in ink at 10%
+   (visible on the painting in both themes), pulsing slowly. */
+.rk-skeleton-label { margin:0 0 16px; font-family:var(--font-display); font-style:italic; font-size:15px; color:var(--ink-soft); }
+.rk-skeleton .rk-frame { background:rgb(var(--rk-ink) / .1); border-color:transparent; box-shadow:none; }
+.rk-skeleton-line { display:block; align-self:center; height:10px; border-radius:2px; background:rgb(var(--rk-ink) / .1); }
+.rk-skeleton .rk-tile { animation:rk-skeleton-pulse 1.6s ease-in-out infinite both; }
+@keyframes rk-skeleton-pulse { 0%, 100% { opacity:1; } 50% { opacity:.55; } }
+@media (max-width:639px) { .rk-skeleton-line + .rk-skeleton-line { display:none; } }
+@media (prefers-reduced-motion:reduce) { .rk-skeleton .rk-tile { animation:none; } }
