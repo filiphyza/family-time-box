@@ -19,7 +19,7 @@ const layout = (title: string, body: string, script = '') => `<!doctype html>
   p { margin:0 0 1rem; } .soft { color:var(--soft); font-size:.95rem; }
   .actions { display:flex; gap:.75rem; flex-wrap:wrap; margin-top:1.5rem; }
   button, a.button { font:inherit; padding:.65rem 1.2rem; border-radius:4px; border:1px solid var(--line); background:transparent; color:var(--ink); cursor:pointer; text-decoration:none; }
-  button.primary { background:var(--ink); color:var(--paper); border-color:var(--ink); }
+  button.primary, a.primary-link { background:var(--ink); color:var(--paper); border-color:var(--ink); display:inline-block; }
   button:disabled { opacity:.6; cursor:default; }
   #status { min-height:1.5rem; margin-top:1rem; }
 </style></head>
@@ -34,7 +34,8 @@ export const loginPage = (options: { requestId: string; clientName: string; redi
     <button id="signin" class="primary" type="button">Sign in with Google</button>
     <a class="button" href="login/cancel?request=${encodeURIComponent(options.requestId)}">Cancel</a>
   </div>
-  <p id="status" role="status" aria-live="polite"></p>`, `
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="continue" hidden><a id="continue-link" class="button primary-link" href="#">Return to Claude</a></p>`, `
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-auth.js';
@@ -54,8 +55,19 @@ button.addEventListener('click', async () => {
     const response = await fetch('login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request, idToken }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.redirect) throw new Error(result.error || 'Sign-in failed.');
-    status.textContent = 'Signed in. Returning to Claude…';
-    location.assign(result.redirect);
+    // On phones, the Claude app only receives the code when the user taps the link: Android and iOS
+    // hand a claude.ai link to the app for a tap, not for a script-driven redirect after sign-in.
+    // So the page always ends with a button, and only desktop browsers also continue by themselves.
+    const link = document.getElementById('continue-link');
+    link.href = result.redirect;
+    document.getElementById('continue').hidden = false;
+    document.querySelector('.actions').hidden = true;
+    status.textContent = 'Signed in. Tap Return to Claude to finish connecting.';
+    link.focus();
+    if (!/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+      status.textContent = 'Signed in. Returning to Claude…';
+      location.assign(result.redirect);
+    }
   } catch (error) {
     status.textContent = error.code === 'auth/popup-closed-by-user' ? 'Sign-in was cancelled.' : (error.message || 'Sign-in failed.');
     button.disabled = false;
