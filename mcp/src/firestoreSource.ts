@@ -1,7 +1,7 @@
 import type { FamilyTreeData, FamilyTreeSuggestions } from '../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
 import { appendBackup, type BackupEntry } from './backups';
-import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from './archive';
+import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type PhotoUploader, type SuggestionWriter } from './archive';
 import { writeCredentials, type StoredCredentials } from './credentials';
 
 /**
@@ -166,6 +166,30 @@ export class FirestoreSource implements ArchiveSource {
       const next = validateTreeSuggestions(plan(current));
       return { patch: { suggestions: next.suggestions }, before: current, result: next };
     }, false),
+  };
+
+  /** Same objects and records as the app's upload (storageService.ts FirebaseStorageService.savePhoto). */
+  readonly uploader: PhotoUploader = {
+    uploadImage: async (objectPath, bytes, contentType) => {
+      const bucket = this.credentials.firebaseConfig.storageBucket;
+      if (!bucket) throw new Error('The saved sign-in has no storage bucket. Run "npm run mcp:login" again.');
+      const response = await fetch(`https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?name=${encodeURIComponent(objectPath)}&uploadType=media`, {
+        method: 'POST', headers: { Authorization: `Firebase ${await this.tokens.token()}`, 'Content-Type': contentType }, body: new Uint8Array(bytes),
+      });
+      const body = await response.json().catch(() => ({})) as Record<string, any>;
+      if (response.status === 401 || response.status === 403) throw new AuthError(`Firebase Storage refused the upload for ${this.tokens.email}. The account must be on the family allowlist.`);
+      if (!response.ok) throw new Error(`Image upload failed: ${body?.error?.message || `HTTP ${response.status}`}`);
+      const token = String(body.downloadTokens || '').split(',')[0];
+      if (!token) throw new Error('Firebase Storage returned no download token.');
+      return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
+    },
+    createPhoto: async record => {
+      const id = String(record.id);
+      await appendBackup({ target: `photos/${id}`, fields: Object.keys(record), before: null, after: record });
+      await this.request(`${this.base}/photos/${encodeURIComponent(id)}?currentDocument.exists=false`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields(record) }),
+      });
+    },
   };
 
   async loadPhotos(): Promise<ArchivePhoto[]> {

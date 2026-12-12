@@ -32,13 +32,23 @@ export interface SuggestionWriter {
   updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
 }
 
-/** Where the archive comes from. Only sources with a `writer` accept suggestions. */
+/**
+ * Adds new photos, as the app's Upload button does: the image goes to storage first, then the
+ * photo record is created (only if no record with that id exists).
+ */
+export interface PhotoUploader {
+  uploadImage(objectPath: string, bytes: Buffer, contentType: string): Promise<string>;
+  createPhoto(record: Record<string, unknown>): Promise<void>;
+}
+
+/** Where the archive comes from. Only sources with a `writer` accept suggestions, only those with an `uploader` new photos. */
 export interface ArchiveSource {
   readonly description: string;
   loadPhotos(): Promise<ArchivePhoto[]>;
   loadFamilyTree(): Promise<FamilyTreeData>;
   loadImage(reference: string): Promise<ArchiveImage>;
   readonly writer?: SuggestionWriter;
+  readonly uploader?: PhotoUploader;
 }
 
 export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {

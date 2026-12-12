@@ -71,6 +71,19 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `suggest_person_details` | Birth/death dates, places, maiden name, gender | Family tree: **Suggestions** button → Confirm / Dismiss |
 | `withdraw_suggestion` | Takes back one of Claude's own pending suggestions | — |
 
+### Uploading
+
+| Tool | What it does |
+|---|---|
+| `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, exactly as the app's **Upload** button does |
+
+It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free part is `utils/imageUploadCore.ts`):
+- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`, and dated from its Windows comment when it has one.
+- The image goes to `photos/<id>/original` in Storage, then the photo record is created with no description, place, people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
+- Faces, scene similarity and the thumbnail are made by the app the next time it is open, as for any upload.
+- Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (allowlist, images below 60 MB) apply.
+- Difference: the connector encodes JPEGs with `jpeg-js` (no chroma subsampling), so converted TIFFs are about 1.8× larger than the same scan uploaded in the browser.
+
 Safety rules, enforced by the connector:
 
 - A suggestion only fills an empty field or replaces another unconfirmed suggestion. Anything the family entered

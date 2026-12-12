@@ -42,14 +42,21 @@ const parsed = async (name: string, args: Record<string, unknown> = {}) => {
 };
 
 describe('MCP server', () => {
-  it('offers read tools and suggestion tools, plus usage instructions', async () => {
+  it('offers read tools, suggestion tools and the upload tool, plus usage instructions', async () => {
     const { tools } = await client.listTools();
     const readTools = ['archive_overview', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'list_tree_suggestions', 'search_photos', 'view_photo'];
     const suggestionTools = ['suggest_face_name', 'suggest_person_details', 'suggest_photo_details', 'suggest_relative', 'withdraw_suggestion'];
-    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools].sort());
+    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools, 'upload_photos'].sort());
     for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(readTools.includes(tool.name));
     for (const tool of tools) if (tool.name.startsWith('suggest_')) expect(tool.annotations?.destructiveHint).toBe(false);
     expect(client.getInstructions()).toContain('only ever suggestions');
+    expect(client.getInstructions()).toContain('upload_photos');
+  });
+
+  it('refuses uploads when reading an archive folder', async () => {
+    const result = await call('upload_photos', { paths: ['C:/x.jpg'] });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('only be uploaded to the hosted archive');
   });
 
   it('refuses suggestions when reading an archive folder', async () => {

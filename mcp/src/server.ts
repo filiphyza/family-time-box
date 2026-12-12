@@ -5,19 +5,24 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { CachedArchive, imageReference, type ArchiveSource, type ImageVariant } from './archive';
 import { readCredentials, credentialsFile } from './credentials';
-import { FirestoreSource } from './firestoreSource';
+import { AuthError, FirestoreSource } from './firestoreSource';
 import { FolderSource } from './folderSource';
 import { runLogin } from './login';
+import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
 import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
 import { describeTreeSuggestion, treeSuggestionProblem } from '../../utils/treeSuggestions';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
+
+/** Same id format as the app's uploads (App.tsx generateId). */
+export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
 /** Images above this size are not sent; Claude's image input limit is about 5 MB after base64. */
 export const MAX_IMAGE_BYTES = 3_750_000;
 
 const INSTRUCTIONS = `Family Time Box is a private family photo archive (a Slovak family; many names, places and descriptions are in Slovak).
 Reading is free. Changes are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
+The one other change is upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.
 - Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
 - Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
@@ -319,6 +324,50 @@ export const createServer = (archive: () => Promise<CachedArchive>) => {
       await writer.updatePhoto(photoId, photo => planWithdrawFromPhoto(photo, { field, faceTagId }));
       source.invalidate();
       return json({ withdrawn: true, photoId, ...(field ? { field } : { faceTagId }) });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('upload_photos', {
+    title: 'Upload photos',
+    description: 'Adds local image files to the archive exactly as the app\'s Upload button does: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg and dated from its Windows comment when it has one. New photos start with no description, place, people or tags; the app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    inputSchema: {
+      paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
+      automaticSuggestions: z.boolean().optional().describe('Like uploading in the app\'s Automatic suggestion mode: the app then proposes faces and date/place for these photos. Default false (Manual).'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ paths, automaticSuggestions }) => {
+    try {
+      const source = await archive();
+      const uploader = source.source.uploader;
+      if (!uploader) throw new Error('Photos can only be uploaded to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+      const existingNames = new Set((await source.loadPhotos()).map(photo => (photo.fileName || '').toLowerCase()));
+      const results: Record<string, unknown>[] = [];
+      for (const filePath of paths) {
+        try {
+          if (!path.isAbsolute(filePath)) throw new Error('Give an absolute path.');
+          const prepared = await prepareUploadFile(filePath);
+          const id = generatePhotoId();
+          const originalUrl = await uploader.uploadImage(`photos/${id}/original`, prepared.bytes, prepared.contentType);
+          // The record the app's upload creates (App.tsx handleUpload).
+          await uploader.createPhoto({
+            id, originalUrl, fileName: prepared.fileName, uploadDate: Date.now(),
+            description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
+            ...(automaticSuggestions ? { autoSuggestions: { faces: true, metadata: true } } : {}),
+          });
+          results.push({
+            file: filePath, uploaded: true, photoId: id, fileName: prepared.fileName, convertedFromTiff: prepared.converted,
+            date: prepared.dateOfPhoto || 'unknown', sizeBytes: prepared.bytes.length,
+            ...(existingNames.has(prepared.fileName.toLowerCase()) ? { sameNameInArchive: true } : {}),
+          });
+          existingNames.add(prepared.fileName.toLowerCase());
+        } catch (error) {
+          if (error instanceof AuthError) throw error;
+          results.push({ file: filePath, uploaded: false, error: (error as Error).message });
+        }
+      }
+      source.invalidate();
+      const uploaded = results.filter(result => result.uploaded).length;
+      return json({ uploaded, failed: results.length - uploaded, results, note: uploaded ? 'Reload the app to see the new photos.' : undefined });
     } catch (error) { return failure(error); }
   });
 
