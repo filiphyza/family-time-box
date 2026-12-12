@@ -218,12 +218,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     onUpdate({ ...current,
       faceTags: current.faceTags.map(tag => {
         if (personNameKey(tag.name) !== personNameKey(name)) return tag;
-        const confirmed = { ...tag }; delete confirmed.aiSuggested; delete confirmed.aiAddedPerson; return confirmed;
+        const confirmed = { ...tag }; delete confirmed.aiSuggested; delete confirmed.aiAddedPerson; delete confirmed.suggestedBy; return confirmed;
       }),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const confirmAiMetadata = (field: 'dateOfPhoto' | 'location') => {
+  const confirmAiMetadata = (field: 'dateOfPhoto' | 'location' | 'description') => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const aiMetadata = { ...current.aiMetadata }; delete aiMetadata[field];
@@ -261,6 +261,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       updated.aiMetadata = { ...current.aiMetadata };
       delete updated.aiMetadata[field];
       if (current.autoSuggestions) updated.autoSuggestions = { ...current.autoSuggestions, metadata: false };
+    }
+    // Editing a suggested description makes it the family's own text.
+    if (field === 'description' && current.aiMetadata?.description) {
+      updated.aiMetadata = { ...current.aiMetadata };
+      delete updated.aiMetadata.description;
     }
     onUpdate(updated);
   };
@@ -581,14 +586,22 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             />
 
             {/* Description */}
-            <div className="space-y-2">
+            <div className={isAiMetadata(photo, 'description') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
                 <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.description}</label>
                 <textarea 
+                    aria-label={t.description}
                     value={photo.description}
                     onChange={(e) => updateField('description', e.target.value)}
                     placeholder={language === 'en' ? "Grandma's 60th birthday at the lake house..." : "Babičkina 60-tka na chate..."}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none min-h-[100px] resize-none"
                 />
+                {isAiMetadata(photo, 'description') && <div className="space-y-2">
+                  {(photo.aiMetadata?.description?.suggestedBy || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
+                    {photo.aiMetadata?.description?.suggestedBy && <>{ai.suggestedBy}: {photo.aiMetadata.description.suggestedBy}. </>}
+                    {photo.aiMetadata?.description?.reason && <>{ai.why}: {photo.aiMetadata.description.reason}</>}
+                  </p>}
+                  <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmDescription} onClick={() => confirmAiMetadata('description')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDescription}</button></div>
+                </div>}
             </div>
 
             {/* People */}

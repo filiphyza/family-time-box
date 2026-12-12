@@ -15,6 +15,10 @@
     "predev": "node scripts/prepare-face-detection.mjs && node scripts/prepare-face-recognition.mjs && node scripts/prepare-scene-embedding.mjs",
     "prebuild": "node scripts/prepare-face-detection.mjs && node scripts/prepare-face-recognition.mjs && node scripts/prepare-scene-embedding.mjs",
     "screenshots:mobile": "node scripts/mobile-screenshots.mjs",
+    "mcp:build": "node mcp/build.mjs",
+    "mcp:login": "node mcp/build.mjs && node mcp/dist/server.mjs login",
+    "mcp:test": "vitest run --root mcp",
+    "test:connector-remote": "firebase emulators:exec --only firestore,auth --project demo-ftb \"vitest run --root mcp test/remote.test.ts\"",
     "build:functions": "node scripts/build-functions.mjs",
     "test:functions": "npm run build:functions && firebase emulators:exec --only firestore,functions --project demo-ftb \"node functions/test/e2e.mjs\""
   },
@@ -25,6 +29,7 @@
     "@google/genai": "^1.41.0",
     "@mediapipe/tasks-vision": "1.2.3",
     "firebase": "^12.9.0",
+    "jpeg-js": "^0.4.4",
     "lucide-react": "^0.563.0",
     "onnxruntime-web": "1.31.1",
     "react": "^19.2.4",
@@ -33,14 +38,19 @@
     "uuid": "^13.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "^1.65.1",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
     "autoprefixer": "^10.7.1",
+    "esbuild": "^0.25.12",
     "firebase-admin": "^13.10.0",
+    "firebase-tools": "^15.39.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
   }
 }

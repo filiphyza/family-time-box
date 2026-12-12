@@ -1,0 +1,209 @@
+import { randomUUID } from 'node:crypto';
+import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions } from '../../types';
+import { isPartialDate } from '../../utils/partialDates';
+import { normalizePersonName, personNameKey } from '../../utils/people';
+import { conflictingDetails, treeSuggestionProblem, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import type { ArchivePhoto } from './archive';
+import { isSuggestedValue, personResolver, type SuggestableField } from './queries';
+
+/**
+ * Planning for suggestion writes. Each function looks at the current record and returns only the
+ * fields to change, or throws a message for Claude. The rules mirror the app:
+ * - A suggestion only fills an empty field or replaces another unconfirmed suggestion; it never
+ *   touches anything the family entered or confirmed.
+ * - Suggested photo values are flagged exactly like the app's own AI suggestions, so the app shows
+ *   them in violet with a Confirm button. Tree suggestions wait in their own queue.
+ */
+
+export const SUGGESTED_BY = 'Claude';
+export const MAX_DESCRIPTION = 2000;
+export const MAX_REASON = 500;
+const MAX_PENDING_TREE_SUGGESTIONS = 200;
+
+/** Firestore-style field paths to new values; `undefined` deletes the field. */
+export type PhotoPatch = Record<string, unknown>;
+
+const reasonText = (reason?: string) => {
+  const value = reason?.trim();
+  if (value && value.length > MAX_REASON) throw new Error(`Keep the reason under ${MAX_REASON} characters.`);
+  return value || undefined;
+};
+
+const FIELD_LABEL: Record<SuggestableField, string> = { dateOfPhoto: 'date', location: 'place', description: 'description' };
+
+export interface PhotoDetailsInput { date?: string; location?: string; description?: string; reason?: string; basedOnPhotoIds?: string[] }
+
+export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, knownPhotoIds: Set<string>): { patch: PhotoPatch; changed: string[] } => {
+  const values: Partial<Record<SuggestableField, string>> = {};
+  if (input.date !== undefined) {
+    const date = input.date.trim();
+    if (!isPartialDate(date) || date.startsWith('--')) throw new Error(`The date must be YYYY, YYYY-MM or YYYY-MM-DD (got "${input.date}").`);
+    values.dateOfPhoto = date;
+  }
+  if (input.location !== undefined) {
+    if (!input.location.trim()) throw new Error('The place is empty.');
+    values.location = input.location.trim();
+  }
+  if (input.description !== undefined) {
+    const description = input.description.trim();
+    if (!description) throw new Error('The description is empty.');
+    if (description.length > MAX_DESCRIPTION) throw new Error(`Keep the description under ${MAX_DESCRIPTION} characters.`);
+    values.description = description;
+  }
+  if (!Object.keys(values).length) throw new Error('Give at least one of date, location or description.');
+  const sources = [...new Set(input.basedOnPhotoIds || [])];
+  const unknown = sources.filter(id => !knownPhotoIds.has(id) || id === photo.id);
+  if (unknown.length) throw new Error(`basedOnPhotoIds must be other photos in the archive: ${unknown.join(', ')}.`);
+  const reason = reasonText(input.reason);
+
+  const patch: PhotoPatch = {};
+  const changed: string[] = [];
+  for (const [field, value] of Object.entries(values) as [SuggestableField, string][]) {
+    const current = photo[field] || '';
+    if (current && !isSuggestedValue(photo, field)) {
+      throw new Error(`This photo already has a ${FIELD_LABEL[field]} the family entered ("${current.slice(0, 80)}"). Suggestions never replace it; mention your idea to the user instead.`);
+    }
+    if (current === value) continue;
+    patch[field] = value;
+    patch[`aiMetadata.${field}`] = { value, sourcePhotoIds: sources, suggestedBy: SUGGESTED_BY, ...(reason ? { reason } : {}) };
+    changed.push(FIELD_LABEL[field]);
+  }
+  if (!changed.length) throw new Error('These values are already suggested on this photo.');
+  return { patch, changed };
+};
+
+export interface FaceInput { person: string; faceId?: string; x?: number; y?: number }
+
+const insideBox = (tag: Pick<FaceTag, 'x' | 'y'>, face: { x: number; y: number; width: number; height: number }) =>
+  tag.x >= face.x && tag.x <= face.x + face.width && tag.y >= face.y && tag.y <= face.y + face.height;
+
+export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: FaceInput): { patch: PhotoPatch; tag: FaceTag } => {
+  const resolver = personResolver(tree);
+  const treePerson = resolver.find(input.person);
+  const name = treePerson?.name || normalizePersonName(input.person);
+  if (!name) throw new Error('Give the person\'s name or family-tree id.');
+
+  let point: { x: number; y: number };
+  if (input.faceId) {
+    const face = photo.detectedFaces?.find(candidate => candidate.id === input.faceId);
+    if (!face) throw new Error(`No detected face "${input.faceId}" on this photo. Use a faceId from get_photo's facesWithoutTag, or x and y.`);
+    point = { x: face.x + face.width / 2, y: face.y + face.height / 2 };
+  } else if (input.x !== undefined && input.y !== undefined) {
+    if (![input.x, input.y].every(value => Number.isFinite(value) && value >= 0 && value <= 100)) throw new Error('x and y are percentages from 0 to 100.');
+    point = { x: input.x, y: input.y };
+  } else throw new Error('Give a faceId (from get_photo) or the x and y of the face centre in percent.');
+
+  const key = personNameKey(name);
+  const existing = photo.faceTags.find(tag => (treePerson && tag.personId === treePerson.id) || personNameKey(tag.name) === key);
+  if (existing) throw new Error(`${name} already has ${existing.aiSuggested ? 'a suggested' : 'a'} face tag on this photo.`);
+  const face = photo.detectedFaces?.find(candidate => insideBox(point, candidate));
+  if (face && photo.faceTags.some(tag => insideBox(tag, face))) throw new Error('That face already has a tag.');
+  if (!face && photo.faceTags.some(tag => Math.hypot(tag.x - point.x, tag.y - point.y) < 3)) throw new Error('Another tag is already at that spot.');
+
+  const addedPerson = !photo.people.some(person => personNameKey(person) === key);
+  const tag: FaceTag = {
+    id: randomUUID(), name, ...(treePerson ? { personId: treePerson.id } : {}),
+    x: point.x, y: point.y, aiSuggested: true, ...(addedPerson ? { aiAddedPerson: true } : {}), suggestedBy: SUGGESTED_BY,
+  };
+  return { patch: { faceTags: [...photo.faceTags, tag], ...(addedPerson ? { people: [...photo.people, name] } : {}) }, tag };
+};
+
+export type WithdrawField = 'date' | 'location' | 'description';
+const WITHDRAW_FIELDS: Record<WithdrawField, SuggestableField> = { date: 'dateOfPhoto', location: 'location', description: 'description' };
+
+/** Removes Claude's own pending suggestion from a photo. Confirmed values are never touched. */
+export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: WithdrawField; faceTagId?: string }): PhotoPatch => {
+  if (input.field) {
+    const field = WITHDRAW_FIELDS[input.field];
+    if (!isSuggestedValue(photo, field)) throw new Error(`There is no pending ${input.field} suggestion on this photo (it may have been confirmed or edited).`);
+    if (photo.aiMetadata?.[field]?.suggestedBy !== SUGGESTED_BY) throw new Error(`That ${input.field} was suggested by the app, not by Claude; leave it to the family.`);
+    // Leave no empty aiMetadata map behind when this was its only entry.
+    const others = Object.keys(photo.aiMetadata || {}).filter(key => key !== field);
+    return { [field]: '', ...(others.length ? { [`aiMetadata.${field}`]: undefined } : { aiMetadata: undefined }) };
+  }
+  if (input.faceTagId) {
+    const tag = photo.faceTags.find(candidate => candidate.id === input.faceTagId);
+    if (!tag || !tag.aiSuggested) throw new Error('There is no pending face suggestion with that id (it may have been confirmed or removed).');
+    if (tag.suggestedBy !== SUGGESTED_BY) throw new Error('That face tag was suggested by the app, not by Claude; leave it to the family.');
+    const faceTags = photo.faceTags.filter(candidate => candidate.id !== tag.id);
+    const dropName = tag.aiAddedPerson && !faceTags.some(candidate => personNameKey(candidate.name) === personNameKey(tag.name));
+    return { faceTags, ...(dropName ? { people: photo.people.filter(name => personNameKey(name) !== personNameKey(tag.name)) } : {}) };
+  }
+  throw new Error('Say what to withdraw: a field or a faceTagId.');
+};
+
+// ---------- family tree ----------
+
+export interface TreeDetailsInput { birthDate?: string; deathDate?: string; places?: string[]; maidenName?: string; gender?: 'male' | 'female' }
+
+const treeDetails = (input: TreeDetailsInput): FamilyTreeSuggestionDetails | undefined => {
+  const details: FamilyTreeSuggestionDetails = {};
+  for (const [field, label] of [['birthDate', 'birthDate'], ['deathDate', 'deathDate']] as const) {
+    const value = input[field]?.trim();
+    if (!value) continue;
+    if (!isPartialDate(value) || value.startsWith('--')) throw new Error(`${label} must be YYYY, YYYY-MM or YYYY-MM-DD (got "${value}").`);
+    details[field] = value;
+  }
+  const places = (input.places || []).map(place => place.trim()).filter(Boolean);
+  if (places.length) details.locations = [...new Set(places)];
+  if (input.maidenName?.trim()) details.maidenName = normalizePersonName(input.maidenName);
+  if (input.gender) details.relationshipGender = input.gender;
+  return Object.keys(details).length ? details : undefined;
+};
+
+const sameRequest = (a: FamilyTreeSuggestion, b: FamilyTreeSuggestion) =>
+  a.kind === b.kind && a.personId === b.personId && a.relation === b.relation && personNameKey(a.name || '') === personNameKey(b.name || '');
+
+export interface TreeSuggestionInput extends TreeDetailsInput {
+  kind: 'relative' | 'details';
+  person: string;
+  relation?: 'parent' | 'spouse' | 'child';
+  name?: string;
+  reason?: string;
+  basedOnPhotoIds?: string[];
+}
+
+export const planTreeSuggestion = (tree: FamilyTreeData, current: FamilyTreeSuggestions, input: TreeSuggestionInput, knownPhotoIds: Set<string>, now = new Date()): { next: FamilyTreeSuggestions; suggestion: FamilyTreeSuggestion } => {
+  const anchor = personResolver(tree).find(input.person);
+  if (!anchor) throw new Error(`No person "${input.person}" in the family tree. Use list_people to find them.`);
+  const details = treeDetails(input);
+  const sources = [...new Set(input.basedOnPhotoIds || [])];
+  const unknown = sources.filter(id => !knownPhotoIds.has(id));
+  if (unknown.length) throw new Error(`Unknown basedOnPhotoIds: ${unknown.join(', ')}.`);
+  const reason = reasonText(input.reason);
+  const base = { id: randomUUID(), personId: anchor.id, createdAt: now.toISOString(), suggestedBy: SUGGESTED_BY,
+    ...(details ? { details } : {}), ...(reason ? { reason } : {}), ...(sources.length ? { sourcePhotoIds: sources } : {}) };
+
+  let suggestion: FamilyTreeSuggestion;
+  if (input.kind === 'relative') {
+    const name = normalizePersonName(input.name || '');
+    if (!name) throw new Error('Give the relative\'s full name.');
+    if (!input.relation) throw new Error('Give the relation: parent, spouse or child.');
+    suggestion = { ...base, kind: 'relative', relation: input.relation, name };
+    const existing = tree.people.find(person => personNameKey(person.name) === personNameKey(name));
+    if (existing && details) {
+      const conflicts = conflictingDetails(tree, existing.id, details);
+      if (conflicts.length) throw new Error(`${existing.name} already has a different ${conflicts.join(', ')}; suggestions never replace it.`);
+    }
+  } else {
+    if (!details) throw new Error('Give at least one detail: birthDate, deathDate, places, maidenName or gender.');
+    const conflicts = conflictingDetails(tree, anchor.id, details);
+    if (conflicts.length) throw new Error(`${anchor.name} already has a different ${conflicts.join(', ')}; suggestions never replace it.`);
+    suggestion = { ...base, kind: 'details' };
+  }
+
+  const problem = treeSuggestionProblem(tree, suggestion);
+  if (problem) throw new Error(`This would not fit the family tree (${problem}). Check the people with get_person first.`);
+  const pending = validateTreeSuggestions(current).suggestions;
+  if (pending.some(other => sameRequest(other, suggestion))) throw new Error('The same suggestion is already waiting for review.');
+  if (pending.length >= MAX_PENDING_TREE_SUGGESTIONS) throw new Error('Too many tree suggestions are waiting; ask the family to review them first.');
+  return { next: { suggestions: [...pending, suggestion] }, suggestion };
+};
+
+export const planWithdrawTreeSuggestion = (current: FamilyTreeSuggestions, id: string): FamilyTreeSuggestions => {
+  const pending = validateTreeSuggestions(current).suggestions;
+  const target = pending.find(suggestion => suggestion.id === id);
+  if (!target) throw new Error('No pending tree suggestion with that id (it may have been confirmed or dismissed).');
+  if (target.suggestedBy !== SUGGESTED_BY) throw new Error('That suggestion was not made by Claude; leave it to the family.');
+  return { suggestions: pending.filter(suggestion => suggestion.id !== id) };
+};

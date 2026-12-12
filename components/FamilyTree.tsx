@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X } from 'lucide-react';
-import type { AvatarCrop, FamilyTreeData, Language, Photo } from '../types';
+import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X, Sparkles } from 'lucide-react';
+import type { AvatarCrop, FamilyTreeData, FamilyTreeSuggestion, Language, Photo } from '../types';
 import { addFamilyMember, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
@@ -11,6 +11,8 @@ import { PersonDetailsEditor, DeleteFamilyMember } from './PersonDetailsEditor';
 import { PersonAvatar, PersonAvatarPicker } from './PersonAvatar';
 import { FamilyFan, fanLineageClass } from './FamilyFan';
 import { layoutFamilyFan, type FanLineage } from '../utils/familyFan';
+import { TreeSuggestionsDialog } from './TreeSuggestions';
+import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import './FamilyTree.css';
 
 type Relation = { type: 'self' | 'parent' | 'spouse' | 'child'; personId?: string; familyId?: string };
@@ -27,6 +29,8 @@ interface Props {
   language: Language;
   onSave: (tree: FamilyTreeData) => Promise<void>;
   onPersonSave: (tree: FamilyTreeData, personId: string) => Promise<void>;
+  suggestions?: FamilyTreeSuggestion[];
+  onSuggestion?: (suggestion: FamilyTreeSuggestion, confirm: boolean) => Promise<void>;
 }
 const clampScale = (scale: number, minimum = 0.01) => Math.min(2, Math.max(minimum, scale));
 // Phones (portrait, or landscape with little height) get floating controls and a smaller start zoom.
@@ -42,8 +46,10 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, onSave, onPersonSave }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
   const t = translations[language];
+  const ai = aiSuggestionTranslations[language];
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [selectedId, setSelectedId] = useState(tree.rootId);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sheetExpanded, setSheetExpanded] = useState(false);
@@ -414,6 +420,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                 <button type="button" aria-pressed={chartView === 'fan'} title={t.treeViewFan} aria-label={t.treeViewFan} onClick={() => switchChartView('fan')} data-testid="tree-view-fan"><ChartPie size={16} /><span>{t.treeViewFan}</span></button>
               </div>
               <div className="ft-view-controls">
+                {onSuggestion && suggestions.length > 0 && <button type="button" className="ft-suggestions-toggle" onClick={() => setSuggestionsOpen(true)} title={ai.treeSuggestionsTitle} aria-label={`${ai.treeSuggestions}: ${suggestions.length}`}><Sparkles size={16} /><span>{ai.treeSuggestions}</span><span className="ft-suggestions-count">{suggestions.length}</span></button>}
                 <button type="button" onClick={fitTree} title={t.treeFit} aria-label={t.treeFit}><Maximize size={16} /><span>{t.treeFit}</span></button>
                 <button type="button" onClick={centerRoot} title={t.treeCenter} aria-label={t.treeCenter}><Target size={16} /><span>{t.treeCenter}</span></button>
                 <button type="button" className="ft-details-toggle" onClick={() => { if (!detailsOpen && selected) revealSelected(selected.id); setDetailsOpen(!detailsOpen); }} aria-label={t.treeDetails} title={t.treeDetails} aria-expanded={detailsOpen} aria-controls="family-tree-details"><UserRound size={16} /></button>
@@ -564,6 +571,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
         {saving && <p role="status">{t.treeSaving}</p>}
         <button type="button" className="ft-cancel" disabled={saving} onClick={closeRelation}>{t.treeCancel}</button>
       </dialog>}
+      {suggestionsOpen && onSuggestion && <TreeSuggestionsDialog tree={tree} suggestions={suggestions} photos={photos} language={language} onSuggestion={onSuggestion} onClose={() => setSuggestionsOpen(false)} />}
     </section>
   );
 };

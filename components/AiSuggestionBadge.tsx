@@ -4,12 +4,12 @@ import type { Language, Photo } from '../types';
 import { personNameKey } from '../utils/people';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
-export const isAiMetadata = (photo: Photo, field: 'dateOfPhoto' | 'location') =>
+export const isAiMetadata = (photo: Photo, field: 'dateOfPhoto' | 'location' | 'description') =>
   Boolean(photo.aiMetadata?.[field]?.value && photo.aiMetadata[field]?.value === photo[field]);
 export const isAiPerson = (photo: Photo, name: string) =>
   (photo.faceTags || []).some(tag => tag.aiSuggested && personNameKey(tag.name) === personNameKey(name));
 export const hasAiSuggestions = (photo: Photo) =>
-  isAiMetadata(photo, 'dateOfPhoto') || isAiMetadata(photo, 'location') || (photo.faceTags || []).some(tag => tag.aiSuggested);
+  isAiMetadata(photo, 'dateOfPhoto') || isAiMetadata(photo, 'location') || isAiMetadata(photo, 'description') || (photo.faceTags || []).some(tag => tag.aiSuggested);
 
 export const AiSuggestionBadge: React.FC<{ language: Language; compact?: boolean }> = ({ language, compact = false }) => {
   const t = aiSuggestionTranslations[language];

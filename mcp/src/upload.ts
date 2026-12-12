@@ -1,0 +1,58 @@
+import { open, readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import UTIF from 'utif2';
+import jpeg from 'jpeg-js';
+import { convertedTiffName, decodeFirstTiffPage, orientOnWhite, UNSUPPORTED_TIFF, uploadKind } from '../../utils/imageUploadCore';
+
+/**
+ * Prepares a local file the way the app's Upload button does (utils/imageUpload.ts): ordinary
+ * images are stored unchanged; a TIFF becomes a full-size JPEG (quality 95) of its first page,
+ * upright and on white, named *.jpg, dated from its Windows comment when it has one.
+ */
+
+/** Storage rules accept images below 60 MB. */
+export const MAX_UPLOAD_BYTES = 60 * 1024 * 1024 - 1;
+
+export interface PreparedFile {
+  bytes: Buffer;
+  contentType: string;
+  fileName: string;
+  dateOfPhoto?: string;
+  converted: boolean;
+}
+
+/** Image types a browser shows, recognised by signature (the app accepts image/*). */
+export const imageType = (head: Uint8Array): string | undefined => {
+  const ascii = (from: number, to: number) => String.fromCharCode(...head.slice(from, to));
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
+  if (ascii(0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png';
+  if (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a') return 'image/gif';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (ascii(0, 2) === 'BM') return 'image/bmp';
+  if (ascii(4, 8) === 'ftyp' && ['avif', 'avis'].includes(ascii(8, 12))) return 'image/avif';
+  return undefined;
+};
+
+export const prepareUploadFile = async (filePath: string): Promise<PreparedFile> => {
+  const info = await stat(filePath);
+  if (!info.isFile()) throw new Error('Not a file.');
+  const handle = await open(filePath, 'r');
+  const head = new Uint8Array(16);
+  try { await handle.read(head, 0, 16, 0); } finally { await handle.close(); }
+  const fileName = path.basename(filePath);
+  const kind = uploadKind(head, fileName);
+  if (kind === 'unsupportedTiff' || (kind === 'tiff' && info.size < 8)) throw new Error(UNSUPPORTED_TIFF);
+  if (kind === 'image') {
+    const contentType = imageType(head);
+    if (!contentType) throw new Error('Not an image the app can show (JPEG, PNG, GIF, WebP, BMP, AVIF or TIFF).');
+    if (info.size > MAX_UPLOAD_BYTES) throw new Error('The image is larger than the archive\'s 60 MB limit.');
+    return { bytes: await readFile(filePath), contentType, fileName, converted: false };
+  }
+  const file = await readFile(filePath);
+  const buffer = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
+  const decoded = decodeFirstTiffPage(UTIF as any, buffer);
+  const upright = orientOnWhite(decoded);
+  const bytes = jpeg.encode({ data: Buffer.from(upright.rgba.buffer, upright.rgba.byteOffset, upright.rgba.byteLength), width: upright.width, height: upright.height }, 95).data;
+  if (bytes.length > MAX_UPLOAD_BYTES) throw new Error('The converted JPEG is larger than the archive\'s 60 MB limit.');
+  return { bytes, contentType: 'image/jpeg', fileName: convertedTiffName(fileName), dateOfPhoto: decoded.dateOfPhoto, converted: true };
+};

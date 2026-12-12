@@ -1,0 +1,142 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { FamilyTreeData, FamilyTreeSuggestions, Photo } from '../../types';
+import { emptyFamilyTree, validateFamilyTree } from '../../utils/familyTree';
+
+/**
+ * A photo as the connector sees it: everything the app stores except the derived
+ * face embeddings and scene fingerprints. Those are large, useless to a language model
+ * and biometric, so they never leave the data source.
+ */
+export interface DetectedFaceBox { id: string; x: number; y: number; width: number; height: number } // Percent of the image.
+
+export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'isRestoring'> & {
+  detectedFaceCount?: number; // Faces the on-device detector found, named or not.
+  detectedFaces?: DetectedFaceBox[]; // Their boxes; the embeddings are dropped.
+};
+
+export type ImageVariant = 'thumbnail' | 'restored' | 'original';
+
+export interface ArchiveImage { data: Buffer; mimeType: string }
+
+/** Field paths (dots for nested fields) to new values; `undefined` deletes the field. */
+export type FieldPatch = Record<string, unknown>;
+
+/**
+ * Writes suggestions. Each update reads the current record, lets `plan` decide the change, and
+ * writes only those fields, and only if nobody changed the record in between (else it retries).
+ */
+export interface SuggestionWriter {
+  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch): Promise<{ before: ArchivePhoto; patch: FieldPatch }>;
+  loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
+  updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
+}
+
+/**
+ * Adds new photos, as the app's Upload button does: the image goes to storage first, then the
+ * photo record is created (only if no record with that id exists).
+ */
+export interface PhotoUploader {
+  uploadImage(objectPath: string, bytes: Buffer, contentType: string): Promise<string>;
+  createPhoto(record: Record<string, unknown>): Promise<void>;
+}
+
+/** Where the archive comes from. Only sources with a `writer` accept suggestions, only those with an `uploader` new photos. */
+export interface ArchiveSource {
+  readonly description: string;
+  loadPhotos(): Promise<ArchivePhoto[]>;
+  loadFamilyTree(): Promise<FamilyTreeData>;
+  loadImage(reference: string): Promise<ArchiveImage>;
+  readonly writer?: SuggestionWriter;
+  readonly uploader?: PhotoUploader;
+}
+
+export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {
+  const { faceRecognition, similarityIndex, isRestoring, ...rest } = raw as Partial<Photo> & Record<string, unknown>;
+  const photo = rest as unknown as ArchivePhoto;
+  photo.people = Array.isArray(photo.people) ? photo.people : [];
+  photo.tags = Array.isArray(photo.tags) ? photo.tags : [];
+  photo.faceTags = Array.isArray(photo.faceTags) ? photo.faceTags : [];
+  photo.description = typeof photo.description === 'string' ? photo.description : '';
+  photo.dateOfPhoto = typeof photo.dateOfPhoto === 'string' ? photo.dateOfPhoto : '';
+  const faces = (faceRecognition as Photo['faceRecognition'])?.faces;
+  if (Array.isArray(faces)) {
+    photo.detectedFaceCount = faces.length;
+    photo.detectedFaces = faces.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
+  }
+  return photo;
+};
+
+export const toFamilyTree = (raw: unknown): FamilyTreeData => {
+  if (!raw) return emptyFamilyTree();
+  try {
+    return validateFamilyTree(raw);
+  } catch {
+    // An unexpected tree shape should not hide the archive; show it as stored.
+    const tree = raw as Partial<FamilyTreeData>;
+    return { rootId: tree.rootId ?? null, people: tree.people ?? [], families: tree.families ?? [] };
+  }
+};
+
+export const imageReference = (photo: ArchivePhoto, variant: ImageVariant): string | undefined =>
+  variant === 'thumbnail' ? photo.thumbnailUrl : variant === 'restored' ? photo.restoredUrl : photo.originalUrl;
+
+const mimeFromName = (name: string): string => {
+  const extension = path.extname(name.split('?')[0]).toLowerCase();
+  return ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' } as Record<string, string>)[extension] || 'image/jpeg';
+};
+
+/** Reads data: URLs and http(s) URLs; anything else is a path inside `folderRoot`. */
+export const loadImageReference = async (reference: string, folderRoot?: string): Promise<ArchiveImage> => {
+  const dataUrl = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(reference);
+  if (dataUrl) {
+    const [, mimeType = 'image/jpeg', base64, body] = dataUrl;
+    return { mimeType, data: base64 ? Buffer.from(body, 'base64') : Buffer.from(decodeURIComponent(body)) };
+  }
+  if (/^https?:\/\//i.test(reference)) {
+    const response = await fetch(reference);
+    if (!response.ok) throw new Error(`Image download failed (HTTP ${response.status}).`);
+    const mimeType = (response.headers.get('content-type') || '').split(';')[0] || mimeFromName(new URL(reference).pathname);
+    return { mimeType, data: Buffer.from(await response.arrayBuffer()) };
+  }
+  if (!folderRoot) throw new Error('This image is stored as a local file, but the archive is not a folder.');
+  const root = path.resolve(folderRoot);
+  const file = path.resolve(root, reference);
+  if (file !== root && !file.startsWith(root + path.sep)) throw new Error('Image path points outside the archive folder.');
+  return { mimeType: mimeFromName(file), data: await readFile(file) };
+};
+
+/** Keeps the archive in memory for a short while so a burst of tool calls reads it once. */
+export class CachedArchive {
+  private photos?: { at: number; value: Promise<ArchivePhoto[]> };
+  private tree?: { at: number; value: Promise<FamilyTreeData> };
+
+  constructor(readonly source: ArchiveSource, private readonly ttlMs = 60_000, private readonly now = () => Date.now()) {}
+
+  private fresh<T>(entry: { at: number; value: Promise<T> } | undefined): entry is { at: number; value: Promise<T> } {
+    return !!entry && this.now() - entry.at < this.ttlMs;
+  }
+
+  loadPhotos(): Promise<ArchivePhoto[]> {
+    if (!this.fresh(this.photos)) {
+      const value = this.source.loadPhotos();
+      this.photos = { at: this.now(), value };
+      value.catch(() => { if (this.photos?.value === value) this.photos = undefined; });
+    }
+    return this.photos!.value;
+  }
+
+  loadFamilyTree(): Promise<FamilyTreeData> {
+    if (!this.fresh(this.tree)) {
+      const value = this.source.loadFamilyTree();
+      this.tree = { at: this.now(), value };
+      value.catch(() => { if (this.tree?.value === value) this.tree = undefined; });
+    }
+    return this.tree!.value;
+  }
+
+  loadImage(reference: string) { return this.source.loadImage(reference); }
+
+  /** Forget cached data, e.g. before planning a write or after one. */
+  invalidate() { this.photos = undefined; this.tree = undefined; }
+}

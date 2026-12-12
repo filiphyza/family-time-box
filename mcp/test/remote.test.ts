@@ -1,0 +1,241 @@
+// End-to-end test of the hosted connector against the Firestore and Auth emulators:
+//   npm run test:connector-remote
+// The endpoint runs in this process on a local port; Claude's side is played by the MCP SDK's
+// own OAuth client (dynamic registration, PKCE, token refresh), as claude.ai would do it.
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { initializeApp, deleteApp, type App } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import { createRemoteApp } from '../src/remote/app';
+import { COLLECTIONS, LIFETIME } from '../src/remote/oauth';
+import { rawPhotos, tree } from './fixtures';
+
+// Runs under emulators:exec (npm run test:connector-remote); skipped in the plain unit run.
+const emulated = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+const MEMBER = 'member@example.com';
+const STRANGER = 'stranger@example.com';
+const CALLBACK = 'http://localhost:33418/callback';
+
+let adminApp: App;
+let db: Firestore;
+let server: http.Server;
+let base: string;
+let clock = Date.now();
+
+/** Plays Claude's side of OAuth; the "browser" part is done by the test. */
+class TestClientProvider implements OAuthClientProvider {
+  info?: any; saved?: any; verifier = ''; authorizationUrl?: URL;
+  constructor(readonly redirectUris = [CALLBACK]) {}
+  get redirectUrl() { return this.redirectUris[0]; }
+  get clientMetadata() { return { client_name: 'Claude <test>', redirect_uris: this.redirectUris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }; }
+  clientInformation() { return this.info; }
+  saveClientInformation(info: any) { this.info = info; }
+  tokens() { return this.saved; }
+  saveTokens(tokens: any) { this.saved = tokens; }
+  redirectToAuthorization(url: URL) { this.authorizationUrl = url; }
+  saveCodeVerifier(verifier: string) { this.verifier = verifier; }
+  codeVerifier() { return this.verifier; }
+}
+
+const idTokenFor = async (email: string) => {
+  const auth = getAuth(adminApp);
+  try { await auth.createUser({ email, emailVerified: true, password: 'test-password-1' }); } catch { /* exists */ }
+  const response = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: 'test-password-1', returnSecureToken: true }),
+  });
+  return (await response.json()).idToken as string;
+};
+
+/** What the person does in the browser: open the authorization URL, see the page, sign in. */
+const signInThroughBrowser = async (authorizationUrl: URL, email: string) => {
+  const authorize = await fetch(authorizationUrl, { redirect: 'manual' });
+  expect(authorize.status).toBe(302);
+  const loginUrl = new URL(authorize.headers.get('location')!);
+  expect(loginUrl.href.startsWith(`${base}login?request=`)).toBe(true);
+  const page = await fetch(loginUrl);
+  const html = await page.text();
+  expect(page.headers.get('x-frame-options')).toBe('DENY');
+  expect(html).toContain('<strong>Claude &lt;test&gt;</strong> wants to connect'); // Client names are escaped.
+  const request = loginUrl.searchParams.get('request')!;
+  const result = await fetch(`${base}login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request, idToken: await idTokenFor(email) }) });
+  return { status: result.status, body: await result.json(), request };
+};
+
+const connect = async (provider: TestClientProvider) => {
+  const client = new Client({ name: 'claude-test', version: '0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}mcp`), { authProvider: provider }));
+  return client;
+};
+
+/** Full first connection: registration, sign-in, code exchange; returns a connected client. */
+const authorizeAndConnect = async (email = MEMBER) => {
+  const provider = new TestClientProvider();
+  await expect(connect(provider)).rejects.toBeInstanceOf(UnauthorizedError);
+  expect(provider.info?.client_id).toBeTruthy();
+  const signIn = await signInThroughBrowser(provider.authorizationUrl!, email);
+  expect(signIn.status).toBe(200);
+  const code = new URL(signIn.body.redirect).searchParams.get('code')!;
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}mcp`), { authProvider: provider });
+  await transport.finishAuth(code);
+  return { provider, client: await connect(provider), code };
+};
+
+const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
+  const result = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text?: string }> };
+  return { isError: result.isError, text: result.content[0]?.text || '', data: result.isError ? undefined : JSON.parse(result.content[0].text!) };
+};
+
+describe.skipIf(!emulated)('hosted connector (emulators)', () => {
+  beforeAll(async () => {
+    adminApp = initializeApp({ projectId: 'demo-ftb' }, `remote-${Date.now()}`);
+    db = getFirestore(adminApp);
+    for (const name of [...Object.values(COLLECTIONS), 'photos', 'mcpBackups']) {
+      const docs = await db.collection(name).listDocuments();
+      await Promise.all(docs.map(doc => doc.delete()));
+    }
+    await db.doc('access/allowlist').set({ emails: [MEMBER.toUpperCase()] }); // Matching ignores case.
+    await db.doc('archive/familyTree').set(JSON.parse(JSON.stringify(tree)));
+    await db.doc('archive/treeSuggestions').delete();
+    for (const photo of rawPhotos) await db.collection('photos').doc(photo.id).set(JSON.parse(JSON.stringify(photo)));
+
+    // The endpoint needs its own address before it is created.
+    let app: ReturnType<typeof createRemoteApp> | undefined;
+    server = http.createServer((req, res) => app!(req, res));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://localhost:${(server.address() as AddressInfo).port}/`;
+    app = createRemoteApp({ db, auth: getAuth(adminApp), baseUrl: new URL(base), webConfig: { apiKey: 'demo', authDomain: 'demo-ftb.firebaseapp.com', projectId: 'demo-ftb' }, now: () => clock });
+  });
+
+  afterAll(async () => {
+    await new Promise(resolve => server?.close(resolve));
+    if (adminApp) await deleteApp(adminApp);
+  });
+
+  it('publishes OAuth discovery documents and asks for a token', async () => {
+    const resource = await (await fetch(`${base}.well-known/oauth-protected-resource/mcp`)).json();
+    expect(resource).toMatchObject({ resource: `${base}mcp`, authorization_servers: [base], scopes_supported: ['archive'] });
+    const metadata = await (await fetch(`${base}.well-known/oauth-authorization-server`)).json();
+    expect(metadata).toMatchObject({ issuer: base, registration_endpoint: `${base}register`, code_challenge_methods_supported: ['S256'] });
+
+    const anonymous = await fetch(`${base}mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get('www-authenticate')).toContain(`resource_metadata="${base}.well-known/oauth-protected-resource/mcp"`);
+  });
+
+  it('only registers clients that return to Claude or this computer', async () => {
+    const register = (redirect_uris: string[]) => fetch(`${base}register`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'x', redirect_uris, token_endpoint_auth_method: 'none' }) });
+    expect((await register(['https://claude.ai/api/mcp/auth_callback'])).status).toBe(201);
+    expect((await register(['http://127.0.0.1:5555/cb'])).status).toBe(201);
+    const evil = await register(['https://evil.example/callback']);
+    expect(evil.status).toBe(400);
+    expect((await evil.json()).error).toBe('invalid_client_metadata');
+    expect((await register(['https://claude.ai.evil.example/cb'])).status).toBe(400);
+    expect((await register(['http://claude.ai/cb'])).status).toBe(400);
+  });
+
+  it('connects a family member and serves the tools as that person', async () => {
+    const { client } = await authorizeAndConnect();
+    const tools = (await client.listTools()).tools.map(tool => tool.name);
+    expect(tools).toContain('search_photos');
+    expect(tools).toContain('suggest_relative');
+    expect(tools).not.toContain('upload_photos'); // Needs files on the user's own computer.
+    expect(client.getInstructions()).toContain('only ever suggestions');
+
+    expect((await call(client, 'archive_overview')).data).toMatchObject({ photos: 4, familyTree: { people: 6 } });
+    expect((await call(client, 'search_photos', { text: 'skolka' })).data.photos.map((photo: any) => photo.id)).toEqual(['p1']);
+
+    // A suggestion is written in a transaction, with an audit entry naming the person.
+    const saved = await call(client, 'suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'test' });
+    expect(saved.data).toMatchObject({ saved: true, suggested: ['date'] });
+    const photo = (await db.doc('photos/p3').get()).data()!;
+    expect(photo).toMatchObject({ dateOfPhoto: '1975', aiMetadata: { dateOfPhoto: { value: '1975', suggestedBy: 'Claude', reason: 'test' } } });
+    expect(photo.faceRecognition.faces).toHaveLength(1); // Untouched.
+    const audit = (await db.collection('mcpBackups').where('target', '==', 'photos/p3').get()).docs.map(doc => doc.data());
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ by: MEMBER, fields: ['dateOfPhoto', 'aiMetadata.dateOfPhoto'], before: { dateOfPhoto: '' } });
+    expect(JSON.stringify(audit)).not.toContain('embedding');
+
+    // Confirmed data stays protected exactly as with the local connector.
+    expect((await call(client, 'suggest_photo_details', { photoId: 'p1', location: 'Bratislava' })).text).toContain('already has a place');
+
+    // Tree suggestions and withdrawal.
+    const relative = await call(client, 'suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' });
+    expect(relative.data.saved).toBe(true);
+    expect((await db.doc('archive/treeSuggestions').get()).data()!.suggestions).toHaveLength(1);
+    await call(client, 'withdraw_suggestion', { treeSuggestionId: relative.data.suggestionId });
+    await call(client, 'withdraw_suggestion', { photoId: 'p3', field: 'date' });
+    expect((await db.doc('photos/p3').get()).data()).toMatchObject({ dateOfPhoto: '' });
+    expect((await db.doc('photos/p3').get()).data()!.aiMetadata).toBeUndefined();
+    await client.close();
+  });
+
+  it('stores codes and tokens only as hashes', async () => {
+    const { provider, code } = await authorizeAndConnect();
+    const ids = (await db.collection(COLLECTIONS.tokens).listDocuments()).map(doc => doc.id);
+    expect(ids).not.toContain(provider.saved.access_token);
+    expect(ids).not.toContain(provider.saved.refresh_token);
+    expect(ids.every(id => /^[0-9a-f]{64}$/.test(id))).toBe(true);
+    // A code works once.
+    const again = await fetch(`${base}token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: provider.verifier, client_id: provider.info.client_id, redirect_uri: CALLBACK }) });
+    expect(again.status).toBe(400);
+    expect((await again.json()).error).toBe('invalid_grant');
+  });
+
+  it('refuses people who are not on the allowlist', async () => {
+    const provider = new TestClientProvider();
+    await expect(connect(provider)).rejects.toBeInstanceOf(UnauthorizedError);
+    const signIn = await signInThroughBrowser(provider.authorizationUrl!, STRANGER);
+    expect(signIn.status).toBe(403);
+    expect(signIn.body.error).toContain('not on the family allowlist');
+    // The link stays usable for the right account; a forged token is refused.
+    const forged = await fetch(`${base}login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request: signIn.request, idToken: 'not-a-token' }) });
+    expect(forged.status).toBe(403);
+  });
+
+  it('cancelling returns access_denied to Claude', async () => {
+    const provider = new TestClientProvider();
+    await expect(connect(provider)).rejects.toBeInstanceOf(UnauthorizedError);
+    const loginUrl = new URL((await fetch(provider.authorizationUrl!, { redirect: 'manual' })).headers.get('location')!);
+    const cancel = await fetch(`${base}login/cancel?request=${loginUrl.searchParams.get('request')}`, { redirect: 'manual' });
+    const back = new URL(cancel.headers.get('location')!);
+    expect(back.origin + back.pathname).toBe(CALLBACK);
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.get('state')).toBe(provider.authorizationUrl!.searchParams.get('state'));
+    expect((await fetch(loginUrl)).status).toBe(400); // Used up.
+  });
+
+  it('refreshes expired access tokens with rotating refresh tokens', async () => {
+    const { provider, client } = await authorizeAndConnect();
+    const firstRefresh = provider.saved.refresh_token;
+    clock += LIFETIME.access + 1000; // The access token expires…
+    const reconnected = await connect(provider); // …and the SDK refreshes it.
+    expect((await call(reconnected, 'archive_overview')).data.photos).toBe(4);
+    expect(provider.saved.refresh_token).not.toBe(firstRefresh);
+    const reuse = await fetch(`${base}token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: firstRefresh, client_id: provider.info.client_id }) });
+    expect(reuse.status).toBe(400);
+    await client.close(); await reconnected.close();
+  });
+
+  it('cuts off a person removed from the allowlist within a minute', async () => {
+    const { provider, client } = await authorizeAndConnect();
+    expect((await call(client, 'archive_overview')).isError).toBeFalsy();
+    await db.doc('access/allowlist').set({ emails: [] });
+    clock += 61_000; // Past the allowlist cache.
+    const response = await fetch(`${base}mcp`, { method: 'POST', headers: { Authorization: `Bearer ${provider.saved.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+    expect(response.status).toBe(401);
+    const refresh = await fetch(`${base}token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: provider.saved.refresh_token, client_id: provider.info.client_id }) });
+    expect(refresh.status).toBe(400);
+    await db.doc('access/allowlist').set({ emails: [MEMBER] });
+    await client.close();
+  });
+});

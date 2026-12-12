@@ -32,6 +32,8 @@ await esbuild({
   outfile: path.join(functions, 'lib', 'index.js'),
   bundle: true, platform: 'node', format: 'esm', target: 'node22',
   external: ['firebase-admin', 'firebase-functions', 'puppeteer-core', '@sparticuz/chromium'],
+  // The connector bundles Express and the MCP SDK, which are CommonJS and call require().
+  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
   logLevel: 'warning',
 });
-console.log('Photo-analysis function built in functions/ (lib and harness).');
+console.log('Functions built in functions/ (lib and harness): photo analysis and the connector.');

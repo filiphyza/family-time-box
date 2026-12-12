@@ -100,8 +100,9 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, lan
 
                 {/* Description */}
                 {photo.description ? (
-                    <p className="font-serif text-lg leading-relaxed text-slate-200 italic">
+                    <p className={`font-serif text-lg leading-relaxed italic ${isAiMetadata(photo, 'description') ? 'text-violet-200' : 'text-slate-200'}`}>
                         "{photo.description}"
+                        {isAiMetadata(photo, 'description') && <span className="ml-2 inline-flex align-middle not-italic"><AiSuggestionBadge language={language} /></span>}
                     </p>
                 ) : (
                     <p className="text-slate-400 text-sm italic">{t.noDescription}</p>
