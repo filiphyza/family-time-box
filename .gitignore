@@ -52,3 +52,7 @@ firebase-debug.log
 functions/lib/
 functions/harness/
 functions/node_modules/
+
+# Per-deployment settings for the Cloud Functions (region, connector config); each deployer creates their own
+functions/.env
+functions/.env.*
