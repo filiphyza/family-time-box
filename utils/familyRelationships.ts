@@ -268,3 +268,41 @@ export function getFamilyBranches(tree: FamilyTreeData): Map<string, FamilyBranc
   }
   return branches;
 }
+
+export type FamilyGroupKey = 'all' | 'mother' | 'father' | 'own' | 'spouse';
+export interface FamilyGroup { key: FamilyGroupKey; members: string[] } // members are person names
+
+/**
+ * Groups of people for the gallery's People filter, seen from the tree's starting person ("me") and using
+ * the same sides as the tree's branch colours: everyone in the tree; my mother's side; my father's side;
+ * my family (me, my partner and our children); my partner's family.
+ * Groups with nobody in them are left out. `spouseGender` picks the wording (wife, husband, partner).
+ */
+export function getFamilyGroups(tree: FamilyTreeData): { groups: FamilyGroup[]; spouseGender?: 'male' | 'female' } {
+  const people = new Map(tree.people.map(person => [person.id, person]));
+  const rootId = tree.rootId && people.has(tree.rootId) ? tree.rootId : null;
+  const name = (id: string) => people.get(id)!.name;
+  const groups: FamilyGroup[] = [];
+  const add = (key: FamilyGroupKey, ids: Iterable<string>) => {
+    const members = [...new Set([...ids].filter(id => people.has(id)))].map(name).filter(Boolean);
+    if (members.length) groups.push({ key, members });
+  };
+  add('all', people.keys());
+  if (!rootId) return { groups };
+  const branches = getFamilyBranches(tree);
+  const spouses = new Set<string>(), children = new Set<string>();
+  for (const family of tree.families) {
+    if (family.parentIds.includes(rootId)) {
+      family.parentIds.forEach(id => id !== rootId && spouses.add(id));
+      family.childIds.forEach(id => children.add(id));
+    }
+  }
+  const inBranch = (branch: FamilyBranch) => [...branches].filter(([, value]) => value === branch).map(([id]) => id);
+  add('mother', inBranch('maternal'));
+  add('father', inBranch('paternal'));
+  add('own', [rootId, ...spouses, ...children]);
+  add('spouse', inBranch('spouse'));
+  const genders = [...spouses].map(id => people.get(id)?.relationshipGender);
+  const spouseGender = genders.length && genders.every(value => value === genders[0]) ? genders[0] : undefined;
+  return { groups, spouseGender };
+}

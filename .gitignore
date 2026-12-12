@@ -47,3 +47,8 @@ public/scene-embedding/*.tflite
 .firebase/
 firebase-debug.log
 
+
+# Photo-analysis Cloud Function build output (npm run build:functions)
+functions/lib/
+functions/harness/
+functions/node_modules/

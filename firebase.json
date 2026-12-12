@@ -4,5 +4,22 @@
   },
   "storage": {
     "rules": "firebase/storage.rules"
-  }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "analysis",
+      "runtime": "nodejs22",
+      "predeploy": [
+        "npm run build:functions"
+      ],
+      "ignore": [
+        "node_modules",
+        "src",
+        "test",
+        ".env.local",
+        "*.log"
+      ]
+    }
+  ]
 }

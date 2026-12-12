@@ -88,3 +88,61 @@ test('the people filter takes several people', async ({ page }) => {
   await expect(page.locator('main img')).toHaveCount(3);
   expect(await page.locator('main img').evaluateAll(images => images.map(image => image.alt).sort())).toEqual(['People anna', 'People both', 'People ján']);
 });
+
+test('family groups from the tree tick their people in the People filter', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ language: 'en', storageType: 'local' });
+    const person = (id, name, relationshipGender) => ({ id, name, relationshipGender });
+    await storageService.saveFamilyTree({
+      rootId: 'me',
+      people: [person('me', 'Filip', 'male'), person('dad', 'Ján', 'male'), person('mum', 'Mária', 'female'), person('sis', 'Eva', 'female'),
+        person('grandpa', 'Štefan', 'male'), person('grandma', 'Anna', 'female'), person('wife', 'Zuzana', 'female'),
+        person('inlaw', 'Oľga', 'female'), person('son', 'Peter', 'male')],
+      families: [
+        { id: 'f1', parentIds: ['dad', 'mum'], childIds: ['me', 'sis'] },
+        { id: 'f2', parentIds: ['grandpa'], childIds: ['dad'] },
+        { id: 'f3', parentIds: ['grandma'], childIds: ['mum'] },
+        { id: 'f4', parentIds: ['me', 'wife'], childIds: ['son'] },
+        { id: 'f5', parentIds: ['inlaw'], childIds: ['wife'] },
+      ],
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 40;
+    canvas.getContext('2d').fillRect(0, 0, 40, 40);
+    const originalUrl = canvas.toDataURL();
+    for (const name of ['Filip', 'Ján', 'Mária', 'Eva', 'Štefan', 'Anna', 'Zuzana', 'Oľga', 'Peter']) {
+      await storageService.savePhoto({ id: `photo-${name}`, fileName: `${name}.png`, originalUrl, uploadDate: 1, dateOfPhoto: '1990',
+        location: '', description: name, people: [name], tags: [], faceTags: [], isRestoring: false });
+    }
+  });
+  await page.reload();
+  await expect.poll(() => shown(page)).toHaveLength(9);
+
+  const filterButton = page.getByRole('button', { name: 'All people', exact: true });
+  await filterButton.click();
+  const groups = page.getByRole('group', { name: 'From the family tree', exact: true });
+  const group = label => groups.getByRole('checkbox', { name: label });
+  await expect(groups.locator('label')).toHaveText(['All family members9', "My mother's family2", "My father's family2", 'My family3', "My wife's family2"]);
+
+  await group("My wife's family").check();
+  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Oľga', 'Zuzana']);
+  await expect(filterButton).toHaveText("My wife's family");
+
+  await group("My mother's family").check();
+  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Anna', 'Mária', 'Oľga', 'Zuzana']);
+  await group("My wife's family").uncheck();
+  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Anna', 'Mária']);
+
+  // Unticking one person leaves the group half-ticked.
+  await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Anna', exact: true }).uncheck();
+  expect(await group("My mother's family").evaluate(input => input.indeterminate)).toBe(true);
+
+  await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  await group('My family').check();
+  await expect.poll(async () => (await shown(page)).sort()).toEqual(['Filip', 'Peter', 'Zuzana']); // me, my wife and our children
+  await group('All family members').check();
+  await expect.poll(() => shown(page)).toHaveLength(9);
+  await expect(filterButton).toHaveText('All family members');
+});

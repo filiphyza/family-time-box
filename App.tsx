@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FamilyTreeSuggestion, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
 import { applyTreeSuggestion } from './utils/treeSuggestions';
 import { FamilyTree } from './components/FamilyTree';
+import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
@@ -18,6 +19,7 @@ import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople, personNameKey, renamePhotoPerson } from './utils/people';
+import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations, locationKey } from './utils/locations';
 import { displaySource } from './utils/thumbnails';
 import { comparePhotoDates } from './utils/photoDates';
@@ -52,7 +54,8 @@ const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showJobs, setShowJobs] = useState(false);
   const [similarityJob, setSimilarityJob] = useState<PhotoSimilarityJob | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true); // the archive loads on start
+
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number } | null>(null);
@@ -506,9 +509,24 @@ const App: React.FC = () => {
 
   const uniqueLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
 
+  // People filter shortcuts from the family tree, seen from its starting person; members are filter options.
+  const familyGroups = useMemo(() => {
+    if (!familyTree) return [];
+    const optionByKey = new Map(uniquePeople.map(name => [personNameKey(name), name]));
+    const { groups, spouseGender } = getFamilyGroups(familyTree);
+    const labels = {
+      all: t.familyGroupAll, mother: t.familyGroupMother, father: t.familyGroupFather, own: t.familyGroupOwn,
+      spouse: spouseGender === 'female' ? t.familyGroupWife : spouseGender === 'male' ? t.familyGroupHusband : t.familyGroupPartner,
+    };
+    return groups.map(group => ({
+      label: labels[group.key],
+      members: [...new Set(group.members.map(name => optionByKey.get(personNameKey(name))).filter((name): name is string => Boolean(name)))],
+    })).filter(group => group.members.length > 0);
+  }, [familyTree, uniquePeople, t]);
+
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0,
+    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -516,7 +534,7 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0,
+    enabled: !isLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -564,12 +582,14 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0,
+    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
   // Facts under the gallery title: how many photos the filters show, the years they span, and how many people the archive knows.
+  // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
+  const galleryLoading = isLoading && !uploadProgress && photos.length === 0;
   const galleryMeta = useMemo(() => {
     const years = filteredPhotos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
     const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
@@ -587,7 +607,8 @@ const App: React.FC = () => {
   const filterSelects = (
     <>
       <MultiFilter label={t.allPeople} icon={Users} options={uniquePeople} selected={filters.people}
-        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
+        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
+        groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} />
       <MultiFilter label={t.allPlaces} icon={MapPin} options={uniqueLocations} selected={filters.locations}
         onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
       <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
@@ -623,7 +644,7 @@ const App: React.FC = () => {
           </nav>
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
-            {(isLoading || uploadProgress) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
+            {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
               active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
@@ -721,7 +742,7 @@ const App: React.FC = () => {
               <div className="rk-titleblock">
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
-                  {galleryMeta && <span className="rk-title-meta">{galleryMeta}</span>}
+                  {galleryMeta && !galleryLoading && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
               </div>
             </div>
@@ -773,8 +794,8 @@ const App: React.FC = () => {
             </div>
 
             <div className="pt-6 sm:pt-8">
-            {/* Gallery Grid */}
-            {!archiveBlocked && filteredPhotos.length === 0 ? (
+            {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
+            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : !archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
                     <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
