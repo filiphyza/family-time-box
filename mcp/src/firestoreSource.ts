@@ -3,6 +3,7 @@ import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeS
 import { appendBackup, type BackupEntry } from './backups';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type PhotoUploader, type SuggestionWriter } from './archive';
 import { writeCredentials, type StoredCredentials } from './credentials';
+import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
 
 /**
  * Reads the hosted archive through the Firestore REST API with the user's own Firebase ID token,
@@ -58,12 +59,18 @@ export const patchBody = (patch: FieldPatch): Record<string, unknown> => {
 export const decodeFirestoreFields = (fields: Record<string, FirestoreValue> | undefined): Record<string, unknown> =>
   Object.fromEntries(Object.entries(fields || {}).map(([key, value]) => [key, decodeFirestoreValue(value)]));
 
-/** Top-level photo fields to fetch; leaves out the scene fingerprint, the largest field. */
+/**
+ * Top-level photo fields to fetch; leaves out the scene fingerprint, the largest field. Face
+ * detections come from the photo's index record (photoIndexes), or from the photo record itself
+ * while it is not yet migrated.
+ */
 export const PHOTO_FIELDS = [
   'id', 'fileName', 'uploadDate', 'description', 'location', 'people', 'tags', 'faceTags', 'dateOfPhoto',
   'originalUrl', 'originalRevision', 'restoredUrl', 'thumbnailUrl', 'thumbnailSource', 'aiMetadata',
   'autoSuggestions', 'faceRecognition',
 ];
+/** From an index record only the face detections are needed. */
+export const PHOTO_INDEX_FIELDS = ['faceRecognition'];
 
 export class AuthError extends Error {}
 class ConflictError extends Error {}
@@ -75,8 +82,16 @@ export class IdTokenProvider {
 
   get email() { return this.credentials.email; }
 
+  private refreshing?: Promise<string>;
+
   async token(): Promise<string> {
     if (this.cached && Date.now() < this.cached.expiresAt - 60_000) return this.cached.token;
+    // Parallel requests share one refresh (the refresh token may rotate).
+    this.refreshing ??= this.refresh().finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
+  }
+
+  private async refresh(): Promise<string> {
     const response = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(this.credentials.firebaseConfig.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: this.credentials.referer },
@@ -148,15 +163,26 @@ export class FirestoreSource implements ArchiveSource {
     }
   }
 
+  /** The face detections of one photo; undefined when it has no index record yet. */
+  private async loadIndex(id: string): Promise<Record<string, unknown> | undefined> {
+    const query = new URLSearchParams();
+    PHOTO_INDEX_FIELDS.forEach(field => query.append('mask.fieldPaths', field));
+    const document = await this.get(`${this.base}/${PHOTO_INDEX_COLLECTION}/${encodeURIComponent(id)}?${query}`);
+    return document ? decodeFirestoreFields(document.fields) : undefined;
+  }
+
   readonly writer: SuggestionWriter = {
-    updatePhoto: (id, plan) => this.patchDocument(`photos/${encodeURIComponent(id)}`, PHOTO_FIELDS, document => {
-      const fields = decodeFirestoreFields(document!.fields);
-      fields.id ||= id;
-      const photo = toArchivePhoto(fields);
-      const patch = plan(photo);
-      const { detectedFaces, detectedFaceCount, ...before } = photo;
-      return { patch, before, result: { before: photo, patch } };
-    }, true),
+    updatePhoto: async (id, plan) => {
+      const index = await this.loadIndex(id);
+      return this.patchDocument(`photos/${encodeURIComponent(id)}`, PHOTO_FIELDS, document => {
+        const fields = decodeFirestoreFields(document!.fields);
+        fields.id ||= id;
+        const photo = toArchivePhoto(withIndexes(fields, index));
+        const patch = plan(photo);
+        const { detectedFaces, detectedFaceCount, ...before } = photo;
+        return { patch, before, result: { before: photo, patch } };
+      }, true);
+    },
     loadTreeSuggestions: async () => {
       const document = await this.get(`${this.base}/archive/treeSuggestions`);
       return document ? validateTreeSuggestions(decodeFirestoreFields(document.fields)) : emptyTreeSuggestions();
@@ -192,22 +218,29 @@ export class FirestoreSource implements ArchiveSource {
     },
   };
 
-  async loadPhotos(): Promise<ArchivePhoto[]> {
-    const photos: ArchivePhoto[] = [];
+  /** Every document of a collection (only `fields`), by document id. */
+  private async listCollection(collection: string, fields: string[]): Promise<Map<string, Record<string, unknown>>> {
+    const documents = new Map<string, Record<string, unknown>>();
     let pageToken = '';
     do {
       const query = new URLSearchParams({ pageSize: '300' });
-      PHOTO_FIELDS.forEach(field => query.append('mask.fieldPaths', field));
+      fields.forEach(field => query.append('mask.fieldPaths', field));
       if (pageToken) query.set('pageToken', pageToken);
-      const page = await this.get(`${this.base}/photos?${query}`);
-      for (const document of page?.documents || []) {
-        const fields = decodeFirestoreFields(document.fields);
-        fields.id ||= String(document.name).split('/').pop();
-        photos.push(toArchivePhoto(fields));
-      }
+      const page = await this.get(`${this.base}/${collection}?${query}`);
+      for (const document of page?.documents || []) documents.set(String(document.name).split('/').pop()!, decodeFirestoreFields(document.fields));
       pageToken = page?.nextPageToken || '';
     } while (pageToken);
-    return photos;
+    return documents;
+  }
+
+  async loadPhotos(): Promise<ArchivePhoto[]> {
+    const [records, indexes] = await Promise.all([
+      this.listCollection('photos', PHOTO_FIELDS), this.listCollection(PHOTO_INDEX_COLLECTION, PHOTO_INDEX_FIELDS),
+    ]);
+    return [...records].map(([id, fields]) => {
+      fields.id ||= id;
+      return toArchivePhoto(withIndexes(fields, indexes.get(id)));
+    });
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {

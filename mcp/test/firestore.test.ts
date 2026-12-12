@@ -22,12 +22,17 @@ describe('decodeFirestoreFields', () => {
 });
 
 describe('FirestoreSource', () => {
-  it('pages through photos with a field mask and the user token, using GET only', async () => {
+  it('pages through photos and their index records with a field mask and the user token, using GET only', async () => {
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       requests.push({ url, init });
       if (url.startsWith('https://securetoken')) return reply(200, { id_token: 'id-1', expires_in: '3600', refresh_token: 'refresh-1' });
       const page2 = url.includes('pageToken=next');
+      const face = (count: number) => ({ mapValue: { fields: { faces: { arrayValue: { values: Array.from({ length: count }, () => ({ mapValue: { fields: { embedding: { arrayValue: { values: [{ doubleValue: 0.1 }] } } } } })) } } } } });
+      // Photo b is migrated: its index record (two faces) wins over the copy left in its record.
+      if (url.includes('/documents/photoIndexes?')) return reply(200, {
+        documents: [{ name: 'projects/demo/databases/(default)/documents/photoIndexes/b', fields: { faceRecognition: face(2) } }],
+      });
       return reply(200, {
         documents: [{ name: `projects/demo/databases/(default)/documents/photos/${page2 ? 'b' : 'a'}`, fields: {
           description: { stringValue: 'x' },
@@ -39,18 +44,23 @@ describe('FirestoreSource', () => {
     const photos = await new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadPhotos();
     expect(photos.map(photo => photo.id)).toEqual(['a', 'b']);
     expect(photos[0]).toMatchObject({ detectedFaceCount: 1, people: [], faceTags: [] });
+    expect(photos[1]).toMatchObject({ detectedFaceCount: 2 });
     expect(JSON.stringify(photos)).not.toContain('embedding');
 
     const firestoreCalls = requests.filter(request => request.url.startsWith('https://firestore'));
-    expect(firestoreCalls).toHaveLength(2);
-    expect(firestoreCalls[0].url).toContain('/projects/demo/databases/(default)/documents/photos?');
-    expect(firestoreCalls[0].url).toContain('mask.fieldPaths=faceTags');
-    expect(firestoreCalls[0].url).not.toContain('similarityIndex');
+    const photoCalls = firestoreCalls.filter(call => call.url.includes('/documents/photos?'));
+    const indexCalls = firestoreCalls.filter(call => call.url.includes('/documents/photoIndexes?'));
+    expect(photoCalls).toHaveLength(2);
+    expect(indexCalls).toHaveLength(1);
+    expect(firestoreCalls).toHaveLength(3);
+    expect(photoCalls[0].url).toContain('/projects/demo/databases/(default)/documents/photos?');
+    expect(photoCalls[0].url).toContain('mask.fieldPaths=faceTags');
+    for (const call of firestoreCalls) expect(call.url).not.toContain('similarityIndex');
     for (const call of firestoreCalls) {
       expect(call.init?.method ?? 'GET').toBe('GET');
       expect((call.init?.headers as Record<string, string>).Authorization).toBe('Bearer id-1');
     }
-    // One token exchange serves both pages, and it sends the login page's origin as Referer.
+    // One token exchange serves all requests, and it sends the login page's origin as Referer.
     const tokenCalls = requests.filter(request => request.url.startsWith('https://securetoken'));
     expect(tokenCalls).toHaveLength(1);
     expect((tokenCalls[0].init?.headers as Record<string, string>).Referer).toBe('http://localhost:4180/');

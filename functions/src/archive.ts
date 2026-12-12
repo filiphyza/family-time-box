@@ -1,11 +1,12 @@
 // What the photo-analysis Cloud Function does to the archive: the same checks and writes as the
 // app's background jobs (useBackgroundFaceRecognition, useBackgroundPhotoSimilarity,
 // useAutomaticPhotoSuggestions), using the app's own code for validity and suggestions.
-import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type DocumentData, type Firestore } from 'firebase-admin/firestore';
 import { SFACE_MODEL_ID } from '../../services/faceRecognition';
 import { createSimilarityIndex, similaritySourceRevision, validSimilarityIndex } from '../../services/sceneEmbedding';
 import { validFaceIndex } from '../../utils/faceMatching';
 import { applyAutomaticPhotoSuggestions } from '../../utils/automaticPhotoSuggestions';
+import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
 import type { FaceRecognitionIndex, FamilyTreePerson, Photo } from '../../types';
 import type { AnalysisResult } from './browser';
 
@@ -15,6 +16,23 @@ export const MAX_ATTEMPTS = 3;
 export type Analyzer = (bytes: Buffer, type: string, need: { faces: boolean; scene: boolean }) => Promise<AnalysisResult>;
 export type ServerAnalysis = { source: string; attempts: number; error: string; at: number };
 type StoredPhoto = Photo & { serverAnalysis?: ServerAnalysis };
+
+/** A photo record with its search data from photoIndexes (a record not yet migrated keeps its own). */
+const hydrate = (data: DocumentData | undefined, index: DocumentData | undefined) =>
+  withIndexes(data as StoredPhoto, index);
+
+/** The photo with its search data, for the trigger on photo records. */
+export async function loadIndexedPhoto(db: Firestore, id: string, data: DocumentData): Promise<StoredPhoto> {
+  const index = await db.collection(PHOTO_INDEX_COLLECTION).doc(id).get();
+  return hydrate({ id, ...data }, index.exists ? index.data() : undefined);
+}
+
+/** Every photo with its search data. */
+async function loadIndexedPhotos(db: Firestore) {
+  const [all, indexes] = await Promise.all([db.collection('photos').get(), db.collection(PHOTO_INDEX_COLLECTION).get()]);
+  const byId = new Map(indexes.docs.map(doc => [doc.id, doc.data()]));
+  return all.docs.map(doc => ({ doc, photo: hydrate(doc.data(), byId.get(doc.id)) }));
+}
 
 const sourceKey = (photo: Photo) => `${similaritySourceRevision(photo)}|${photo.originalUrl}`;
 export const needs = (photo: StoredPhoto) => ({
@@ -44,9 +62,10 @@ async function download(url: string): Promise<{ bytes: Buffer; type: string }> {
  */
 export async function analyzePhoto(db: Firestore, id: string, analyze: Analyzer): Promise<'gone' | 'done' | 'skipped' | 'analyzed' | 'failed'> {
   const reference = db.collection('photos').doc(id);
-  const snapshot = await reference.get();
+  const indexReference = db.collection(PHOTO_INDEX_COLLECTION).doc(id);
+  const [snapshot, indexSnapshot] = await Promise.all([reference.get(), indexReference.get()]);
   if (!snapshot.exists) return 'gone';
-  const photo = snapshot.data() as StoredPhoto;
+  const photo = hydrate(snapshot.data(), indexSnapshot.exists ? indexSnapshot.data() : undefined);
   const need = needs(photo);
   if (!need.faces && !need.scene) return 'done';
   if (!photo.originalUrl || gaveUp(photo)) return 'skipped';
@@ -58,16 +77,20 @@ export async function analyzePhoto(db: Firestore, id: string, analyze: Analyzer)
     if (faceIndex && !validFaceIndex(faceIndex, SFACE_MODEL_ID)) throw new Error('Invalid face recognition result.');
     if (need.scene && !result.descriptor) throw new Error('No scene fingerprint was produced.');
     await db.runTransaction(async transaction => {
-      const current = await transaction.get(reference);
+      const [current, currentIndex] = await Promise.all([transaction.get(reference), transaction.get(indexReference)]);
       if (!current.exists) return;
-      const latest = current.data() as StoredPhoto;
+      const latest = hydrate(current.data(), currentIndex.exists ? currentIndex.data() : undefined);
       if (sourceKey(latest) !== source) return; // replaced meanwhile: the next trigger analyses the new scan
-      const update: Record<string, unknown> = {};
+      const indexes: Record<string, unknown> = {};
       // Never overwrite a valid index the app saved in the meantime.
-      if (faceIndex && !validFaceIndex(latest.faceRecognition, SFACE_MODEL_ID)) update.faceRecognition = faceIndex;
-      if (need.scene && !validSimilarityIndex(latest)) update.similarityIndex = createSimilarityIndex(latest, result.descriptor!);
-      if (latest.serverAnalysis) update.serverAnalysis = FieldValue.delete();
-      if (Object.keys(update).length) transaction.update(reference, update);
+      if (faceIndex && !validFaceIndex(latest.faceRecognition, SFACE_MODEL_ID)) indexes.faceRecognition = faceIndex;
+      if (need.scene && !validSimilarityIndex(latest)) indexes.similarityIndex = createSimilarityIndex(latest, result.descriptor!);
+      if (Object.keys(indexes).length) {
+        // A record not yet migrated moves its other index along, since the index record now wins.
+        if (!currentIndex.exists) for (const field of ['faceRecognition', 'similarityIndex'] as const) if (!(field in indexes) && latest[field]) indexes[field] = latest[field];
+        transaction.set(indexReference, { ...indexes, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      }
+      if (latest.serverAnalysis) transaction.update(reference, { serverAnalysis: FieldValue.delete() });
     });
     return 'analyzed';
   } catch (error) {
@@ -96,13 +119,12 @@ export async function applyPendingSuggestions(db: Firestore): Promise<number> {
     db.collection('photos').where('autoSuggestions.metadata', '==', true).limit(1).get(),
   ]);
   if (faces.empty && metadata.empty) return 0;
-  const [all, treeSnapshot] = await Promise.all([db.collection('photos').get(), db.collection('archive').doc('familyTree').get()]);
-  const photos = all.docs.map(doc => doc.data() as StoredPhoto);
+  const [all, treeSnapshot] = await Promise.all([loadIndexedPhotos(db), db.collection('archive').doc('familyTree').get()]);
+  const photos = all.map(entry => entry.photo);
   if (!photos.every(indexed)) return 0; // the next analysis or the daily run comes back to it
   const people = ((treeSnapshot.data()?.people as FamilyTreePerson[] | undefined) || []);
   let applied = 0;
-  for (const doc of all.docs) {
-    const photo = doc.data() as StoredPhoto;
+  for (const { doc, photo } of all) {
     if (!photo.autoSuggestions?.faces && !photo.autoSuggestions?.metadata) continue;
     const domains = { faces: Boolean(photo.autoSuggestions.faces), metadata: Boolean(photo.autoSuggestions.metadata) };
     const next = applyAutomaticPhotoSuggestions(photo, photos, people, domains);
@@ -121,8 +143,7 @@ export async function applyPendingSuggestions(db: Firestore): Promise<number> {
 
 /** Photos that still need analysis, oldest upload first. */
 export async function pendingPhotoIds(db: Firestore): Promise<string[]> {
-  const all = await db.collection('photos').get();
-  return all.docs.map(doc => doc.data() as StoredPhoto)
+  return (await loadIndexedPhotos(db)).map(entry => entry.photo)
     .filter(photo => !indexed(photo) && photo.originalUrl)
     .sort((a, b) => (a.uploadDate || 0) - (b.uploadDate || 0))
     .map(photo => photo.id);
