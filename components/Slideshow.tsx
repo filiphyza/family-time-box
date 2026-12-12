@@ -243,7 +243,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     // People named on the photo without a face position are listed under the caption instead.
     const placed = new Set((photo.faceTags || []).map(tag => personNameKey(tag.name)));
     const unplaced = (photo.people || []).filter(name => !placed.has(personNameKey(name)));
-    return { facts: [date, photo.location?.trim()].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
+    return { facts: [photo.location?.trim(), date].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
   }, [photo, language]);
 
   if (!photo) return null;
