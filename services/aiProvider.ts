@@ -1,0 +1,32 @@
+import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
+import type { PhotoAnalysis } from './captionPrompt';
+import * as Gemini from './geminiService';
+import * as Claude from './claudeService';
+
+// Which LLM writes photo captions. Restoration always uses Gemini: Claude does not generate images.
+export type CaptionProvider = 'gemini' | 'claude';
+export const CAPTION_PROVIDER_KEY = 'ancestry-lens-caption-provider';
+
+export const getCaptionProvider = (): CaptionProvider => {
+  try { return localStorage.getItem(CAPTION_PROVIDER_KEY) === 'claude' ? 'claude' : 'gemini'; } catch { return 'gemini'; }
+};
+export const setCaptionProvider = (provider: CaptionProvider): void => {
+  localStorage.setItem(CAPTION_PROVIDER_KEY, provider);
+};
+
+export const isCaptionProviderConfigured = (provider: CaptionProvider = getCaptionProvider()): boolean =>
+  provider === 'claude' ? Claude.isClaudeConfigured() : Gemini.isGeminiConfigured();
+
+export const analyzePhoto = (
+  image: string,
+  faceTags: FaceTag[] = [],
+  dateContext?: string,
+  locationContext?: string,
+  language: Language = 'en',
+  descriptionPeople: PhotoDescriptionPerson[] = [],
+  provider: CaptionProvider = getCaptionProvider(),
+): Promise<PhotoAnalysis> =>
+  (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople);
+
+export const getCaptionErrorMessage = (error: unknown, language: Language, provider: CaptionProvider = getCaptionProvider()): string =>
+  provider === 'claude' ? Claude.getClaudeErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);
