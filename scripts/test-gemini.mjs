@@ -16,7 +16,7 @@ try {
   const service = await server.ssrLoadModule('/services/geminiService.ts');
   const input = 'data:image/png;base64,aGVsbG8=';
   handleRequest = (url, body) => {
-    assert.ok(url.includes('gemini-nano-banana-2.1'));
+    assert.ok(url.includes('gemini-nano-banana-3'));
     assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
     assert.equal(body.generationConfig.imageConfig.aspectRatio, undefined);
     return reply({ candidates: [{ content: { parts: [

@@ -234,7 +234,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                         <ProviderSwitch labelledBy="restoration-provider-title" value={restorationProvider} onChange={chooseRestorationProvider}
                           options={[{ value: 'gemini', label: 'Gemini' }, { value: 'flux', label: 'FLUX Kontext' }] as const} />
                         <p className="text-xs leading-relaxed text-slate-500">
-                            {t.modelLabel}: {restorationProvider === 'flux' ? `FLUX.1 Kontext [pro] (fal.ai) · ${t.fluxAspectNote}` : 'Nano Banana 2.1 · 2K'}
+                            {t.modelLabel}: {restorationProvider === 'flux' ? `FLUX.1 Kontext [pro] (fal.ai) · ${t.fluxAspectNote}` : 'Nano Banana 3 · 2K'}
                         </p>
                         {restorationProvider === 'gemini' ? geminiKeyField : (<>
                           <ApiKeyField id="personal-fal-key" label={t.falKeyLabel} present={falKeyPresent} builtIn={hasBuiltInFalKey()}
