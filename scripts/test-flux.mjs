@@ -45,6 +45,12 @@ try {
   assert.match(submit.body.prompt, /Preserve every person's identity/);
   console.log('PASS: the restoration switch routes to FLUX Kontext with the shared brief, inline image and sync mode.');
 
+  requests.length = 0;
+  assert.equal(await provider.restorePhoto(input, { notes: 'The coat: #2b3a67' }), 'data:image/jpeg;base64,cmVzdG9yZWQ=');
+  const withNotes = requests.find(entry => entry.method === 'POST');
+  assert.ok(withNotes.body.prompt.endsWith('<family_notes>\nThe coat: #2b3a67\n</family_notes>'), withNotes.body.prompt);
+  console.log('PASS: FLUX Kontext gets the family notes inside the shared fence.');
+
   output = { ...output, has_nsfw_concepts: [true] };
   const blocked = await provider.restorePhoto(input).catch(error => error);
   assert.equal(blocked.blocked, true);

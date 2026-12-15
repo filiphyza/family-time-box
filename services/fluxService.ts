@@ -2,8 +2,8 @@ import { createFalClient, ApiError, ValidationError, type FalClient } from '@fal
 import { Language } from '../types';
 import { FLUX_MODELS } from './fluxModels.mjs';
 import { getImageDetails } from './captionPrompt';
-import { prepareImage } from './imagePrep';
-import { RESTORATION_PROMPT } from './restorationPrompt';
+import { prepareImage, rotateImage } from './imagePrep';
+import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
 
 // Like the Gemini and Claude keys: the hosted site has no built-in key (anything in the bundle is
 // public), so each person can paste their own fal.ai key in Settings; it stays in this browser only.
@@ -62,14 +62,15 @@ const toDataUrl = async (url: string, contentType?: string): Promise<string> => 
   return `data:${contentType || blob.type || 'image/jpeg'};base64,${btoa(binary)}`;
 };
 
-export const restorePhoto = async (image: string): Promise<string> => {
+export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
   const fal = getClient();
-  const photo = await prepareImage(await getImageDetails(image), {
+  const scan = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
+  const photo = await prepareImage(scan, {
     maxEdge: 2048, acceptedTypes: ['image/jpeg', 'image/png', 'image/webp'], providerName: 'FLUX Kontext',
   });
   const result = await fal.subscribe(FLUX_MODELS.restoration, {
     input: {
-      prompt: RESTORATION_PROMPT,
+      prompt: buildRestorationPrompt(options.notes),
       image_url: `data:${photo.mimeType};base64,${photo.data}`,
       ...(photo.width && photo.height ? { aspect_ratio: closestAspectRatio(photo.width, photo.height) } : {}),
       output_format: 'jpeg',

@@ -1,5 +1,8 @@
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import type { PhotoAnalysis } from './captionPrompt';
+import type { RestorationOptions } from './restorationPrompt';
+export type { RestorationOptions, QuarterTurns } from './restorationPrompt';
+export { MAX_RESTORATION_NOTES } from './restorationPrompt';
 import * as Gemini from './geminiService';
 import * as Claude from './claudeService';
 import * as Flux from './fluxService';
@@ -43,8 +46,8 @@ export const setRestorationProvider = (provider: RestorationProvider): void => {
   localStorage.setItem(RESTORATION_PROVIDER_KEY, provider);
 };
 
-export const restorePhoto = (image: string, provider: RestorationProvider = getRestorationProvider()): Promise<string> =>
-  (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image);
+export const restorePhoto = (image: string, options: RestorationOptions = {}, provider: RestorationProvider = getRestorationProvider()): Promise<string> =>
+  (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image, options);
 
 export const getRestorationErrorMessage = (error: unknown, language: Language, provider: RestorationProvider = getRestorationProvider()): string =>
   provider === 'flux' ? Flux.getFluxErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);

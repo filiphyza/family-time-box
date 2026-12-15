@@ -15,6 +15,7 @@ import { prepareImageUpload } from '../utils/imageUpload';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
 import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceMatching';
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
+import { RestoreInstructions } from './RestoreInstructions';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
@@ -59,6 +60,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const [pendingTag, setPendingTag] = useState<{x: number, y: number, detectionId?: string} | null>(null);
   
   const imageRef = useRef<HTMLImageElement>(null);
+  const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
+  const [restoreNotes, setRestoreNotes] = useState('');
+  const [restoreRotation, setRestoreRotation] = useState<AiService.QuarterTurns>(0);
+  // Notes describe one photo; never carry them over to the next one.
+  useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); }, [photo.id]);
 
   const t = translations[language];
   const locationListId = useId();
@@ -74,7 +80,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     onUpdate({ ...photo, isRestoring: true });
 
     try {
-      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl);
+      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation });
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       const updated = {
@@ -484,6 +490,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     {isAnalyzing ? t.analyzing : t.analyzeBtn}
                 </button>
             </div>
+
+            <RestoreInstructions
+              language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
+              notes={restoreNotes} onNotesChange={setRestoreNotes}
+              rotation={restoreRotation} onRotationChange={setRestoreRotation}
+              disabled={photo.isRestoring}
+            />
 
             <section aria-label={t.faceRecognition} className="space-y-3 rounded border border-hairline shadow-float bg-slate-900/40 p-3">
               <h3 className="text-sm font-semibold text-white">{t.faceRecognition}</h3>
