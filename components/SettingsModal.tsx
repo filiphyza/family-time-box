@@ -11,8 +11,25 @@ import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
 import { CLAUDE_MODELS } from '../services/claudeModels.mjs';
 import { isClaudeConfigured, hasBuiltInClaudeKey, getPersonalClaudeKey, setPersonalClaudeKey } from '../services/claudeService';
-import { getCaptionProvider, setCaptionProvider, type CaptionProvider } from '../services/aiProvider';
+import { getCaptionProvider, setCaptionProvider, type CaptionProvider, getRestorationProvider, setRestorationProvider, type RestorationProvider } from '../services/aiProvider';
+import { isFalConfigured, hasBuiltInFalKey, getPersonalFalKey, setPersonalFalKey } from '../services/fluxService';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
+
+/** A two-or-more option provider choice drawn as segmented radio buttons. */
+function ProviderSwitch<T extends string>({ labelledBy, options, value, onChange }: {
+  labelledBy: string; options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby={labelledBy}>
+      {options.map(option => (
+        <button key={option.value} type="button" role="radio" aria-checked={value === option.value} onClick={() => onChange(option.value)}
+          className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${value === option.value ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 interface ApiKeyFieldProps {
   id: string;
@@ -88,6 +105,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
     setTimeout(() => setSaveStatus(''), 2000);
   };
 
+  const [restorationProvider, setRestorationProviderState] = useState<RestorationProvider>(getRestorationProvider());
+  const chooseRestorationProvider = (provider: RestorationProvider) => { setRestorationProvider(provider); setRestorationProviderState(provider); };
+  const [falKey, setFalKey] = useState<string>(getPersonalFalKey());
+  const [falKeyPresent, setFalKeyPresent] = useState<boolean>(isFalConfigured());
+  const saveFalKey = () => {
+    setPersonalFalKey(falKey);
+    setFalKeyPresent(isFalConfigured());
+    setSaveStatus(t.configSaved);
+    setTimeout(() => setSaveStatus(''), 2000);
+  };
+
   const [captionProvider, setCaptionProviderState] = useState<CaptionProvider>(getCaptionProvider());
   const chooseCaptionProvider = (provider: CaptionProvider) => { setCaptionProvider(provider); setCaptionProviderState(provider); };
   const [claudeKey, setClaudeKey] = useState<string>(getPersonalClaudeKey());
@@ -98,6 +126,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
     setSaveStatus(t.configSaved);
     setTimeout(() => setSaveStatus(''), 2000);
   };
+
+  // Shown once: in the first block whose chosen provider is Gemini.
+  const geminiKeyField = (<>
+    <ApiKeyField id="personal-gemini-key" label={t.geminiKeyLabel} present={apiKeyPresent} builtIn={hasBuiltInGeminiKey()}
+      value={geminiKey} onChange={setGeminiKey} onSave={saveGeminiKey} t={t}
+      help={t.geminiKeyHelp} linkHref="https://aistudio.google.com/apikey" linkText="aistudio.google.com/apikey" />
+    <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
+  </>);
 
   const handleSaveSettings = () => {
     try {
@@ -192,13 +228,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
 
                     <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
                         <div>
-                            <p className="font-medium text-slate-200">{t.restorationTitle}</p>
+                            <p id="restoration-provider-title" className="font-medium text-slate-200">{t.restorationTitle}</p>
                             <p className="text-xs leading-relaxed text-slate-400">{t.restorationHelp}</p>
                         </div>
-                        <ApiKeyField id="personal-gemini-key" label={t.geminiKeyLabel} present={apiKeyPresent} builtIn={hasBuiltInGeminiKey()}
-                          value={geminiKey} onChange={setGeminiKey} onSave={saveGeminiKey} t={t}
-                          help={t.geminiKeyHelp} linkHref="https://aistudio.google.com/apikey" linkText="aistudio.google.com/apikey" />
-                        <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
+                        <ProviderSwitch labelledBy="restoration-provider-title" value={restorationProvider} onChange={chooseRestorationProvider}
+                          options={[{ value: 'gemini', label: 'Gemini' }, { value: 'flux', label: 'FLUX Kontext' }] as const} />
+                        <p className="text-xs leading-relaxed text-slate-500">
+                            {t.modelLabel}: {restorationProvider === 'flux' ? `FLUX.1 Kontext [pro] (fal.ai) · ${t.fluxAspectNote}` : 'Nano Banana 2.1 · 2K'}
+                        </p>
+                        {restorationProvider === 'gemini' ? geminiKeyField : (<>
+                          <ApiKeyField id="personal-fal-key" label={t.falKeyLabel} present={falKeyPresent} builtIn={hasBuiltInFalKey()}
+                            value={falKey} onChange={setFalKey} onSave={saveFalKey} t={t}
+                            help={t.falKeyHelp} linkHref="https://fal.ai/dashboard/keys" linkText="fal.ai/dashboard/keys" />
+                          <a href="https://fal.ai/dashboard/usage-billing" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
+                        </>)}
                     </div>
 
                     <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
@@ -206,25 +249,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                             <p id="caption-provider-title" className="font-medium text-slate-200">{t.captionProviderLabel}</p>
                             <p className="text-xs leading-relaxed text-slate-400">{t.captionProviderHelp}</p>
                         </div>
-                        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby="caption-provider-title">
-                            {(['gemini', 'claude'] as const).map(provider => (
-                              <button key={provider} type="button" role="radio" aria-checked={captionProvider === provider} onClick={() => chooseCaptionProvider(provider)}
-                                className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${captionProvider === provider ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
-                                {provider === 'gemini' ? 'Gemini' : 'Claude'}
-                              </button>
-                            ))}
-                        </div>
+                        <ProviderSwitch labelledBy="caption-provider-title" value={captionProvider} onChange={chooseCaptionProvider}
+                          options={[{ value: 'gemini', label: 'Gemini' }, { value: 'claude', label: 'Claude' }] as const} />
                         <p className="text-xs text-slate-500">
                             {t.modelLabel}: {captionProvider === 'claude' ? CLAUDE_MODELS.analysis : `${GEMINI_MODELS.analysis} (${t.fallbackLabel} ${GEMINI_MODELS.analysisFallback})`}
                         </p>
-                        {captionProvider === 'gemini' ? (
-                          <p className={`text-sm ${apiKeyPresent ? 'text-slate-400' : 'text-red-400'}`}>{apiKeyPresent ? t.captionsUseGeminiKey : t.captionsNeedGeminiKey}</p>
-                        ) : (<>
+                        {captionProvider === 'claude' ? (<>
                           <ApiKeyField id="personal-claude-key" label={t.claudeKeyLabel} present={claudeKeyPresent} builtIn={hasBuiltInClaudeKey()}
                             value={claudeKey} onChange={setClaudeKey} onSave={saveClaudeKey} t={t}
                             help={t.claudeKeyHelp} linkHref="https://platform.claude.com/settings/keys" linkText="platform.claude.com" />
                           <a href="https://platform.claude.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
-                        </>)}
+                        </>) : restorationProvider === 'gemini' ? (
+                          // The Gemini key is already shown in the restoration block.
+                          <p className={`text-sm ${apiKeyPresent ? 'text-slate-400' : 'text-red-400'}`}>{apiKeyPresent ? t.captionsUseGeminiKey : t.captionsNeedGeminiKey}</p>
+                        ) : geminiKeyField}
                     </div>
                 </section>
 
