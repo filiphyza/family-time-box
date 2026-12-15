@@ -14,6 +14,43 @@ import { isClaudeConfigured, hasBuiltInClaudeKey, getPersonalClaudeKey, setPerso
 import { getCaptionProvider, setCaptionProvider, type CaptionProvider } from '../services/aiProvider';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
+interface ApiKeyFieldProps {
+  id: string;
+  label: string;
+  present: boolean;
+  builtIn: boolean;
+  value: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  help: string;
+  linkHref: string;
+  linkText: string;
+  t: (typeof translations)['en'];
+}
+
+/** One provider key: its label with a status dot, and (unless built in) the field to paste it. */
+const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, label, present, builtIn, value, onChange, onSave, help, linkHref, linkText, t }) => (
+  <div className="space-y-2">
+    <div className="flex items-center justify-between gap-3">
+      <label htmlFor={builtIn ? undefined : id} className="text-sm text-slate-300">{label}</label>
+      <span className={`flex items-center gap-2 text-xs font-medium ${present ? 'text-emerald-400' : 'text-red-400'}`}>
+        <span className={`h-2.5 w-2.5 rounded-full ${present ? 'bg-emerald-500' : 'bg-red-500'}`} aria-hidden="true" />
+        {present ? t.connected : t.disconnected}
+      </span>
+    </div>
+    {!builtIn && (<>
+      <div className="flex gap-2">
+        <input id={id} type="password" autoComplete="off" spellCheck={false}
+          value={value} onChange={event => onChange(event.target.value)}
+          className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
+        <button type="button" onClick={onSave} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
+      </div>
+      <p className="text-xs leading-relaxed text-slate-500">{help}{' '}
+        <a href={linkHref} target="_blank" rel="noreferrer" className="text-sepia-400 underline">{linkText}</a></p>
+    </>)}
+  </div>
+);
+
 interface SettingsModalProps {
   currentLanguage: Language;
   onLanguageChange: (lang: Language) => void;
@@ -147,81 +184,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                   <p className="text-xs leading-relaxed text-violet-200">{ai.automaticReview}</p>
                   <p className="text-xs leading-relaxed text-slate-400">{ai.backgroundHelp}</p>
                 </fieldset>
-                <div className="space-y-3">
-                    <div className="flex items-center gap-2 text-slate-300 font-medium">
-                        <Cpu size={18} className="text-sepia-400" />
+                <section className="space-y-3" aria-labelledby="ai-services-title">
+                    <p id="ai-services-title" className="flex items-center gap-2 font-medium text-slate-300">
+                        <Cpu size={18} className="text-sepia-400" aria-hidden="true" />
                         {t.apiStatusLabel}
-                    </div>
-                    <div className={`p-3 rounded-lg border flex items-center justify-between ${apiKeyPresent ? 'bg-emerald-950/30 border-emerald-800/50' : 'bg-red-950/30 border-red-800/50'}`}>
-                        <span className={`font-medium ${apiKeyPresent ? 'text-emerald-400' : 'text-red-400'}`}>
-                            {apiKeyPresent ? t.connected : t.disconnected}
-                        </span>
-                        <div className={`w-3 h-3 rounded-full ${apiKeyPresent ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.5)]' : 'bg-red-500'}`} />
-                    </div>
-                    {!hasBuiltInGeminiKey() && (
-                      <div className="space-y-2">
-                        <label htmlFor="personal-gemini-key" className="block text-sm text-slate-300">{t.geminiKeyLabel}</label>
-                        <div className="flex gap-2">
-                          <input id="personal-gemini-key" type="password" autoComplete="off" spellCheck={false}
-                            value={geminiKey} onChange={event => setGeminiKey(event.target.value)}
-                            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
-                          <button type="button" onClick={saveGeminiKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
-                        </div>
-                        <p className="text-xs leading-relaxed text-slate-500">{t.geminiKeyHelp}{' '}
-                          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-sepia-400 underline">aistudio.google.com/apikey</a></p>
-                      </div>
-                    )}
-                </div>
+                    </p>
 
-                <fieldset className="space-y-3">
-                    <legend className="mb-1 font-medium text-slate-300">{t.captionProviderLabel}</legend>
-                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t.captionProviderLabel}>
-                        {(['gemini', 'claude'] as const).map(provider => (
-                          <button key={provider} type="button" role="radio" aria-checked={captionProvider === provider} onClick={() => chooseCaptionProvider(provider)}
-                            className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${captionProvider === provider ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
-                            {provider === 'gemini' ? 'Gemini' : 'Claude'}
-                          </button>
-                        ))}
-                    </div>
-                    <p className="text-xs leading-relaxed text-slate-400">{t.captionProviderHelp}</p>
-                    {captionProvider === 'claude' && (
-                      <div className="space-y-2">
-                        <div className={`p-3 rounded-lg border flex items-center justify-between ${claudeKeyPresent ? 'bg-emerald-950/30 border-emerald-800/50' : 'bg-red-950/30 border-red-800/50'}`}>
-                            <span className={`font-medium ${claudeKeyPresent ? 'text-emerald-400' : 'text-red-400'}`}>
-                                {t.claudeStatusLabel}: {claudeKeyPresent ? t.connected : t.disconnected}
-                            </span>
-                            <div className={`w-3 h-3 rounded-full ${claudeKeyPresent ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                    <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
+                        <div>
+                            <p className="font-medium text-slate-200">{t.restorationTitle}</p>
+                            <p className="text-xs leading-relaxed text-slate-400">{t.restorationHelp}</p>
                         </div>
-                        {!hasBuiltInClaudeKey() && (<>
-                          <label htmlFor="personal-claude-key" className="block text-sm text-slate-300">{t.claudeKeyLabel}</label>
-                          <div className="flex gap-2">
-                            <input id="personal-claude-key" type="password" autoComplete="off" spellCheck={false}
-                              value={claudeKey} onChange={event => setClaudeKey(event.target.value)}
-                              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
-                            <button type="button" onClick={saveClaudeKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
-                          </div>
-                          <p className="text-xs leading-relaxed text-slate-500">{t.claudeKeyHelp}{' '}
-                            <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer" className="text-sepia-400 underline">platform.claude.com</a></p>
+                        <ApiKeyField id="personal-gemini-key" label={t.geminiKeyLabel} present={apiKeyPresent} builtIn={hasBuiltInGeminiKey()}
+                          value={geminiKey} onChange={setGeminiKey} onSave={saveGeminiKey} t={t}
+                          help={t.geminiKeyHelp} linkHref="https://aistudio.google.com/apikey" linkText="aistudio.google.com/apikey" />
+                        <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
+                    </div>
+
+                    <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
+                        <div>
+                            <p id="caption-provider-title" className="font-medium text-slate-200">{t.captionProviderLabel}</p>
+                            <p className="text-xs leading-relaxed text-slate-400">{t.captionProviderHelp}</p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby="caption-provider-title">
+                            {(['gemini', 'claude'] as const).map(provider => (
+                              <button key={provider} type="button" role="radio" aria-checked={captionProvider === provider} onClick={() => chooseCaptionProvider(provider)}
+                                className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${captionProvider === provider ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
+                                {provider === 'gemini' ? 'Gemini' : 'Claude'}
+                              </button>
+                            ))}
+                        </div>
+                        <p className="text-xs text-slate-500">
+                            {t.modelLabel}: {captionProvider === 'claude' ? CLAUDE_MODELS.analysis : `${GEMINI_MODELS.analysis} (${t.fallbackLabel} ${GEMINI_MODELS.analysisFallback})`}
+                        </p>
+                        {captionProvider === 'gemini' ? (
+                          <p className={`text-sm ${apiKeyPresent ? 'text-slate-400' : 'text-red-400'}`}>{apiKeyPresent ? t.captionsUseGeminiKey : t.captionsNeedGeminiKey}</p>
+                        ) : (<>
+                          <ApiKeyField id="personal-claude-key" label={t.claudeKeyLabel} present={claudeKeyPresent} builtIn={hasBuiltInClaudeKey()}
+                            value={claudeKey} onChange={setClaudeKey} onSave={saveClaudeKey} t={t}
+                            help={t.claudeKeyHelp} linkHref="https://platform.claude.com/settings/keys" linkText="platform.claude.com" />
+                          <a href="https://platform.claude.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
                         </>)}
-                      </div>
-                    )}
-                </fieldset>
-
-                <div className="rounded-lg border border-slate-700 bg-slate-950/50 p-4 space-y-3 text-sm">
-                    <div>
-                        <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Obnova fotografií' : 'Photo restoration'}</p>
-                        <p className="text-slate-400">Nano Banana 2.1 · 2K</p>
-                        <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Verná obnova tvárí, kompozície a prirodzených farieb.' : 'Conservative restoration of faces, composition and natural colors.'}</p>
                     </div>
-                    <div>
-                        <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Popisy' : 'Captions'}</p>
-                        <p className="text-slate-400">{captionProvider === 'claude' ? CLAUDE_MODELS.analysis : GEMINI_MODELS.analysis}</p>
-                        {captionProvider === 'gemini' && <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Záložný model pri nedostupnosti: ' : 'Fallback when unavailable: '}{GEMINI_MODELS.analysisFallback}</p>}
-                    </div>
-                    <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-sepia-400 underline">
-                        {currentLanguage === 'sk' ? 'Využitie API a limity projektu' : 'API usage and project limits'}
-                    </a>
-                </div>
+                </section>
 
                 <div className="space-y-2">
                     <label htmlFor="slide-seconds" className="block font-medium text-slate-300">{t.slideSecondsLabel}</label>
