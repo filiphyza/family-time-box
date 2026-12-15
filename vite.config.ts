@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => {
   const apiKey = (env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.API_KEY || '').trim();
   // Only from .env.local for local use; the hosted build gets no key (it would be public).
   const anthropicKey = (env.ANTHROPIC_API_KEY || env.VITE_ANTHROPIC_API_KEY || '').trim();
+  const falKey = (env.FAL_KEY || env.VITE_FAL_KEY || '').trim();
 
   return {
     // GitHub Pages serves the app from /family-time-box/; local dev and builds stay at /.
@@ -18,6 +19,7 @@ export default defineConfig(({ mode }) => {
     define: {
       'import.meta.env.VITE_GEMINI_API_KEY': JSON.stringify(apiKey),
       'import.meta.env.VITE_ANTHROPIC_API_KEY': JSON.stringify(anthropicKey),
+      'import.meta.env.VITE_FAL_KEY': JSON.stringify(falKey),
     },
     plugins: [react()],
     resolve: {

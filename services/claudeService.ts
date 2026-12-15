@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { CLAUDE_MODELS } from './claudeModels.mjs';
+import { prepareImage } from './imagePrep';
 import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type PhotoAnalysis } from './captionPrompt';
 
 // Like Gemini: the hosted site has no built-in key (anything in the bundle is public), so each
@@ -49,33 +50,6 @@ const CLAUDE_IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image
 // Larger scans add cost without helping a caption; the API also caps base64 images at 5 MB.
 const MAX_EDGE = 1568;
 
-const fitImageForClaude = async (image: { mimeType: string; data: string }): Promise<{ mimeType: ClaudeImageType; data: string }> => {
-  const supported = CLAUDE_IMAGE_TYPES.includes(image.mimeType);
-  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
-    if (!supported) throw new Error('Claude accepts JPEG, PNG, GIF or WebP photos only.');
-    return image as { mimeType: ClaudeImageType; data: string };
-  }
-  const bytes = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
-  let bitmap: ImageBitmap;
-  try { bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType })); }
-  catch {
-    if (!supported) throw new Error('Claude accepts JPEG, PNG, GIF or WebP photos only.');
-    return image as { mimeType: ClaudeImageType; data: string };
-  }
-  try {
-    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-    if (supported && scale === 1) return image as { mimeType: ClaudeImageType; data: string };
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    return { mimeType: 'image/jpeg', data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
-  } finally {
-    bitmap.close();
-  }
-};
-
 export const analyzePhoto = async (
   image: string,
   faceTags: FaceTag[] = [],
@@ -85,7 +59,7 @@ export const analyzePhoto = async (
   descriptionPeople: PhotoDescriptionPerson[] = [],
 ): Promise<PhotoAnalysis> => {
   const anthropic = getClient();
-  const photo = await fitImageForClaude(await getImageDetails(image));
+  const photo = await prepareImage(await getImageDetails(image), { maxEdge: MAX_EDGE, acceptedTypes: CLAUDE_IMAGE_TYPES, providerName: 'Claude' });
   const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople);
   const response = await anthropic.beta.messages.create({
     model: CLAUDE_MODELS.analysis,
@@ -99,7 +73,7 @@ export const analyzePhoto = async (
     messages: [{
       role: 'user',
       content: [
-        { type: 'image', source: { type: 'base64', media_type: photo.mimeType, data: photo.data } },
+        { type: 'image', source: { type: 'base64', media_type: photo.mimeType as ClaudeImageType, data: photo.data } },
         { type: 'text', text: caption.userText },
       ],
     }],

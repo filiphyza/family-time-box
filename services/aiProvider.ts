@@ -2,8 +2,9 @@ import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import type { PhotoAnalysis } from './captionPrompt';
 import * as Gemini from './geminiService';
 import * as Claude from './claudeService';
+import * as Flux from './fluxService';
 
-// Which LLM writes photo captions. Restoration always uses Gemini: Claude does not generate images.
+// Which LLM writes photo captions. Claude does not generate images, so it is not a restoration option.
 export type CaptionProvider = 'gemini' | 'claude';
 export const CAPTION_PROVIDER_KEY = 'ancestry-lens-caption-provider';
 
@@ -30,3 +31,20 @@ export const analyzePhoto = (
 
 export const getCaptionErrorMessage = (error: unknown, language: Language, provider: CaptionProvider = getCaptionProvider()): string =>
   provider === 'claude' ? Claude.getClaudeErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);
+
+// Which image model restores photos.
+export type RestorationProvider = 'gemini' | 'flux';
+export const RESTORATION_PROVIDER_KEY = 'ancestry-lens-restoration-provider';
+
+export const getRestorationProvider = (): RestorationProvider => {
+  try { return localStorage.getItem(RESTORATION_PROVIDER_KEY) === 'flux' ? 'flux' : 'gemini'; } catch { return 'gemini'; }
+};
+export const setRestorationProvider = (provider: RestorationProvider): void => {
+  localStorage.setItem(RESTORATION_PROVIDER_KEY, provider);
+};
+
+export const restorePhoto = (image: string, provider: RestorationProvider = getRestorationProvider()): Promise<string> =>
+  (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image);
+
+export const getRestorationErrorMessage = (error: unknown, language: Language, provider: RestorationProvider = getRestorationProvider()): string =>
+  provider === 'flux' ? Flux.getFluxErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);

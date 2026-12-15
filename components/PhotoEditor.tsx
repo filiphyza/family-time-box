@@ -3,8 +3,7 @@ import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload } from 'lucide-react';
-import * as GeminiService from '../services/geminiService';
-import * as CaptionService from '../services/aiProvider';
+import * as AiService from '../services/aiProvider';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
@@ -75,7 +74,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     onUpdate({ ...photo, isRestoring: true });
 
     try {
-      const restoredBase64 = await GeminiService.restorePhoto(photo.originalUrl);
+      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl);
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       const updated = {
@@ -91,14 +90,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       onUpdate({ ...current, isRestoring: false });
-      alert(GeminiService.getGeminiErrorMessage(err, language));
+      alert(AiService.getRestorationErrorMessage(err, language));
     }
   };
 
   const handleAutoAnalyze = async () => {
      setIsAnalyzing(true);
      try {
-         const analysis = await CaptionService.analyzePhoto(
+         const analysis = await AiService.analyzePhoto(
              photo.originalUrl, 
              photo.faceTags,
              photo.dateOfPhoto,
@@ -123,7 +122,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
          
      } catch (err) {
          console.error("Analysis failed", err);
-         alert(CaptionService.getCaptionErrorMessage(err, language));
+         alert(AiService.getCaptionErrorMessage(err, language));
      } finally {
          setIsAnalyzing(false);
      }
