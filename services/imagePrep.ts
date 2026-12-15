@@ -40,3 +40,32 @@ export const prepareImage = async (
     bitmap.close();
   }
 };
+
+// Turns a photo clockwise by whole quarter turns on a canvas, before any AI sees it: exact,
+// lossless in geometry, and not something to leave to an image model.
+export const rotateImage = async (
+  image: { mimeType: string; data: string },
+  quarterTurns: 0 | 1 | 2 | 3,
+): Promise<{ mimeType: string; data: string }> => {
+  if (!quarterTurns) return image;
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    throw new Error('Rotating a photo needs a browser.');
+  }
+  const bytes = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+  try {
+    const sideways = quarterTurns % 2 === 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = sideways ? bitmap.height : bitmap.width;
+    canvas.height = sideways ? bitmap.width : bitmap.height;
+    const context = canvas.getContext('2d')!;
+    context.translate(canvas.width / 2, canvas.height / 2);
+    context.rotate((quarterTurns * Math.PI) / 2);
+    context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+    const mimeType = image.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+    const dataUrl = canvas.toDataURL(mimeType, 0.95);
+    return { mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+  } finally {
+    bitmap.close();
+  }
+};

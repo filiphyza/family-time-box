@@ -1,7 +1,8 @@
 import { GoogleGenAI, Type, ThinkingLevel, MediaResolution, Modality, type GenerateContentConfig } from '@google/genai';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { GEMINI_MODELS } from './geminiModels.mjs';
-import { RESTORATION_PROMPT } from './restorationPrompt';
+import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
+import { rotateImage } from './imagePrep';
 import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type PhotoAnalysis } from './captionPrompt';
 
 export type { PhotoAnalysis } from './captionPrompt';
@@ -59,14 +60,14 @@ export const ANALYSIS_CONFIG: GenerateContentConfig = {
   },
 };
 
-export const restorePhoto = async (image: string): Promise<string> => {
+export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
   const client = getClient();
-  const inlineData = await getImageDetails(image);
+  const inlineData = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
   const response = await client.models.generateContent({
     model: GEMINI_MODELS.restoration,
     contents: { parts: [
       { inlineData },
-      { text: RESTORATION_PROMPT },
+      { text: buildRestorationPrompt(options.notes) },
     ] },
     config: RESTORATION_CONFIG,
   });

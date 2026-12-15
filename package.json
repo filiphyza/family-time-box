@@ -22,7 +22,8 @@
     "build:functions": "node scripts/build-functions.mjs",
     "test:functions": "npm run build:functions && firebase emulators:exec --only firestore,functions --project demo-ftb \"node functions/test/e2e.mjs\"",
     "test:claude": "node scripts/test-claude.mjs",
-    "test:flux": "node scripts/test-flux.mjs"
+    "test:flux": "node scripts/test-flux.mjs",
+    "test:restoration-prompt": "node scripts/test-restoration-prompt.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

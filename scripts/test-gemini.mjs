@@ -26,6 +26,14 @@ try {
   };
   assert.equal(await service.restorePhoto(input), 'data:image/jpeg;base64,cmVzdWx0');
   console.log('PASS: 2K restoration keeps framing unconstrained and uses the final image MIME type.');
+  handleRequest = (url, body) => {
+    const text = body.contents[0].parts[1].text;
+    assert.ok(text.endsWith('<family_notes>\nSharpen the faces\n</family_notes>'), text);
+    return reply({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'cmVzdWx0' } }] } }] });
+  };
+  assert.equal(await service.restorePhoto(input, { notes: 'Sharpen the <faces>' }), 'data:image/jpeg;base64,cmVzdWx0');
+  await assert.rejects(service.restorePhoto(input, { rotation: 1 }), /needs a browser/);
+  console.log('PASS: Gemini restoration sends cleaned family notes; rotation never falls back to the model.');
   const blobUrl = URL.createObjectURL(new Blob(['hello'], { type: 'image/png' }));
   let calls = 0;
   handleRequest = (url, body) => {
