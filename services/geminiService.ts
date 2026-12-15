@@ -36,7 +36,7 @@ export const RESTORATION_CONFIG: GenerateContentConfig = {
   imageConfig: { imageSize: '2K' },
   // Do not force a stock aspect ratio onto a historical scan.
   thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-  maxOutputTokens: 16384,
+  // No maxOutputTokens: Nano Banana 3 rejects it (400 "max_output_tokens is not supported").
   // Avoid silently repeating a billed image generation after a timeout.
   httpOptions: { timeout: 120000, retryOptions: { attempts: 1 } },
 };
