@@ -9,6 +9,9 @@ import { storageService } from '../services/storageService';
 import { isGeminiConfigured, hasBuiltInGeminiKey, getPersonalGeminiKey, setPersonalGeminiKey } from '../services/geminiService';
 import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
+import { CLAUDE_MODELS } from '../services/claudeModels.mjs';
+import { isClaudeConfigured, hasBuiltInClaudeKey, getPersonalClaudeKey, setPersonalClaudeKey } from '../services/claudeService';
+import { getCaptionProvider, setCaptionProvider, type CaptionProvider } from '../services/aiProvider';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
 interface SettingsModalProps {
@@ -44,6 +47,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
   const saveGeminiKey = () => {
     setPersonalGeminiKey(geminiKey);
     setApiKeyPresent(isGeminiConfigured());
+    setSaveStatus(t.configSaved);
+    setTimeout(() => setSaveStatus(''), 2000);
+  };
+
+  const [captionProvider, setCaptionProviderState] = useState<CaptionProvider>(getCaptionProvider());
+  const chooseCaptionProvider = (provider: CaptionProvider) => { setCaptionProvider(provider); setCaptionProviderState(provider); };
+  const [claudeKey, setClaudeKey] = useState<string>(getPersonalClaudeKey());
+  const [claudeKeyPresent, setClaudeKeyPresent] = useState<boolean>(isClaudeConfigured());
+  const saveClaudeKey = () => {
+    setPersonalClaudeKey(claudeKey);
+    setClaudeKeyPresent(isClaudeConfigured());
     setSaveStatus(t.configSaved);
     setTimeout(() => setSaveStatus(''), 2000);
   };
@@ -159,6 +173,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     )}
                 </div>
 
+                <fieldset className="space-y-3">
+                    <legend className="mb-1 font-medium text-slate-300">{t.captionProviderLabel}</legend>
+                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t.captionProviderLabel}>
+                        {(['gemini', 'claude'] as const).map(provider => (
+                          <button key={provider} type="button" role="radio" aria-checked={captionProvider === provider} onClick={() => chooseCaptionProvider(provider)}
+                            className={`min-h-[44px] rounded border text-sm font-semibold transition-colors ${captionProvider === provider ? 'border-oxblood bg-vellum text-ink' : 'border-edge bg-paper text-ink-soft hover:bg-vellum'}`}>
+                            {provider === 'gemini' ? 'Gemini' : 'Claude'}
+                          </button>
+                        ))}
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-400">{t.captionProviderHelp}</p>
+                    {captionProvider === 'claude' && (
+                      <div className="space-y-2">
+                        <div className={`p-3 rounded-lg border flex items-center justify-between ${claudeKeyPresent ? 'bg-emerald-950/30 border-emerald-800/50' : 'bg-red-950/30 border-red-800/50'}`}>
+                            <span className={`font-medium ${claudeKeyPresent ? 'text-emerald-400' : 'text-red-400'}`}>
+                                {t.claudeStatusLabel}: {claudeKeyPresent ? t.connected : t.disconnected}
+                            </span>
+                            <div className={`w-3 h-3 rounded-full ${claudeKeyPresent ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                        </div>
+                        {!hasBuiltInClaudeKey() && (<>
+                          <label htmlFor="personal-claude-key" className="block text-sm text-slate-300">{t.claudeKeyLabel}</label>
+                          <div className="flex gap-2">
+                            <input id="personal-claude-key" type="password" autoComplete="off" spellCheck={false}
+                              value={claudeKey} onChange={event => setClaudeKey(event.target.value)}
+                              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
+                            <button type="button" onClick={saveClaudeKey} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
+                          </div>
+                          <p className="text-xs leading-relaxed text-slate-500">{t.claudeKeyHelp}{' '}
+                            <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer" className="text-sepia-400 underline">platform.claude.com</a></p>
+                        </>)}
+                      </div>
+                    )}
+                </fieldset>
+
                 <div className="rounded-lg border border-slate-700 bg-slate-950/50 p-4 space-y-3 text-sm">
                     <div>
                         <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Obnova fotografií' : 'Photo restoration'}</p>
@@ -167,8 +215,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     </div>
                     <div>
                         <p className="font-medium text-slate-200">{currentLanguage === 'sk' ? 'Popisy' : 'Captions'}</p>
-                        <p className="text-slate-400">{GEMINI_MODELS.analysis}</p>
-                        <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Záložný model pri nedostupnosti: ' : 'Fallback when unavailable: '}{GEMINI_MODELS.analysisFallback}</p>
+                        <p className="text-slate-400">{captionProvider === 'claude' ? CLAUDE_MODELS.analysis : GEMINI_MODELS.analysis}</p>
+                        {captionProvider === 'gemini' && <p className="text-xs text-slate-500">{currentLanguage === 'sk' ? 'Záložný model pri nedostupnosti: ' : 'Fallback when unavailable: '}{GEMINI_MODELS.analysisFallback}</p>}
                     </div>
                     <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-sepia-400 underline">
                         {currentLanguage === 'sk' ? 'Využitie API a limity projektu' : 'API usage and project limits'}

@@ -4,6 +4,7 @@ import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload } from 'lucide-react';
 import * as GeminiService from '../services/geminiService';
+import * as CaptionService from '../services/aiProvider';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
@@ -97,7 +98,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const handleAutoAnalyze = async () => {
      setIsAnalyzing(true);
      try {
-         const analysis = await GeminiService.analyzePhoto(
+         const analysis = await CaptionService.analyzePhoto(
              photo.originalUrl, 
              photo.faceTags,
              photo.dateOfPhoto,
@@ -122,7 +123,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
          
      } catch (err) {
          console.error("Analysis failed", err);
-         alert(GeminiService.getGeminiErrorMessage(err, language));
+         alert(CaptionService.getCaptionErrorMessage(err, language));
      } finally {
          setIsAnalyzing(false);
      }
