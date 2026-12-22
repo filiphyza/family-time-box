@@ -103,7 +103,7 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
   beforeAll(async () => {
     adminApp = initializeApp({ projectId: 'demo-ftb' }, `remote-${Date.now()}`);
     db = getFirestore(adminApp);
-    for (const name of [...Object.values(COLLECTIONS), 'photos', 'photoIndexes', 'mcpBackups']) {
+    for (const name of [...Object.values(COLLECTIONS), 'photos', 'photoIndexes', 'documents', 'mcpBackups']) {
       const docs = await db.collection(name).listDocuments();
       await Promise.all(docs.map(doc => doc.delete()));
     }
@@ -114,6 +114,8 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     // p3 is migrated: its search data lives in photoIndexes, and the copy left in its record is outdated.
     const p3 = rawPhotos.find(photo => photo.id === 'p3')!;
     await db.doc('photoIndexes/p3').set(JSON.parse(JSON.stringify({ faceRecognition: { ...p3.faceRecognition, faces: [...p3.faceRecognition!.faces, { id: 'e', x: 50, y: 50, width: 10, height: 10, confidence: 1, embedding: [0.6] }] } })));
+
+    await db.doc('documents/d1').set({ id: 'd1', pages: [{ id: 'x', fileName: 'a.jpg', originalUrl: 'u', thumbnailUrl: 'u', aspect: 0.7 }], uploadDate: 1, senders: [], recipients: [], date: '', location: '', description: 'List', notes: '' });
 
     // The endpoint needs its own address before it is created.
     let app: ReturnType<typeof createRemoteApp> | undefined;
@@ -161,6 +163,15 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
 
     expect((await call(client, 'archive_overview')).data).toMatchObject({ photos: 4, familyTree: { people: 6 } });
     expect((await call(client, 'search_photos', { text: 'skolka' })).data.photos.map((photo: any) => photo.id)).toEqual(['p1']);
+
+    // Documents can be read and edited; adding scans needs files on the user's own computer.
+    expect(tools).toEqual(expect.arrayContaining(['search_documents', 'get_document', 'view_document', 'update_document']));
+    expect(tools).not.toContain('create_document');
+    expect(tools).not.toContain('add_document_pages');
+    expect((await call(client, 'update_document', { documentId: 'd1', name: 'List z frontu' })).data).toMatchObject({ saved: true, changed: ['name'] });
+    expect((await db.doc('documents/d1').get()).data()).toMatchObject({ name: 'List z frontu', description: 'List' });
+    expect((await call(client, 'search_documents', { text: 'frontu' })).data.documents.map((document: any) => document.id)).toEqual(['d1']);
+    await db.collection('mcpBackups').listDocuments().then(docs => Promise.all(docs.map(doc => doc.delete())));
 
     // A suggestion is written in a transaction, with an audit entry naming the person.
     const saved = await call(client, 'suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'test' });

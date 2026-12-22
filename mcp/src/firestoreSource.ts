@@ -1,7 +1,8 @@
-import type { FamilyTreeData, FamilyTreeSuggestions } from '../../types';
+import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
 import { appendBackup, type BackupEntry } from './backups';
-import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type PhotoUploader, type SuggestionWriter } from './archive';
+import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type ArchiveUploader, type SuggestionWriter } from './archive';
+import { toArchiveDocument } from './documents';
 import { writeCredentials, type StoredCredentials } from './credentials';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
 
@@ -183,6 +184,13 @@ export class FirestoreSource implements ArchiveSource {
         return { patch, before, result: { before: photo, patch } };
       }, true);
     },
+    updateDocument: async (id, plan) => {
+      if (!await this.get(`${this.base}/documents/${encodeURIComponent(id)}?mask.fieldPaths=id`)) throw new Error(`No document with id "${id}".`);
+      return this.patchDocument(`documents/${encodeURIComponent(id)}`, null, document => {
+        const before = toArchiveDocument({ id, ...decodeFirestoreFields(document!.fields) });
+        return { patch: plan(before), before, result: undefined };
+      }, true);
+    },
     loadTreeSuggestions: async () => {
       const document = await this.get(`${this.base}/archive/treeSuggestions`);
       return document ? validateTreeSuggestions(decodeFirestoreFields(document.fields)) : emptyTreeSuggestions();
@@ -195,7 +203,7 @@ export class FirestoreSource implements ArchiveSource {
   };
 
   /** Same objects and records as the app's upload (storageService.ts FirebaseStorageService.savePhoto). */
-  readonly uploader: PhotoUploader = {
+  readonly uploader: ArchiveUploader = {
     uploadImage: async (objectPath, bytes, contentType) => {
       const bucket = this.credentials.firebaseConfig.storageBucket;
       if (!bucket) throw new Error('The saved sign-in has no storage bucket. Run "npm run mcp:login" again.');
@@ -209,14 +217,17 @@ export class FirestoreSource implements ArchiveSource {
       if (!token) throw new Error('Firebase Storage returned no download token.');
       return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
     },
-    createPhoto: async record => {
-      const id = String(record.id);
-      await appendBackup({ target: `photos/${id}`, fields: Object.keys(record), before: null, after: record });
-      await this.request(`${this.base}/photos/${encodeURIComponent(id)}?currentDocument.exists=false`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields(record) }),
-      });
-    },
+    createPhoto: record => this.createRecord('photos', record),
+    createDocument: record => this.createRecord('documents', { ...record }),
   };
+
+  private async createRecord(collection: string, record: Record<string, unknown>) {
+    const id = String(record.id);
+    await appendBackup({ target: `${collection}/${id}`, fields: Object.keys(record), before: null, after: record });
+    await this.request(`${this.base}/${collection}/${encodeURIComponent(id)}?currentDocument.exists=false`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields(record) }),
+    });
+  }
 
   /** Every document of a collection (only `fields`), by document id. */
   private async listCollection(collection: string, fields: string[]): Promise<Map<string, Record<string, unknown>>> {
@@ -241,6 +252,10 @@ export class FirestoreSource implements ArchiveSource {
       fields.id ||= id;
       return toArchivePhoto(withIndexes(fields, indexes.get(id)));
     });
+  }
+
+  async loadDocuments(): Promise<ArchiveDocument[]> {
+    return [...await this.listCollection('documents', [])].map(([id, fields]) => toArchiveDocument({ id, ...fields }));
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {

@@ -2,7 +2,7 @@ import { open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import UTIF from 'utif2';
 import jpeg from 'jpeg-js';
-import { convertedTiffName, decodeFirstTiffPage, orientOnWhite, UNSUPPORTED_TIFF, uploadKind } from '../../utils/imageUploadCore';
+import { convertedTiffName, decodeFirstTiffPage, decodeTiffPages, orientOnWhite, UNSUPPORTED_TIFF, uploadKind, type DecodedTiff } from '../../utils/imageUploadCore';
 
 /**
  * Prepares a local file the way the app's Upload button does (utils/imageUpload.ts): ordinary
@@ -33,7 +33,20 @@ export const imageType = (head: Uint8Array): string | undefined => {
   return undefined;
 };
 
-export const prepareUploadFile = async (filePath: string): Promise<PreparedFile> => {
+const convertTiffPage = (decoded: DecodedTiff, fileName: string): PreparedFile => {
+  const upright = orientOnWhite(decoded);
+  const bytes = jpeg.encode({ data: Buffer.from(upright.rgba.buffer, upright.rgba.byteOffset, upright.rgba.byteLength), width: upright.width, height: upright.height }, 95).data;
+  if (bytes.length > MAX_UPLOAD_BYTES) throw new Error('The converted JPEG is larger than the archive\'s 60 MB limit.');
+  return { bytes, contentType: 'image/jpeg', fileName: convertedTiffName(fileName), dateOfPhoto: decoded.dateOfPhoto, converted: true };
+};
+
+/** A photo: of a TIFF, only its first page. */
+export const prepareUploadFile = async (filePath: string): Promise<PreparedFile> => (await prepareFile(filePath, false))[0];
+
+/** Pages of a document: every page of a TIFF, any other image is one page. */
+export const prepareUploadPages = (filePath: string): Promise<PreparedFile[]> => prepareFile(filePath, true);
+
+const prepareFile = async (filePath: string, allPages: boolean): Promise<PreparedFile[]> => {
   const info = await stat(filePath);
   if (!info.isFile()) throw new Error('Not a file.');
   const handle = await open(filePath, 'r');
@@ -46,13 +59,12 @@ export const prepareUploadFile = async (filePath: string): Promise<PreparedFile>
     const contentType = imageType(head);
     if (!contentType) throw new Error('Not an image the app can show (JPEG, PNG, GIF, WebP, BMP, AVIF or TIFF).');
     if (info.size > MAX_UPLOAD_BYTES) throw new Error('The image is larger than the archive\'s 60 MB limit.');
-    return { bytes: await readFile(filePath), contentType, fileName, converted: false };
+    return [{ bytes: await readFile(filePath), contentType, fileName, converted: false }];
   }
   const file = await readFile(filePath);
   const buffer = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
-  const decoded = decodeFirstTiffPage(UTIF as any, buffer);
-  const upright = orientOnWhite(decoded);
-  const bytes = jpeg.encode({ data: Buffer.from(upright.rgba.buffer, upright.rgba.byteOffset, upright.rgba.byteLength), width: upright.width, height: upright.height }, 95).data;
-  if (bytes.length > MAX_UPLOAD_BYTES) throw new Error('The converted JPEG is larger than the archive\'s 60 MB limit.');
-  return { bytes, contentType: 'image/jpeg', fileName: convertedTiffName(fileName), dateOfPhoto: decoded.dateOfPhoto, converted: true };
+  if (!allPages) return [convertTiffPage(decodeFirstTiffPage(UTIF as any, buffer), fileName)];
+  const pages: PreparedFile[] = [];
+  for (const decoded of decodeTiffPages(UTIF as any, buffer)) pages.push(convertTiffPage(decoded, fileName));
+  return pages;
 };

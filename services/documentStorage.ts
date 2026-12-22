@@ -238,7 +238,7 @@ export class CloudDocumentBackend implements DocumentBackend {
   }
   async deleteRecord(id: string) { await deleteDoc(doc(this.db, 'documents', id)); }
   async deleteImages(documentId: string, references: string[] | 'all') {
-    const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : references.map(url => ref(this.storage, url));
+    const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));
     await Promise.all(files.map(file => deleteObject(file)));
   }
 }

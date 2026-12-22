@@ -56,6 +56,7 @@ test('files added together become one document in name order, ready for its deta
     const input = editor(page).getByRole('group', { name: group, exact: true }).getByRole('combobox');
     await input.fill(name); await input.press('Enter');
   }
+  await editor(page).getByRole('textbox', { name: 'Name', exact: true }).fill('Žatva 1955');
   await editor(page).getByLabel('Date precision', { exact: true }).selectOption('year');
   await editor(page).getByLabel('Date year', { exact: true }).fill('1955');
   await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('A letter about the harvest');
@@ -63,19 +64,34 @@ test('files added together become one document in name order, ready for its deta
   await expect.poll(async () => (await stored(page, (await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadDocuments())[0].id))))?.notes).toBe('found in the attic');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('alert')).toContainText('broken.png');
-  await expect(tile(page, 'harvest')).toContainText('1955');
-  await expect(tile(page, 'harvest')).toContainText('Anna Malá, Ján Malý → Teta Eva');
+  await expect(tile(page, 'Žatva')).toContainText('1955');
+  await expect(tile(page, 'Žatva')).toContainText('Anna Malá, Ján Malý → Teta Eva');
 
   await page.reload();
   await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
   const saved = await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadDocuments())[0]);
   expect(saved.pages.map(item => item.fileName)).toEqual(['list 1.png', 'list 2.png', 'list 10.png']);
-  expect(saved).toMatchObject({ date: '1955', senders: [{ name: 'Anna Malá', personId: 'a' }, { name: 'Ján Malý', personId: 'j' }], recipients: [{ name: 'Teta Eva' }] });
+  expect(saved).toMatchObject({ name: 'Žatva 1955', date: '1955', senders: [{ name: 'Anna Malá', personId: 'a' }, { name: 'Ján Malý', personId: 'j' }], recipients: [{ name: 'Teta Eva' }] });
   // Search and the people filter look at senders and recipients.
-  await page.getByPlaceholder('Search documents, people, places...').fill('teta');
-  await expect(tile(page, 'harvest')).toBeVisible();
+  await page.getByPlaceholder('Search documents, people, places...').fill('zatva');
+  await expect(tile(page, 'Žatva')).toBeVisible();
   await page.getByPlaceholder('Search documents, people, places...').fill('nobody');
-  await expect(tile(page, 'harvest')).toHaveCount(0);
+  await expect(tile(page, 'Žatva')).toHaveCount(0);
+});
+
+test('the name leads the card and the viewer, and older documents without one still open', async ({ page }) => {
+  await seed(page, [{ id: 'named', pages: 1, name: 'List z frontu', date: '1944', description: 'Words from the front' }, { id: 'unnamed', pages: 1, date: '1950' }]);
+  await expect(tile(page, 'List z frontu')).toContainText('Words from the front');
+  await tile(page, 'unnamed').click();
+  await expect(editor(page).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).click();
+  await tile(page, 'List z frontu').click();
+  await expect(viewer(page).getByRole('heading', { level: 2 })).toHaveText('List z frontu');
+  await expect(viewer(page)).toContainText('1944');
+  await page.keyboard.press('Escape');
+  await tile(page, 'unnamed').click();
+  await expect(viewer(page).getByRole('heading', { level: 2 })).toHaveText('1950');
 });
 
 test('several people can be picked in a row without the list closing', async ({ page }) => {

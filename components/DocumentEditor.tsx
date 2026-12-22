@@ -84,7 +84,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
     });
     try {
       const description = await AiService.analyzeDocument(document.pages.map(item => item.originalUrl), {
-        senders: named(document.senders), recipients: named(document.recipients), date: document.date, location: document.location,
+        name: document.name, senders: named(document.senders), recipients: named(document.recipients), date: document.date, location: document.location,
         notes: document.notes, unconfirmed: document.unconfirmed, totalPages: document.pages.length,
       }, language);
       // Text typed meanwhile is the family's own and wins.
@@ -119,7 +119,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
       <div className="flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden border border-hairline bg-paper shadow-float sm:h-[90vh] md:flex-row">
         <fieldset disabled={isDeleting} className="contents" aria-busy={isDeleting}>
           <div className="rk-plate h-[42%] shrink-0 bg-black md:h-auto md:min-w-0 md:flex-1 md:shrink">
-            <DocumentPages pages={document.pages} activeId={page.id} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.description} />
+            <DocumentPages pages={document.pages} activeId={page.id} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.name?.trim() || document.description} />
           </div>
           <div className="flex min-h-0 w-full flex-1 flex-col gap-6 overflow-y-auto border-l border-hairline bg-vellum p-4 sm:p-6 md:w-[400px] md:flex-none">
             <div className="flex items-center justify-between gap-2">
@@ -131,6 +131,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </div>
             {api.saveErrors[document.id] && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.saveFailed}</p>}
             {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
+
+            <div className="space-y-2">
+              <label htmlFor={`${id}-name`} className={labelClass}>{d.name}</label>
+              <input id={`${id}-name`} type="text" value={document.name || ''} onChange={event => update({ name: event.target.value })} placeholder={d.namePlaceholder} autoComplete="off" className={`${inputClass} px-3 py-2`} />
+            </div>
 
             <EditorSection title={d.pages}>
               <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}

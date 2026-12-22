@@ -25,6 +25,8 @@ interface DocumentViewerProps {
 export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, directory, language, pageId, onPageChange, onClose, onEdit, navigation, restoringIds }) => {
   const t = translations[language];
   const d = documentTranslations[language];
+  const name = document.name?.trim();
+  const DateHeading = name ? 'p' : 'h2'; // Without a name the date is the heading.
   useEscapeKey(onClose);
   const people = (label: string, entries: Correspondent[]) => entries.length > 0 && (
     <div role="group" aria-label={label} className="flex items-baseline gap-3">
@@ -51,14 +53,15 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
         {/* Both parts stay on screen: the pages scroll on their own, and so do long details. */}
         <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row md:gap-8">
           <div className="min-h-0 min-w-0 flex-1">
-            <DocumentPages showRail pages={document.pages} activeId={pageId} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.description} />
+            <DocumentPages showRail pages={document.pages} activeId={pageId} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={name || document.description} />
           </div>
           <aside aria-label={d.details} className="max-h-[32%] shrink-0 space-y-4 overflow-y-auto border border-hairline bg-paper p-4 md:max-h-full md:w-[320px] md:space-y-6 md:self-start md:p-7 lg:w-[360px]">
             <div className="space-y-2">
+              {name && <h2 className="break-words font-serif text-2xl leading-tight text-ink md:text-3xl">{name}</h2>}
               {document.date ? (
-                <h2 className="font-serif text-2xl leading-tight text-ink md:text-3xl">{formatPartialDate(document.date, language)}
-                  {document.unconfirmed?.date && <span className="ml-2 inline-flex align-middle"><UnconfirmedBadge language={language} /></span>}</h2>
-              ) : <h2 className="font-serif text-xl italic text-ink-soft md:text-2xl">{t.dateUnknown}</h2>}
+                <DateHeading className={`font-serif leading-tight text-ink ${name ? 'text-lg' : 'text-2xl md:text-3xl'}`}>{formatPartialDate(document.date, language)}
+                  {document.unconfirmed?.date && <span className="ml-2 inline-flex align-middle"><UnconfirmedBadge language={language} /></span>}</DateHeading>
+              ) : <DateHeading className={`font-serif italic text-ink-soft ${name ? 'text-base' : 'text-xl md:text-2xl'}`}>{t.dateUnknown}</DateHeading>}
               {document.location && <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink-soft"><MapPin size={14} aria-hidden="true" />{document.location}
                 {document.unconfirmed?.location && <UnconfirmedBadge language={language} />}</p>}
             </div>

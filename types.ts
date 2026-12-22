@@ -99,6 +99,7 @@ export interface DocumentPage {
 /** A letter, ID, magazine…: one or more scanned pages, in reading order, with one set of details. */
 export interface ArchiveDocument {
   id: string;
+  name?: string; // What the family calls it; missing on documents saved before names existed.
   pages: DocumentPage[];
   uploadDate: number;
   /** Shown as authors; the stored name stays. */

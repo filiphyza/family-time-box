@@ -1,7 +1,10 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { CachedArchive, imageReference, type ImageVariant } from './archive';
+import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
+import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
@@ -13,11 +16,11 @@ import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsPr
  * endpoint (functions/src/mcp). Options decide what only makes sense locally.
  */
 export interface ToolOptions {
-  /** upload_photos reads files from this computer's disk, so only the local server offers it. */
+  /** upload_photos, create_document and add_document_pages read files from this computer's disk, so only the local server offers them. */
   localFileUploads?: boolean;
 }
 
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
@@ -38,9 +41,33 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
 - Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
 - Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
-- Prefer thumbnails in view_photo; ask for "original" only when detail matters.`;
+- Prefer thumbnails in view_photo; ask for "original" only when detail matters.
+- Documents (letters, postcards, IDs, certificates, magazines…) are kept apart from photos: one or more scanned pages with a name, date, place, authors, recipients, description and internal notes. Use search_documents, get_document and view_document; to read the writing, view pages in "original" size.
+- Document changes are not suggestions: update_document saves at once, without review. Use it when the user asked for it, enter only what the pages or the user support, set the unconfirmed marks for guesses, and say what you saved. It refuses to replace a value that is already there unless you pass replace: true, which you do only when the user wants that value changed.`;
 
-const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.`;
+const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.
+Likewise create_document makes a new document from scans on this computer, and add_document_pages adds pages to one. Use them only for files the user asked to add; scans of one letter or booklet belong in one document, in reading order. Check search_documents for duplicates first.`;
+
+type ImageContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+
+/** Adds one image with its label, or the next best version and the reason. */
+const addImage = async (content: ImageContent[], source: CachedArchive, label: string, version: ImageVariant, referenceOf: (variant: ImageVariant) => string | undefined, shrinkLarge?: typeof readableCopy) => {
+  const notes: string[] = [];
+  for (const variant of version === 'thumbnail' ? ['thumbnail', 'original'] as const : [version, 'thumbnail'] as const) {
+    const reference = referenceOf(variant);
+    if (!reference) { notes.push(`no ${variant} version`); continue; }
+    try {
+      let image = await source.loadImage(reference);
+      const smaller = image.data.length > MAX_IMAGE_BYTES ? shrinkLarge?.(image) : undefined;
+      if (smaller) { image = smaller; notes.push('made smaller to send'); }
+      if (image.data.length > MAX_IMAGE_BYTES) { notes.push(`${variant} is too large to send (${(image.data.length / 1e6).toFixed(1)} MB)`); continue; }
+      content.push({ type: 'text', text: `${label}: ${variant}${notes.length ? ` (${notes.join('; ')})` : ''}` });
+      content.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.mimeType });
+      return;
+    } catch (error) { notes.push(`${variant} could not be loaded: ${(error as Error).message}`); }
+  }
+  content.push({ type: 'text', text: `${label}: no image (${notes.join('; ')}).` });
+};
 
 export const createServer = (archive: () => Promise<CachedArchive>, options: ToolOptions = { localFileUploads: true }) => {
   const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: options.localFileUploads ? `${BASE_INSTRUCTIONS}\n${UPLOAD_INSTRUCTIONS}` : BASE_INSTRUCTIONS });
@@ -56,13 +83,15 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('archive_overview', {
     title: 'Archive overview',
-    description: 'Counts and coverage of the family photo archive: photos per decade, undated photos, photos without people or with unnamed faces, pending AI suggestions, most frequent people, places and tags, family tree size. A good first call.',
+    description: 'Counts and coverage of the family archive: number of documents, photos per decade, undated photos, photos without people or with unnamed faces, pending AI suggestions, most frequent people, places and tags, family tree size. A good first call.',
     inputSchema: {},
     annotations: readOnly,
   }, async () => {
     try {
       const { source, photos, tree } = await load();
-      return json(archiveOverview(photos, tree, source.source.description));
+      const documents = await source.loadDocuments();
+      const { source: description, ...overview } = archiveOverview(photos, tree, source.source.description);
+      return json({ source: description, documents: documents.length, ...overview });
     } catch (error) { return failure(error); }
   });
 
@@ -118,27 +147,83 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     try {
       if (version !== 'thumbnail' && photoIds.length > 2) throw new Error('Ask for at most 2 photos at a time in restored or original size, or use thumbnails.');
       const { source, photos } = await load();
-      const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
+      const content: ImageContent[] = [];
       for (const id of photoIds) {
         const photo = photos.find(candidate => candidate.id === id);
         if (!photo) { content.push({ type: 'text', text: `${id}: no such photo.` }); continue; }
         const label = `${id} (${photo.dateOfPhoto || 'undated'}${photo.location ? `, ${photo.location}` : ''})`;
-        const attempts: ImageVariant[] = version === 'thumbnail' ? ['thumbnail', 'original'] : [version, 'thumbnail'];
-        let shown = false;
-        const notes: string[] = [];
-        for (const variant of attempts) {
-          const reference = imageReference(photo, variant);
-          if (!reference) { notes.push(`no ${variant} version`); continue; }
-          try {
-            const image = await source.loadImage(reference);
-            if (image.data.length > MAX_IMAGE_BYTES) { notes.push(`${variant} is too large to send (${(image.data.length / 1e6).toFixed(1)} MB)`); continue; }
-            content.push({ type: 'text', text: `${label}: ${variant}${notes.length ? ` (${notes.join('; ')})` : ''}` });
-            content.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.mimeType });
-            shown = true;
-            break;
-          } catch (error) { notes.push(`${variant} could not be loaded: ${(error as Error).message}`); }
-        }
-        if (!shown) content.push({ type: 'text', text: `${label}: no image (${notes.join('; ')}).` });
+        await addImage(content, source, label, version, variant => imageReference(photo, variant));
+      }
+      return { content };
+    } catch (error) { return failure(error); }
+  });
+
+  const loadDocument = async (documentId: string) => {
+    const source = await archive();
+    const document = (await source.loadDocuments()).find(candidate => candidate.id === documentId);
+    if (!document) throw new Error(`No document with id "${documentId}".`);
+    return { source, document };
+  };
+
+  server.registerTool('search_documents', {
+    title: 'Search documents',
+    description: 'Find documents (letters, postcards, IDs, certificates, magazines…) by words in the name, description, notes, place, people or file names (accents and case are ignored), by author or recipient, place or date range. Without filters it lists all. Returns summaries; use get_document for details and view_document to look at the pages.',
+    inputSchema: {
+      text: z.string().optional().describe('Words that must all appear.'),
+      person: z.string().optional().describe('Author or recipient: name or family-tree id.'),
+      role: z.enum(['author', 'recipient']).optional().describe('With person: only as author or only as recipient.'),
+      location: z.string().optional().describe('Part of the place name.'),
+      dateFrom: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD. Excludes undated documents.'),
+      dateTo: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD, inclusive. Excludes undated documents.'),
+      undated: z.boolean().optional().describe('true: only undated documents; false: only dated ones.'),
+      unnamed: z.boolean().optional().describe('true: only documents without a name; false: only named ones.'),
+      sort: z.enum(['date', 'date_desc', 'uploaded']).optional().describe('date (oldest first, default), date_desc, or uploaded (newest first). Undated documents come last.'),
+      limit: z.number().int().min(1).max(100).optional().describe('Default 25.'),
+      offset: z.number().int().min(0).optional(),
+    },
+    annotations: readOnly,
+  }, async search => {
+    try {
+      const source = await archive();
+      const [documents, tree] = await Promise.all([source.loadDocuments(), source.loadFamilyTree()]);
+      return json(searchDocuments(documents, tree, search));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('get_document', {
+    title: 'Get document details',
+    description: 'All details of one document: name, date, place, authors and recipients with family-tree ids, description, internal notes, what the family is unsure about, and its pages in order.',
+    inputSchema: { documentId: z.string().describe('Document id from search_documents.') },
+    annotations: readOnly,
+  }, async ({ documentId }) => {
+    try {
+      const { source, document } = await loadDocument(documentId);
+      return json(documentDetail(document, await source.loadFamilyTree()));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('view_document', {
+    title: 'View document pages',
+    description: 'Returns pages of a document as images: thumbnails by default (up to 8 at once), or the original or AI-restored scan (up to 2 at once, large). Use "original" to read the writing; a restoration may have changed it.',
+    inputSchema: {
+      documentId: z.string(),
+      pages: z.array(z.number().int().min(1)).min(1).max(8).optional().describe('Page numbers, from 1. Default: the first ones.'),
+      version: z.enum(['thumbnail', 'restored', 'original']).optional().describe('Default thumbnail.'),
+    },
+    annotations: readOnly,
+  }, async ({ documentId, pages, version = 'thumbnail' }) => {
+    try {
+      const most = version === 'thumbnail' ? 8 : 2;
+      if (pages && pages.length > most) throw new Error(`Ask for at most ${most} pages at a time in ${version} size.`);
+      const { source, document } = await loadDocument(documentId);
+      const total = document.pages.length;
+      const content: ImageContent[] = [];
+      for (const number of pages || document.pages.slice(0, most).map((_, position) => position + 1)) {
+        const page = document.pages[number - 1];
+        if (!page) { content.push({ type: 'text', text: `Page ${number}: no such page (the document has ${total}).` }); continue; }
+        await addImage(content, source, `${documentTitle(document)}, page ${number} of ${total}`, version, variant => pageImage(page, variant),
+          // Decoding a large scan needs more memory than the hosted endpoint has.
+          options.localFileUploads ? readableCopy : undefined);
       }
       return { content };
     } catch (error) { return failure(error); }
@@ -402,6 +487,98 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       return json({ withdrawn: true, photoId, ...(field ? { field } : { faceTagId }) });
     } catch (error) { return failure(error); }
   });
+
+  const personList = z.array(z.object({
+    person: z.string().describe('Family-tree name or id, or the name of someone not in the tree. Without years.'),
+    unconfirmed: z.boolean().optional().describe('true: marked as a guess.'),
+  })).max(50);
+  const documentShape = {
+    name: z.string().max(MAX_DOCUMENT_NAME).optional().describe('Short name of the document, e.g. "List z frontu" or "Vysvedčenie, 3. ročník".'),
+    date: z.string().optional().describe('When it was written or issued: YYYY, YYYY-MM or YYYY-MM-DD.'),
+    location: z.string().max(MAX_DOCUMENT_NAME).optional().describe('Place.'),
+    authors: personList.optional().describe('Who wrote or issued it: the complete list.'),
+    recipients: personList.optional().describe('Who it was for: the complete list.'),
+    description: z.string().max(MAX_DOCUMENT_TEXT).optional().describe('What it is and what it is about, in the archive\'s language (usually Slovak).'),
+    notes: z.string().max(MAX_DOCUMENT_TEXT).optional().describe('Internal notes for the family, shown only in the editor, e.g. a transcription.'),
+    dateUnconfirmed: z.boolean().optional().describe('true: marks the date as a guess.'),
+    locationUnconfirmed: z.boolean().optional().describe('true: marks the place as a guess.'),
+  };
+
+  server.registerTool('update_document', {
+    title: 'Edit a document\'s details',
+    description: 'Sets the name, date, place, authors, recipients, description or notes of a document and saves at once (no review). Only the given details change. A detail that already has a value is replaced, cleared (empty text or list) or loses people only with replace: true; otherwise the whole call is refused and nothing is saved.',
+    inputSchema: {
+      documentId: z.string(), ...documentShape,
+      replace: z.boolean().optional().describe('true: allow replacing or clearing existing values. Only when the user wants that.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ documentId, replace, ...input }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const tree = await source.loadFamilyTree();
+      let changed: string[] = [];
+      await writer.updateDocument(documentId, document => {
+        const plan = planDocumentUpdate(document, tree, input, replace);
+        changed = plan.changed;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, documentId, changed, note: 'Reload the app to see it.' });
+    } catch (error) { return failure(error); }
+  });
+
+  if (options.localFileUploads) {
+    const documentUploader = async () => {
+      const source = await archive();
+      const { uploader, writer } = source.source;
+      if (!uploader || !writer) throw new Error('Documents can only be added to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+      source.invalidate();
+      return { source, uploader, writer };
+    };
+    const pathsShape = z.array(z.string()).min(1).max(20).describe('Absolute paths of scans on this computer, in reading order. Every page of a TIFF becomes a page.');
+    const adds = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+
+    server.registerTool('create_document', {
+      title: 'Create a document',
+      description: 'Creates one document from local scans (JPEG, PNG, GIF, WebP, BMP, AVIF, TIFF), as the app\'s Add document does, optionally with its details, and saves at once. All files become pages of this one document, in the given order. If a file cannot be read, nothing is saved. For more than 20 files continue with add_document_pages. Only files the user asked for; check search_documents for duplicates first.',
+      inputSchema: { paths: pathsShape, ...documentShape },
+      annotations: adds,
+    }, async ({ paths, ...input }) => {
+      try {
+        const { source, uploader } = await documentUploader();
+        const id = randomUUID();
+        // Details are checked before anything is stored.
+        const empty = newDocument(id, []);
+        const details = Object.values(input).some(value => value !== undefined && value !== '' && !(Array.isArray(value) && !value.length))
+          ? planDocumentUpdate(empty, await source.loadFamilyTree(), input).patch : {};
+        const pages = await storeDocumentPages(uploader, id, await prepareDocumentPages(paths));
+        await uploader.createDocument({ ...empty, ...details, pages });
+        source.invalidate();
+        return json({ created: true, documentId: id, pages: pages.length, note: 'Reload the app to see the new document.' });
+      } catch (error) { return failure(error); }
+    });
+
+    server.registerTool('add_document_pages', {
+      title: 'Add pages to a document',
+      description: 'Adds local scans to the end of a document, in the given order, and saves at once. If a file cannot be read, nothing is saved. Pages are reordered and removed in the app.',
+      inputSchema: { documentId: z.string(), paths: pathsShape },
+      annotations: adds,
+    }, async ({ documentId, paths }) => {
+      try {
+        const { source, uploader, writer } = await documentUploader();
+        await loadDocument(documentId);
+        const pages = await storeDocumentPages(uploader, documentId, await prepareDocumentPages(paths));
+        let pageCount = 0;
+        await writer.updateDocument(documentId, document => {
+          const next = [...document.pages, ...pages];
+          pageCount = next.length;
+          return { pages: next };
+        });
+        source.invalidate();
+        return json({ saved: true, documentId, added: pages.length, pageCount, note: 'Reload the app to see them.' });
+      } catch (error) { return failure(error); }
+    });
+  }
 
   if (options.localFileUploads) server.registerTool('upload_photos', {
     title: 'Upload photos',

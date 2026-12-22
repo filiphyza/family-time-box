@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { FamilyTreeData } from '../../types';
+import type { ArchiveDocument, FamilyTreeData } from '../../types';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource } from './archive';
+import { toArchiveDocument } from './documents';
 
 const readJson = async (file: string): Promise<unknown | undefined> => {
   try {
@@ -12,7 +13,7 @@ const readJson = async (file: string): Promise<unknown | undefined> => {
   }
 };
 
-/** The app's folder storage mode: ancestry_db.json, ancestry_family_tree.json and images/ under one root. */
+/** The app's folder storage mode: ancestry_db.json, ancestry_documents.json, ancestry_family_tree.json and images/ under one root. */
 export class FolderSource implements ArchiveSource {
   readonly root: string;
   constructor(root: string) { this.root = path.resolve(root); }
@@ -24,6 +25,13 @@ export class FolderSource implements ArchiveSource {
     if (raw === undefined) throw new Error(`No ancestry_db.json in ${this.root}. Point FTB_ARCHIVE_FOLDER at the folder chosen in the app.`);
     if (!Array.isArray(raw)) throw new Error('ancestry_db.json is not a list of photos.');
     return raw.map(photo => toArchivePhoto(photo));
+  }
+
+  async loadDocuments(): Promise<ArchiveDocument[]> {
+    const raw = await readJson(path.join(this.root, 'ancestry_documents.json'));
+    if (raw === undefined) return []; // No document added yet.
+    if (!Array.isArray(raw)) throw new Error('ancestry_documents.json is not a list of documents.');
+    return raw.map(toArchiveDocument);
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {
