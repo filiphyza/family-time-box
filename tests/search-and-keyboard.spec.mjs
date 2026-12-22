@@ -88,7 +88,7 @@ test('people tags on the photo can be hidden, stay hidden on the next photo, and
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(marks).toHaveCount(0);
   await expect(marker).toHaveCount(0);
-  await expect(editor(page).getByText('Štefan Kováč', { exact: true })).toBeVisible(); // the person stays on the photo
+  await expect(editor(page).getByText('Štefan Kováč (1950 - 2010)', { exact: true })).toBeVisible(); // the person stays on the photo
   await page.keyboard.press('ArrowRight');
   await expect(page.getByLabel('Photo position', { exact: true })).toHaveText('2 / 3');
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -168,7 +168,7 @@ test('the tree search finds people by name, maiden name or year and shows them',
   const search = page.getByRole('combobox', { name: 'Find a person', exact: true });
   await search.fill('stefan');
   await expect(page.getByRole('option')).toHaveCount(1);
-  await expect(page.getByRole('option')).toContainText('1950–2010');
+  await expect(page.getByRole('option')).toContainText('Štefan Kováč (1950 - 2010)');
   await search.press('Enter');
   await expect(selectedName(page)).toHaveText(/^Štefan Kováč/);
   await expect(search).toHaveValue('');

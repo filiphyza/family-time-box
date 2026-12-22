@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { toArchivePhoto } from '../src/archive';
+import { listPeople, personDetail, photoDetail, searchPhotos } from '../src/queries';
+import { planFaceName, planTreeSuggestion } from '../src/suggestions';
+import { applyTreeSuggestion } from '../../utils/treeSuggestions';
+import { validateFamilyTree } from '../../utils/familyTree';
+import type { FamilyTreeData } from '../../types';
+
+// Grandfather and grandson with the same name.
+const tree: FamilyTreeData = validateFamilyTree({
+  rootId: 'young',
+  people: [
+    { id: 'old', name: 'Jozef Hyža', birthDate: '1890', deathDate: '1962' },
+    { id: 'father', name: 'Ján Hyža', birthDate: '1930' },
+    { id: 'young', name: 'Jozef Hyža', birthDate: '1960' },
+  ],
+  families: [{ id: 'f1', parentIds: ['old'], childIds: ['father'] }, { id: 'f2', parentIds: ['father'], childIds: ['young'] }],
+});
+const photo = (id: string, extra: Record<string, unknown>) => toArchivePhoto({ id, fileName: `${id}.jpg`, uploadDate: 1, dateOfPhoto: '1961', description: '', people: ['Jozef Hyža'], tags: [], faceTags: [], originalUrl: 'x', ...extra });
+const photos = [
+  photo('by-id', { personIds: ['old'] }),
+  photo('by-tag', { faceTags: [{ id: 't', name: 'Jozef Hyža', personId: 'young', x: 10, y: 10 }] }),
+  photo('both', { personIds: ['old', 'young'] }),
+  photo('unknown', {}),
+];
+const ids = (person: string) => searchPhotos(photos, tree, { person }).photos.map(item => item.id).sort();
+
+describe('people with the same name', () => {
+  it('keeps their photos apart', () => {
+    expect(ids('old')).toEqual(['both', 'by-id']);
+    expect(ids('young')).toEqual(['both', 'by-tag']);
+    expect(ids('Jozef Hyža (1890 - 1962)')).toEqual(['both', 'by-id']);
+    const listed = listPeople(photos, tree);
+    expect(listed.people.map(({ id, photoCount }) => [id, photoCount])).toEqual(expect.arrayContaining([['old', 2], ['young', 2], ['father', 0]]));
+    expect(listed.taggedButNotInTree).toEqual([{ name: 'Jozef Hyža', photoCount: 1 }]);
+    expect(photoDetail(photos[2], tree).people).toEqual([{ name: 'Jozef Hyža', personId: 'old' }, { name: 'Jozef Hyža', personId: 'young' }]);
+    expect(photoDetail(photos[3], tree).people).toEqual([{ name: 'Jozef Hyža' }]);
+  });
+
+  it('asks which one is meant instead of guessing', () => {
+    expect(() => personDetail(photos, tree, 'Jozef Hyža')).toThrow(/id old.*id young/);
+    expect(personDetail(photos, tree, 'young').photos.count).toBe(2);
+  });
+
+  it('suggests a second face for the other person on the same photo', () => {
+    expect(() => planFaceName(photos[1], tree, { person: 'young', x: 50, y: 50 })).toThrow(/already has/);
+    const { patch, tag } = planFaceName(photos[1], tree, { person: 'old', x: 50, y: 50 });
+    expect(tag).toMatchObject({ name: 'Jozef Hyža', personId: 'old', aiSuggested: true });
+    expect(patch).not.toHaveProperty('people'); // the name is already there
+  });
+
+  it('links the relative that was meant', () => {
+    const spare = validateFamilyTree({ ...tree, people: [...tree.people, { id: 'third', name: 'Jozef Hyža', birthDate: '1700' }] });
+    const input = { kind: 'relative' as const, person: 'old', relation: 'parent' as const };
+    expect(() => planTreeSuggestion(spare, { suggestions: [] }, { ...input, name: 'Jozef Hyža' }, new Set())).toThrow(/Several people/);
+    const { suggestion } = planTreeSuggestion(spare, { suggestions: [] }, { ...input, name: 'third' }, new Set());
+    expect(suggestion).toMatchObject({ name: 'Jozef Hyža', relativeId: 'third' });
+    const applied = applyTreeSuggestion(spare, suggestion);
+    expect(applied.people).toHaveLength(4);
+    expect(applied.families.some(family => family.parentIds.includes('third') && family.childIds.includes('old'))).toBe(true);
+  });
+});

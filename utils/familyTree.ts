@@ -1,12 +1,13 @@
 import type { FamilyTreeData, FamilyTreeFamily } from '../types';
-import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts } from './people';
+import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'invalidDate' | 'dateOrder' | 'hasChildren';
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
   invalidName: 'Enter a person name.',
-  duplicateName: 'This name is already used by another person.',
+  duplicateName: 'Another person already has this name, maiden name and date of birth.',
+  ambiguousName: 'Several people in the family tree have this name.',
   invalidDate: 'Enter a valid date at the selected precision.',
   dateOrder: 'The date of death cannot be before the date of birth.',
   hasChildren: 'People with children cannot be deleted.',
@@ -103,9 +104,8 @@ export const validateFamilyTree = (value: unknown): FamilyTreeData => {
     const tree = value as FamilyTreeData;
     if (!Array.isArray(tree.people) || !Array.isArray(tree.families)) fail('invalidTree');
     const ids = new Set<string>();
-    const names = new Set<string>();
     for (const person of tree.people) {
-      if (!person || typeof person.id !== 'string' || !person.id || typeof person.name !== 'string' || !normalizePersonName(person.name) || ids.has(person.id) || names.has(personNameKey(person.name))) fail('invalidTree');
+      if (!person || typeof person.id !== 'string' || !person.id || typeof person.name !== 'string' || !normalizePersonName(person.name) || ids.has(person.id)) fail('invalidTree');
       if (person.firstName !== undefined || person.lastName !== undefined) {
         if (typeof person.firstName !== 'string' || !normalizePersonName(person.firstName) || typeof person.lastName !== 'string' || composePersonName(person.firstName, person.lastName) !== normalizePersonName(person.name)) fail('invalidTree');
       }
@@ -120,7 +120,7 @@ export const validateFamilyTree = (value: unknown): FamilyTreeData => {
         if (!person.avatarPhotoId || !crop || !Number.isFinite(crop.x) || !Number.isFinite(crop.y) || !Number.isFinite(crop.zoom) || crop.x < 0 || crop.x > 100 || crop.y < 0 || crop.y > 100 || crop.zoom < 1 || crop.zoom > 20) fail('invalidTree');
       }
       if ((person.birthDate !== undefined && !isPartialDate(person.birthDate)) || (person.deathDate !== undefined && !isPartialDate(person.deathDate)) || !datesInOrder(person.birthDate, person.deathDate)) fail('invalidTree');
-      ids.add(person.id); names.add(personNameKey(person.name));
+      ids.add(person.id);
     }
     // Deleting the starting person asks the user to choose themselves again, preserving relatives.
     if (tree.rootId !== null && (typeof tree.rootId !== 'string' || !ids.has(tree.rootId))) fail('invalidTree');
@@ -146,14 +146,40 @@ export const validateFamilyTree = (value: unknown): FamilyTreeData => {
   } catch { return fail('invalidTree'); }
 };
 
-export const addFamilyMember = (current: FamilyTreeData, value: string, relation: FamilyTreeRelation): FamilyTreeData => {
+/** People may share a name; together with the maiden name and the date of birth it has to be unique. */
+const identityOf = (tree: FamilyTreeData, maidenNames: ReturnType<typeof getFamilyMaidenNames>, personId: string): string => {
+  const person = tree.people.find(item => item.id === personId)!;
+  return [personNameKey(person.name), personNameKey(maidenNames.get(personId)!.value), person.birthDate || ''].join('|');
+};
+const assertUnique = (tree: FamilyTreeData, personId: string) => {
+  const maidenNames = getFamilyMaidenNames(tree);
+  const identity = identityOf(tree, maidenNames, personId);
+  if (tree.people.some(person => person.id !== personId && identityOf(tree, maidenNames, person.id) === identity)) fail('duplicateName');
+};
+
+export interface FamilyMemberChoice {
+  personId?: string; // Someone already in the tree.
+  createNew?: boolean; // A new person even if the name is already in the tree.
+  birthDate?: string; // For a new person, to tell them apart from someone with the same name.
+}
+
+/** Links someone to the tree. A name alone means the person who already has it, or a new person. */
+export const addFamilyMember = (current: FamilyTreeData, value: string, relation: FamilyTreeRelation, choice: FamilyMemberChoice = {}): FamilyTreeData => {
   const name = normalizePersonName(value);
   if (!name) fail('invalidName');
   const tree = validateFamilyTree(current);
   if (relation.type === 'self' && tree.rootId !== null) fail('duplicateRelation');
-  let person = tree.people.find(candidate => personNameKey(candidate.name) === personNameKey(name));
-  if (!person) { person = { id: makeId(), name, ...getPersonNameParts({ name }) }; tree.people.push(person); }
-  if (relation.type === 'self') { tree.rootId = person.id; return tree; }
+  const existing = choice.createNew ? [] : tree.people.filter(candidate => choice.personId ? candidate.id === choice.personId : personNameKey(candidate.name) === personNameKey(name));
+  if (choice.personId && !existing.length) fail('invalidTarget');
+  if (existing.length > 1) fail('ambiguousName');
+  let person = existing[0];
+  const isNew = !person;
+  if (!person) {
+    if (choice.birthDate && !isPartialDate(choice.birthDate)) fail('invalidDate');
+    person = { id: makeId(), name, ...getPersonNameParts({ name }), ...(choice.birthDate ? { birthDate: choice.birthDate } : {}) };
+    tree.people.push(person);
+  }
+  if (relation.type === 'self') { tree.rootId = person.id; if (isNew) assertUnique(tree, person.id); return tree; }
   if (!tree.rootId || (relation.personId && !tree.people.some(candidate => candidate.id === relation.personId))) fail('invalidTarget');
   const targetId = relation.personId;
   const createFamily = (parentIds: string[], childIds: string[]): FamilyTreeFamily => {
@@ -162,10 +188,10 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
   if (relation.type === 'parent') {
     if (!targetId) fail('invalidTarget');
     if (person.id === targetId) fail('cycle');
-    const existing = tree.families.find(family => family.childIds.includes(targetId));
-    if (existing?.parentIds.includes(person.id)) fail('duplicateRelation');
-    if (existing && existing.parentIds.length >= 2) fail('parentLimit');
-    if (existing) existing.parentIds.push(person.id);
+    const ownParents = tree.families.find(family => family.childIds.includes(targetId));
+    if (ownParents?.parentIds.includes(person.id)) fail('duplicateRelation');
+    if (ownParents && ownParents.parentIds.length >= 2) fail('parentLimit');
+    if (ownParents) ownParents.parentIds.push(person.id);
     else {
       // Reusing a known parent also reuses their existing couple and siblings.
       const parentFamily = tree.families.find(family => family.parentIds.includes(person!.id));
@@ -194,6 +220,7 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
     family.childIds.push(person.id);
   } else fail('invalidTarget');
   assertRelationships(tree);
+  if (isNew) assertUnique(tree, person.id);
   return tree;
 };
 
@@ -210,10 +237,11 @@ export interface FamilyTreePersonDetails {
   relationshipGender?: 'male' | 'female';
 }
 
-export const updateFamilyMember = (current: FamilyTreeData, personId: string, details: FamilyTreePersonDetails, knownPeople: string[] = []): FamilyTreeData => {
+export const updateFamilyMember = (current: FamilyTreeData, personId: string, details: FamilyTreePersonDetails): FamilyTreeData => {
   const tree = validateFamilyTree(current);
   const person = tree.people.find(item => item.id === personId);
   if (!person) fail('invalidTarget');
+  const identity = identityOf(tree, getFamilyMaidenNames(tree), personId);
   let parts = getPersonNameParts(person);
   if (details.firstName !== undefined || details.lastName !== undefined) {
     if (typeof details.firstName !== 'string' || typeof details.lastName !== 'string') fail('invalidName');
@@ -229,8 +257,6 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
   if (details.descriptionName !== undefined && typeof details.descriptionName !== 'string') fail('invalidName');
   if (details.location !== undefined && typeof details.location !== 'string') fail('invalidTree');
   if (details.locations !== undefined && (!Array.isArray(details.locations) || details.locations.some(location => typeof location !== 'string'))) fail('invalidTree');
-  const key = personNameKey(name);
-  if (tree.people.some(item => item.id !== personId && personNameKey(item.name) === key) || (key !== personNameKey(person.name) && knownPeople.some(item => personNameKey(item) === key))) fail('duplicateName');
   for (const date of [details.birthDate, details.deathDate]) if (date && !isPartialDate(date)) fail('invalidDate');
   if (!datesInOrder(details.birthDate, details.deathDate)) fail('dateOrder');
   if (details.relationshipGender !== undefined && details.relationshipGender !== 'male' && details.relationshipGender !== 'female') fail('invalidTree');
@@ -254,6 +280,7 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
   if (details.birthDate) person.birthDate = details.birthDate;
   if (details.deathDate) person.deathDate = details.deathDate;
   if (details.relationshipGender) person.relationshipGender = details.relationshipGender;
+  if (identityOf(tree, getFamilyMaidenNames(tree), personId) !== identity) assertUnique(tree, personId);
   return tree;
 };
 

@@ -1,13 +1,13 @@
 import React from 'react';
 import { Sparkles } from 'lucide-react';
 import type { Language, Photo } from '../types';
-import { personNameKey } from '../utils/people';
+import { resolveFaceTag, type PeopleIndex, type PhotoPerson } from '../utils/personDirectory';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
 export const isAiMetadata = (photo: Photo, field: 'dateOfPhoto' | 'location' | 'description') =>
   Boolean(photo.aiMetadata?.[field]?.value && photo.aiMetadata[field]?.value === photo[field]);
-export const isAiPerson = (photo: Photo, name: string) =>
-  (photo.faceTags || []).some(tag => tag.aiSuggested && personNameKey(tag.name) === personNameKey(name));
+export const isAiPerson = (photo: Photo, person: PhotoPerson, index: PeopleIndex) =>
+  (photo.faceTags || []).some(tag => tag.aiSuggested && resolveFaceTag(tag, photo, index).key === person.key);
 export const hasAiSuggestions = (photo: Photo) =>
   isAiMetadata(photo, 'dateOfPhoto') || isAiMetadata(photo, 'location') || isAiMetadata(photo, 'description') || (photo.faceTags || []).some(tag => tag.aiSuggested);
 

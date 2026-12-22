@@ -6,20 +6,23 @@ import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { formatPartialDate } from '../utils/partialDates';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
 import { useEscapeKey } from '../hooks/useOverlay';
+import type { PeopleDirectory } from '../utils/personDirectory';
 
 interface PhotoPresentationProps {
   photo: Photo;
+  directory: PeopleDirectory;
   language: Language;
   onClose: () => void;
   onEdit: () => void;
   navigation: PhotoNavigationProps;
 }
 
-export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, language, onClose, onEdit, navigation }) => {
+export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, directory, language, onClose, onEdit, navigation }) => {
   const t = translations[language];
   const displayImage = photo.restoredUrl || photo.originalUrl;
   useEscapeKey(onClose);
   
+  const people = directory.onPhoto(photo);
   const niceDate = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : null;
 
   return (
@@ -111,16 +114,16 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, lan
                 )}
 
                 {/* People */}
-                {photo.people && photo.people.length > 0 && (
+                {people.length > 0 && (
                     <div className="pt-4">
                         <p className="text-xs uppercase tracking-wider text-slate-400 mb-2 font-semibold">{t.inThisMemory}</p>
                         <div className="flex flex-wrap gap-2">
-                            {photo.people.map(p => (
-                                <span key={p} className={`inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full text-sm border ${isAiPerson(photo, p) ? 'border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-white/10 border-white/5'}`}>
-                                    {p}
-                                    {isAiPerson(photo, p) && <AiSuggestionBadge language={language} compact />}
+                            {people.map(person => { const suggested = isAiPerson(photo, person, directory.index); return (
+                                <span key={person.key} className={`inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full text-sm border ${suggested ? 'border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-white/10 border-white/5'}`}>
+                                    {directory.label(person)}
+                                    {suggested && <AiSuggestionBadge language={language} compact />}
                                 </span>
-                            ))}
+                            ); })}
                         </div>
                     </div>
                 )}

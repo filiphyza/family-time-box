@@ -43,6 +43,8 @@
 .ft-node-role { font-size:10px; letter-spacing:.2em; text-transform:uppercase; color:var(--oxblood); }
 .ft-node strong { font-size:13px; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.25; }
 .ft-photo-count { font-size:10px; color:var(--ink-soft); }
+.ft-node-years { font-size:12px; line-height:1.2; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--ink); }
+.ft-namesake { display:flex; flex-direction:column; gap:12px; }
 .ft-canvas-hint { position:absolute; bottom:16px; left:32px; right:32px; width:fit-content; max-width:calc(100% - 64px); padding:8px 12px; border:1px solid var(--hairline); border-radius:3px; color:var(--ink-soft); font-size:10px; background:rgb(var(--rk-paper) / .9); pointer-events:none; }
 .ft-details { grid-column:2; grid-row:2 / 3; position:relative; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:24px 20px; border-left:1px solid var(--ft-border); background:var(--paper); }
 .ft-detail-top { display:flex; flex-direction:column; align-items:flex-start; gap:7px; margin-bottom:22px; }
@@ -219,6 +221,7 @@
   .ft-node strong { font-size:16px; }
   .ft-node .ft-node-role, .ft-node .ft-photo-count { font-size:12px; }
   .ft-node .ft-maiden-name { font-size:13px; }
+  .ft-node .ft-node-years { font-size:14px; }
   /* Same drawer behaviour as tablets for phones held sideways. */
   .ft-workspace { grid-template-columns:minmax(0,1fr); }
   .ft-details { grid-column:1 / 2; position:absolute; z-index:5; top:0; right:0; bottom:0; width:min(340px,calc(100% - 76px)); transform:translateX(100%); visibility:hidden; box-shadow:var(--shadow-float); padding:0 16px 16px; }

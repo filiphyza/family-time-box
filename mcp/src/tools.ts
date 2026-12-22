@@ -275,7 +275,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     inputSchema: {
       person: z.string().describe('Existing person (name or id) the relative attaches to.'),
       relation: z.enum(['parent', 'spouse', 'child']).describe('What "name" is to "person".'),
-      name: z.string().describe('Full name of the relative.'),
+      name: z.string().describe('Full name of the relative, or the id of someone already in the tree (needed when several people share the name).'),
       ...detailsShape,
       ...evidenceShape,
     },

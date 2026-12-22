@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize, Minimize, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tags, Users, X, MapPin } from 'lucide-react';
-import { personNameKey } from '../utils/people';
+import { resolveFaceTag, type PeopleDirectory } from '../utils/personDirectory';
 import { hasThumbnail } from '../utils/thumbnails';
 import { screenImage } from '../utils/screenImage';
 import type { Language, Photo } from '../types';
@@ -25,6 +25,7 @@ const isBackKey = (event: KeyboardEvent) => event.key === 'Escape' || event.key 
 const readPeopleChoice = () => { try { return localStorage.getItem(PEOPLE_KEY) === 'on'; } catch { return false; } };
 
 interface SlideshowProps {
+  directory: PeopleDirectory;
   photos: Photo[]; // the gallery's filtered photos, in gallery order
   language: Language;
   seconds?: number; // time on each photo (Settings › Slideshow)
@@ -42,7 +43,7 @@ const shuffledFrom = (length: number, first: number) => {
 };
 
 /** Full-screen presentation of the filtered gallery: auto-advance, pause, back, forward, shuffle (Rieky Plate). */
-export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
+export const Slideshow: React.FC<SlideshowProps> = ({ photos, directory, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
   const t = translations[language];
   const [order, setOrder] = useState(() => photos.map((_, index) => index));
   const [position, setPosition] = useState(0);
@@ -241,10 +242,10 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
     if (!photo) return null;
     const date = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : '';
     // People named on the photo without a face position are listed under the caption instead.
-    const placed = new Set((photo.faceTags || []).map(tag => personNameKey(tag.name)));
-    const unplaced = (photo.people || []).filter(name => !placed.has(personNameKey(name)));
+    const placed = new Set((photo.faceTags || []).map(tag => resolveFaceTag(tag, photo, directory.index).key));
+    const unplaced = directory.onPhoto(photo).filter(person => !placed.has(person.key)).map(directory.label);
     return { facts: [photo.location?.trim(), date].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
-  }, [photo, language]);
+  }, [photo, language, directory]);
 
   if (!photo) return null;
   const hidden = idle && playing;
@@ -286,7 +287,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, language, seconds 
             {photo.faceTags.map(tag => (
               <li key={tag.id} className="absolute flex -translate-x-1/2 flex-col items-center animate-[rk-fade_.3s_ease-out]" style={{ left: `${tag.x}%`, top: `${tag.y}%` }}>
                 <span aria-hidden="true" className="h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-on-plate bg-plate/40 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
-                <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{tag.name}</span>
+                <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{directory.tagLabel(tag, photo)}</span>
               </li>
             ))}
           </ul>

@@ -3,7 +3,7 @@ import { Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestio
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { emptyFamilyTree, validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
-import { collectArchivePeople, personNameKey, renamePhotoPerson } from '../utils/people';
+import { relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
@@ -24,6 +24,8 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 
 // --- Interfaces ---
 
+export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds'>;
+
 interface StorageAdapter {
   loadFamilyTree(): Promise<FamilyTreeData>;
   saveFamilyTree(tree: FamilyTreeData): Promise<void>;
@@ -41,7 +43,7 @@ interface StorageAdapter {
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void>;
-  savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags'>[]): Promise<void>;
+  savePhotoPeople(changes: PhotoPeople[]): Promise<void>;
   deletePhoto(id: string): Promise<void>;
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
@@ -322,7 +324,7 @@ class FileSystemAdapter implements StorageAdapter {
       catch (error) { try { await writable.abort(); } catch {} throw error; }
   }
 
-  async savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags'>[]): Promise<void> {
+  async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
     if (!changes.length) return;
     if (!this.dirHandle) throw new Error('FileSystem not initialized');
     const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
@@ -331,6 +333,7 @@ class FileSystemAdapter implements StorageAdapter {
       const photo = photos.find(item => item.id === change.id);
       if (!photo) throw new Error('A photo is no longer in this archive.');
       photo.people = change.people; photo.faceTags = change.faceTags;
+      if (change.personIds) photo.personIds = change.personIds; else delete photo.personIds;
     }
     const writer = await handle.createWritable();
     try { await writer.write(JSON.stringify(photos, null, 2)); await writer.close(); }
@@ -562,11 +565,11 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
-  async savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags'>[]): Promise<void> {
+  async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized.');
     for (let index = 0; index < changes.length; index += 450) {
       const batch = writeBatch(this.db);
-      for (const change of changes.slice(index, index + 450)) batch.update(doc(this.db, 'photos', change.id), { people: change.people, faceTags: change.faceTags });
+      for (const change of changes.slice(index, index + 450)) batch.update(doc(this.db, 'photos', change.id), { people: change.people, faceTags: change.faceTags, personIds: change.personIds ?? deleteField() });
       await batch.commit();
     }
   }
@@ -762,10 +765,11 @@ class StorageService {
     return adapter.loadFamilyTree();
   }
 
+  /** Saves the tree and, when names changed or became shared, the photos of those people with it. */
   public async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
     const adapter = this.adapter;
     const value = validateFamilyTree(tree);
-    const write = this.writeQueue.then(() => adapter.saveFamilyTree(value));
+    const write = this.writeQueue.then(async () => this.saveTreeAndTags(adapter, await adapter.loadFamilyTree(), value));
     this.writeQueue = write.catch(() => {});
     return write;
   }
@@ -786,36 +790,37 @@ class StorageService {
   public async savePersonDetails(tree: FamilyTreeData, personId: string): Promise<void> {
     const adapter = this.adapter;
     const next = validateFamilyTree(tree);
-    const updated = next.people.find(person => person.id === personId);
-    if (!updated) throw new FamilyTreeError('invalidTarget');
+    if (!next.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
     const write = this.writeQueue.then(async () => {
-      const previous = (await adapter.loadFamilyTree()).people.find(person => person.id === personId);
-      if (!previous) throw new FamilyTreeError('invalidTarget');
-      if (previous.name === updated.name) { await adapter.saveFamilyTree(next); return; }
-      const photos = await adapter.loadPhotos();
-      try {
-        const oldKey = personNameKey(previous.name), newKey = personNameKey(updated.name);
-        if (oldKey !== newKey && collectArchivePeople(photos).some(name => personNameKey(name) === newKey)) throw new FamilyTreeError('duplicateName');
-        const originals = photos.filter(photo => collectArchivePeople([photo]).some(name => personNameKey(name) === oldKey));
-        const renamed = originals.map(photo => renamePhotoPerson(photo, previous.name, updated.name));
-        try {
-          await adapter.savePhotoPeople(renamed);
-          await adapter.saveFamilyTree(next);
-        } catch (error) {
-          // Keep the old shared name if either the photo metadata or the tree cannot commit.
-          try { await adapter.savePhotoPeople(originals); }
-          catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The person could not be saved and some photo tags could not be restored.'); }
-          throw error;
-        }
-        const cache = this.thumbnailCache(adapter);
-        for (const [id, entry] of cache) cache.set(id, { ...entry, photo: renamePhotoPerson(entry.photo, previous.name, updated.name) });
-      } finally {
-        // Native reads create temporary session URLs; only metadata was needed here.
-        if (adapter instanceof FileSystemAdapter) for (const photo of photos) for (const url of [photo.originalUrl, photo.restoredUrl, photo.thumbnailUrl]) if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
-      }
+      const previous = await adapter.loadFamilyTree();
+      if (!previous.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
+      await this.saveTreeAndTags(adapter, previous, next);
     });
     this.writeQueue = write.catch(() => {});
     return write;
+  }
+
+  private async saveTreeAndTags(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData): Promise<void> {
+    const relink = relinker(previous.people, next.people);
+    if (!relink.needed) { await adapter.saveFamilyTree(next); return; }
+    const photos = await adapter.loadPhotos();
+    try {
+      const originals = photos.filter(photo => relink(photo) !== photo);
+      try {
+        await adapter.savePhotoPeople(originals.map(photo => relink(photo)));
+        await adapter.saveFamilyTree(next);
+      } catch (error) {
+        // Keep the old names if either the photo metadata or the tree cannot commit.
+        try { await adapter.savePhotoPeople(originals); }
+        catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
+        throw error;
+      }
+      const cache = this.thumbnailCache(adapter);
+      for (const [id, entry] of cache) cache.set(id, { ...entry, photo: relink(entry.photo) });
+    } finally {
+      // Native reads create temporary session URLs; only metadata was needed here.
+      if (adapter instanceof FileSystemAdapter) for (const photo of photos) for (const url of [photo.originalUrl, photo.restoredUrl, photo.thumbnailUrl]) if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+    }
   }
 
   public async loadPhotos(): Promise<Photo[]> {

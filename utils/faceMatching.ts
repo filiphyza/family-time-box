@@ -64,7 +64,8 @@ export const buildFaceReferences = (
       if (associations.filter(item => item.faces.includes(face)).length !== 1) continue;
       const tag = association.tag;
       const namedPeople = byName.get(personNameKey(tag.name)) || [];
-      const person = (tag.personId ? byId.get(tag.personId) : undefined) || (namedPeople.length === 1 ? namedPeople[0] : undefined);
+      const chosen = namedPeople.length > 1 ? namedPeople.filter(person => photo.personIds?.includes(person.id)) : namedPeople;
+      const person = (tag.personId ? byId.get(tag.personId) : undefined) || (chosen.length === 1 ? chosen[0] : undefined);
       // A legacy name cannot disambiguate two tree people with identical names.
       if (!person && namedPeople.length > 1) continue;
       const name = normalizePersonName(person?.name || tag.name);

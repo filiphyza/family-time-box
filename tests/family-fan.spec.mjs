@@ -7,7 +7,7 @@ import { familyTreeWithCousins } from './family-tree-fixtures.mjs';
 const source = ts.transpileModule(fs.readFileSync(new URL('../utils/familyFan.ts', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText;
-const { layoutFamilyFan, fanYears, fitFanLabel, fanParents } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { layoutFamilyFan, fitFanLabel, fanParents } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 const known = layout => layout.segments.filter(segment => segment.personId);
 const byPerson = (layout, id) => layout.segments.find(segment => segment.personId === id);
@@ -60,11 +60,7 @@ test('richer lines get more room, missing parents keep a slot, and loops or shar
   expect(fanParents({ ...shared, people: shared.people.map(person => person.id === 'mom' ? { ...person, relationshipGender: 'male' } : person) })('me')).toEqual(['mom', 'dad']);
 });
 
-test('labels show years only and shorten to fit', () => {
-  expect(fanYears('1890-03-02', '1962', 'en')).toBe('1890–1962');
-  expect(fanYears('1989', undefined, 'sk')).toBe('nar. 1989');
-  expect(fanYears(undefined, '1944-02', 'en')).toBe('† 1944');
-  expect(fanYears('--05', undefined, 'en')).toBe('');
+test('labels shorten to fit', () => {
   expect(fitFanLabel('Bartholomew Longname', 60, 12)).toMatch(/…$/);
   expect(fitFanLabel('Ann', 60, 12)).toBe('Ann');
   expect(fitFanLabel('Ann', 5, 12)).toBe('');

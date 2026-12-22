@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Check, Image as ImageIcon, X } from 'lucide-react';
 import type { AvatarCrop, FamilyTreePerson, Language, Photo } from '../types';
-import { personNameKey } from '../utils/people';
+import { personLabel, personNameKey } from '../utils/people';
 import { displaySource, hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
 
@@ -13,8 +13,10 @@ function usePhotoSource(photo?: Photo, fullSize = false) {
   return { source, onError: () => { if (source) setFailed(current => [...current, source]); } };
 }
 
-const defaultCrop = (person: Pick<FamilyTreePerson, 'name'>, photo: Photo): AvatarCrop => {
-  const face = photo.faceTags?.find(tag => personNameKey(tag.name) === personNameKey(person.name) && Number.isFinite(tag.x) && Number.isFinite(tag.y));
+const defaultCrop = (person: Pick<FamilyTreePerson, 'id' | 'name'>, photo: Photo): AvatarCrop => {
+  const named = (photo.faceTags || []).filter(tag => personNameKey(tag.name) === personNameKey(person.name) && Number.isFinite(tag.x) && Number.isFinite(tag.y));
+  // Someone else on the photo may have the same name.
+  const face = named.find(tag => tag.personId === person.id) || named.find(tag => !tag.personId) || named[0];
   return { x: face?.x ?? 50, y: face?.y ?? 50, zoom: face ? 2.5 : 1 };
 };
 const cropStyle = (crop: AvatarCrop, width: number, height: number): React.CSSProperties => {
@@ -25,7 +27,7 @@ const cropStyle = (crop: AvatarCrop, width: number, height: number): React.CSSPr
 };
 
 /** Render a live archive reference, falling back gracefully if a photo is gone. */
-export const PersonAvatar: React.FC<{ person: Pick<FamilyTreePerson, 'name' | 'avatarPhotoId' | 'avatarCrop'>; photo?: Photo; crop?: AvatarCrop }> = ({ person, photo, crop }) => {
+export const PersonAvatar: React.FC<{ person: Pick<FamilyTreePerson, 'id' | 'name' | 'avatarPhotoId' | 'avatarCrop'>; photo?: Photo; crop?: AvatarCrop }> = ({ person, photo, crop }) => {
   const framing = crop || (photo?.id === person.avatarPhotoId ? person.avatarCrop : undefined);
   const { source, onError } = usePhotoSource(photo, Boolean(framing));
   const [imageSize, setImageSize] = useState<{ source: string; width: number; height: number } | null>(null);
@@ -82,7 +84,7 @@ export const PersonAvatarPicker: React.FC<PickerProps> = ({ person, photos, lang
   return <dialog ref={dialog} className="ft-dialog ft-avatar-dialog" aria-labelledby="tree-avatar-title" aria-describedby="tree-avatar-description" aria-busy={saving} onCancel={event => { event.preventDefault(); close(); }}>
     <div className="ft-avatar-dialog-heading">
       <div className="ft-dialog-header"><h2 id="tree-avatar-title">{t.treeChooseAvatar}</h2><button type="button" aria-label={t.close} onClick={close} disabled={saving}><X size={20} /></button></div>
-      <p id="tree-avatar-description">{t.treeAvatarDescription.replace('{name}', person.name)}</p>
+      <p id="tree-avatar-description">{t.treeAvatarDescription.replace('{name}', personLabel(person))}</p>
     </div>
     <div className="ft-avatar-options">
       {editingPhoto ? <div className="ft-avatar-crop-editor">

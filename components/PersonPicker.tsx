@@ -2,21 +2,26 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import type { Language } from '../types';
 import { translations } from '../utils/translations';
-import { canonicalPersonName, normalizePersonName, personNameKey } from '../utils/people';
+import { normalizePersonName, personNameKey } from '../utils/people';
+import type { PersonChoice, PersonRef } from '../utils/personDirectory';
 import { searchMatcher } from '../utils/textSearch';
 
+/** `createNew`: a new person even though the name is already in the family tree. */
+export type PickedPerson = PersonChoice & { createNew?: boolean };
+
 interface PersonPickerProps {
-  knownPeople: string[];
-  excludedPeople?: string[];
+  people: PersonRef[]; // in the order to offer them
+  excludedKeys?: string[]; // person keys
+  allowNamesake?: boolean; // offer a new person with a name that is already in the family tree
   language: Language;
-  onSelect: (name: string) => void;
+  onSelect: (person: PickedPerson) => void;
   label?: string;
   submitLabel?: string;
   autoFocus?: boolean;
   direction?: 'up' | 'down';
 }
 
-export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, excludedPeople = [], language, onSelect, label, submitLabel, autoFocus = false, direction = 'down' }) => {
+export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down' }) => {
   const t = translations[language];
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -25,19 +30,24 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
   const [activeIndex, setActiveIndex] = useState(0);
   const name = normalizePersonName(query);
   const key = personNameKey(name);
-  const alreadySelected = Boolean(name) && excludedPeople.some(person => personNameKey(person) === key);
+  // A bare name shared by people in the tree is no choice: one of those people has to be picked.
+  const treeNames = new Set(people.filter(person => person.personId).map(person => personNameKey(person.name)));
+  const known = people.filter(person => person.personId || !treeNames.has(personNameKey(person.name)));
+  const isExact = (person: PersonRef) => personNameKey(person.name) === key || personNameKey(person.label) === key;
+  const available = known.filter(person => !excludedKeys.includes(person.key));
+  const exact = available.filter(isExact);
+  const alreadySelected = Boolean(name) && !exact.length && known.some(isExact);
   const matches = searchMatcher(name);
-  const existing = knownPeople.filter(person => !excludedPeople.some(excluded => personNameKey(excluded) === personNameKey(person)) && matches(person));
-  const options = existing.map(person => ({ name: person, create: false }));
-  if (name && !alreadySelected && !knownPeople.some(person => personNameKey(person) === key)) options.push({ name, create: true });
+  const options: { key: string; label: string; person: PickedPerson }[] = available.filter(person => matches(person.search))
+    .map(person => ({ key: person.key, label: person.label, person: { name: person.name, ...(person.personId ? { personId: person.personId } : {}) } }));
+  if (name && !known.some(isExact)) options.push({ key: 'create', label: `${t.createPerson}: ${name}`, person: { name } });
+  else if (name && allowNamesake && treeNames.has(key)) options.push({ key: 'create', label: `${t.createNamesake}: ${name}`, person: { name, createNew: true } });
   const highlightedIndex = Math.min(activeIndex, options.length - 1);
 
   useEffect(() => { if (autoFocus) { input.current?.focus(); setOpen(true); } }, [autoFocus]);
 
-  const choose = (value: string) => {
-    const selected = canonicalPersonName(value, knownPeople);
-    if (!selected || excludedPeople.some(person => personNameKey(person) === personNameKey(selected))) return;
-    onSelect(selected);
+  const choose = (person: PickedPerson) => {
+    onSelect(person);
     setQuery('');
     setOpen(false);
     setActiveIndex(0);
@@ -48,7 +58,8 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
       className="relative min-w-0"
       onSubmit={event => {
         event.preventDefault(); event.stopPropagation();
-        if (name && !alreadySelected) choose(name);
+        // Several people with the typed name: the list stays open to pick one of them.
+        if (name && !alreadySelected && exact.length < 2) choose(exact.length ? { name: exact[0].name, personId: exact[0].personId } : { name });
         else { input.current?.focus(); setOpen(true); }
       }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}
@@ -74,7 +85,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
               event.preventDefault(); setOpen(true);
               setActiveIndex(index => Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
             } else if (event.key === 'Enter' && open && highlightedIndex >= 0) {
-              event.preventDefault(); event.stopPropagation(); choose(options[highlightedIndex].name);
+              event.preventDefault(); event.stopPropagation(); choose(options[highlightedIndex].person);
             } else if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
           }}
           className="min-w-0 flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none"
@@ -90,15 +101,15 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
           <ul id={listId} role="listbox" aria-label={t.archivePeople} className="max-h-44 overflow-y-auto py-1">
             {options.map((option, index) => (
               <li
-                id={`${listId}-${index}`} key={personNameKey(option.name)} role="option" aria-selected={index === highlightedIndex}
+                id={`${listId}-${index}`} key={option.key} role="option" aria-selected={index === highlightedIndex}
                 onMouseDown={event => event.preventDefault()}
                 onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => choose(option.name)}
+                onClick={() => choose(option.person)}
                 className={`cursor-pointer px-3 py-2 text-sm break-words ${index === highlightedIndex ? 'bg-slate-700 text-white' : 'text-slate-200 hover:bg-slate-800'}`}
-              >{option.create ? `${t.createPerson}: ${option.name}` : option.name}</li>
+              >{option.label}</li>
             ))}
           </ul>
-          {options.length === 0 && <p className="px-3 pb-3 pt-1 text-xs text-slate-400">{knownPeople.length ? t.allPeopleAdded : t.noArchivePeople}</p>}
+          {options.length === 0 && <p className="px-3 pb-3 pt-1 text-xs text-slate-400">{known.length ? t.allPeopleAdded : t.noArchivePeople}</p>}
         </div>
       )}
     </form>
