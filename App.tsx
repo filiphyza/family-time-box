@@ -18,7 +18,8 @@ import { Search, LayoutGrid, PlusCircle, Play, Users, Filter, MapPin, Settings, 
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
-import { collectArchivePeople, personNameKey, renamePhotoPerson } from './utils/people';
+import { collectArchivePeople } from './utils/people';
+import { createPeopleDirectory, idKey, relinker, relinkPersonKey } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations, locationKey } from './utils/locations';
 import { displaySource } from './utils/thumbnails';
@@ -307,7 +308,7 @@ const App: React.FC = () => {
     if (previous && previous.originalUrl === updated.originalUrl) {
       updated = { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex };
       const metadataChanged = previous.dateOfPhoto !== updated.dateOfPhoto || previous.location !== updated.location;
-      const facesChanged = JSON.stringify(previous.faceTags) !== JSON.stringify(updated.faceTags) || JSON.stringify(previous.people) !== JSON.stringify(updated.people);
+      const facesChanged = JSON.stringify(previous.faceTags) !== JSON.stringify(updated.faceTags) || JSON.stringify(previous.people) !== JSON.stringify(updated.people) || JSON.stringify(previous.personIds) !== JSON.stringify(updated.personIds);
       if (updated.autoSuggestions && (metadataChanged || facesChanged)) updated.autoSuggestions = { ...updated.autoSuggestions,
         ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false } : {}) };
       if (metadataChanged && updated.aiMetadata) {
@@ -441,6 +442,9 @@ const App: React.FC = () => {
       setSelectedPhoto(photo);
   };
 
+  // Who is in the tree and on which photos; names are shown and compared through this.
+  const directory = useMemo(() => createPeopleDirectory(familyTree, photos, language), [familyTree, photos, language]);
+
   const filteredPhotos = useMemo(() => {
     let result = photos;
 
@@ -451,8 +455,8 @@ const App: React.FC = () => {
 
     // Several people or places: a photo matches when it has any of them.
     if (filters.people.length) {
-      const keys = new Set(filters.people.map(personNameKey));
-      result = result.filter(p => collectArchivePeople([p]).some(person => keys.has(personNameKey(person))));
+      const keys = new Set(filters.people);
+      result = result.filter(p => directory.onPhoto(p).some(person => keys.has(person.key)));
     }
 
     if (filters.locations.length) {
@@ -473,7 +477,7 @@ const App: React.FC = () => {
     const sortedResult = [...result].sort(comparePhotoDates);
 
     return sortedResult;
-  }, [photos, filters]);
+  }, [photos, filters, directory]);
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
@@ -494,18 +498,35 @@ const App: React.FC = () => {
   };
   const getCurrentPhoto = (id: string) => replacingPhotoIds.current.has(id) || deletedPhotoIds.current.has(id) ? undefined : photosRef.current.find(photo => photo.id === id);
 
-  const uniquePeople = useMemo(() => collectArchivePeople([
-    ...photos,
-    { people: (familyTree?.people || []).map(person => person.name), faceTags: [] },
-  ]), [photos, familyTree]);
+  const peopleOptions = useMemo(() => {
+    const options = directory.people.map(person => ({ value: person.key, label: person.label, search: person.search }));
+    // A chosen name that is no longer on any photo can still be unticked.
+    const missing = filters.people.filter(key => !options.some(option => option.value === key));
+    return [...missing.map(key => ({ value: key, label: key.replace(/^\w+:/, '') })), ...options];
+  }, [directory, filters.people]);
 
-  const handleTreeSave = async (next: FamilyTreeData) => {
+  // Storage updated the photos of renamed people and of names that became shared; show the same here.
+  const saveTree = async (next: FamilyTreeData, save: () => Promise<void>) => {
+    const previous = familyTree?.people || [];
     setTreeSaving(true);
     try {
-      await storageService.saveFamilyTree(next);
+      await save();
+      const relink = relinker(previous, next.people);
+      if (relink.needed) {
+        photosRef.current = photosRef.current.map(relink);
+        for (const [id, photo] of committedPhotos.current) committedPhotos.current.set(id, relink(photo));
+        setPhotos(current => current.map(relink));
+        setSelectedPhoto(current => current && relink(current));
+      }
+      setFilters(current => {
+        const people = [...new Set(current.people.map(key => relinkPersonKey(key, previous, next.people)))];
+        return people.length === current.people.length && people.every((key, position) => key === current.people[position]) ? current : { ...current, people };
+      });
       setFamilyTree(next);
     } finally { setTreeSaving(false); }
   };
+  const handleTreeSave = (next: FamilyTreeData) => saveTree(next, () => storageService.saveFamilyTree(next));
+  const handlePersonSave = (next: FamilyTreeData, personId: string) => saveTree(next, () => storageService.savePersonDetails(next, personId));
 
   // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
   const handleTreeSuggestion = async (suggestion: FamilyTreeSuggestion, confirm: boolean) => {
@@ -519,37 +540,18 @@ const App: React.FC = () => {
     setTreeSuggestions(remaining);
   };
 
-  const handlePersonSave = async (next: FamilyTreeData, personId: string) => {
-    const previous = familyTree?.people.find(person => person.id === personId);
-    const updated = next.people.find(person => person.id === personId);
-    setTreeSaving(true);
-    try {
-      await storageService.savePersonDetails(next, personId);
-      if (previous && updated && previous.name !== updated.name) {
-        setPhotos(current => current.map(photo => renamePhotoPerson(photo, previous.name, updated.name)));
-        setSelectedPhoto(current => current && renamePhotoPerson(current, previous.name, updated.name));
-        setFilters(current => current.people.some(name => personNameKey(name) === personNameKey(previous.name)) ? { ...current, people: current.people.map(name => personNameKey(name) === personNameKey(previous.name) ? updated.name : name) } : current);
-      }
-      setFamilyTree(next);
-    } finally { setTreeSaving(false); }
-  };
-
-  const uniqueLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
+  const locationOptions = useMemo(() => collectArchiveLocations(photos).map(place => ({ value: place, label: place })), [photos]);
 
   // People filter shortcuts from the family tree, seen from its starting person; members are filter options.
   const familyGroups = useMemo(() => {
     if (!familyTree) return [];
-    const optionByKey = new Map(uniquePeople.map(name => [personNameKey(name), name]));
     const { groups, spouseGender } = getFamilyGroups(familyTree);
     const labels = {
       all: t.familyGroupAll, mother: t.familyGroupMother, father: t.familyGroupFather, own: t.familyGroupOwn,
       spouse: spouseGender === 'female' ? t.familyGroupWife : spouseGender === 'male' ? t.familyGroupHusband : t.familyGroupPartner,
     };
-    return groups.map(group => ({
-      label: labels[group.key],
-      members: [...new Set(group.members.map(name => optionByKey.get(personNameKey(name))).filter((name): name is string => Boolean(name)))],
-    })).filter(group => group.members.length > 0);
-  }, [familyTree, uniquePeople, t]);
+    return groups.map(group => ({ label: labels[group.key], members: group.members.map(idKey) }));
+  }, [familyTree, t]);
 
   const recognition = useBackgroundFaceRecognition({
     photos,
@@ -620,9 +622,9 @@ const App: React.FC = () => {
   const galleryMeta = useMemo(() => {
     const years = filteredPhotos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
     const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
-    const peopleTotal = familyTree?.people.length || uniquePeople.length;
+    const peopleTotal = familyTree?.people.length || directory.people.length;
     return [`${filteredPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
-  }, [filteredPhotos, familyTree, uniquePeople, t]);
+  }, [filteredPhotos, familyTree, directory, t]);
 
 
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
@@ -633,10 +635,10 @@ const App: React.FC = () => {
   const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0);
   const filterSelects = (
     <>
-      <MultiFilter label={t.allPeople} icon={Users} options={uniquePeople} selected={filters.people}
+      <MultiFilter label={t.allPeople} icon={Users} options={peopleOptions} selected={filters.people}
         onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
         groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
-      <MultiFilter label={t.allPlaces} icon={MapPin} options={uniqueLocations} selected={filters.locations}
+      <MultiFilter label={t.allPlaces} icon={MapPin} options={locationOptions} selected={filters.locations}
         onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
         searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
       <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
@@ -748,7 +750,7 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : familyTree ? (
-            <FamilyTree tree={familyTree} knownPeople={uniquePeople} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} suggestions={treeSuggestions} onSuggestion={handleTreeSuggestion} />
+            <FamilyTree tree={familyTree} directory={directory} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} suggestions={treeSuggestions} onSuggestion={handleTreeSuggestion} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'upload' ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -836,6 +838,7 @@ const App: React.FC = () => {
                   photos={filteredPhotos}
                   onPhotoClick={handlePhotoClick}
                   language={language}
+                  peopleLabels={photo => directory.onPhoto(photo).map(directory.label)}
                 />
             )}
             </div>
@@ -896,8 +899,7 @@ const App: React.FC = () => {
                     onShowJobs={() => setShowJobs(true)}
                     jobsOpen={showJobs}
                     onSimilarityJobChange={setSimilarityJob}
-                    knownPeople={uniquePeople}
-                    descriptionPeople={familyTree?.people || []}
+                    directory={directory}
                     saveError={photoSaveErrors[selectedPhoto.id] ? t.photoSaveFailed : null}
                     navigation={navigation}
                     onView={() => setIsEditing(false)}
@@ -909,6 +911,7 @@ const App: React.FC = () => {
                 <PhotoPresentation
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
+                    directory={directory}
                     language={language}
                     onClose={() => setSelectedPhoto(null)}
                     onEdit={() => setIsEditing(true)}
@@ -919,7 +922,7 @@ const App: React.FC = () => {
       )}
       {slideshowIds && (
         <Slideshow photos={slideshowIds.map(id => photosById.get(id)).filter((photo): photo is Photo => Boolean(photo))}
-          language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
+          directory={directory} language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
         waitingForArchive={isLoading || indexesLoading || archiveBlocked} onClose={() => setShowJobs(false)} />}

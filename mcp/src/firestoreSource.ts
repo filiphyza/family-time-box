@@ -65,7 +65,7 @@ export const decodeFirestoreFields = (fields: Record<string, FirestoreValue> | u
  * while it is not yet migrated.
  */
 export const PHOTO_FIELDS = [
-  'id', 'fileName', 'uploadDate', 'description', 'location', 'people', 'tags', 'faceTags', 'dateOfPhoto',
+  'id', 'fileName', 'uploadDate', 'description', 'location', 'people', 'personIds', 'tags', 'faceTags', 'dateOfPhoto',
   'originalUrl', 'originalRevision', 'restoredUrl', 'thumbnailUrl', 'thumbnailSource', 'aiMetadata',
   'autoSuggestions', 'faceRecognition',
 ];

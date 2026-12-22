@@ -15,35 +15,42 @@ export const collectArchivePeople = (photos: Pick<Photo, 'people' | 'faceTags'>[
   return [...names.values()].sort((a, b) => a.localeCompare(b));
 };
 
-export const canonicalPersonName = (value: string, existing: string[]): string => {
-  const name = normalizePersonName(value);
-  return existing.find(candidate => personNameKey(candidate) === personNameKey(name)) || name;
+const yearOf = (value?: string) => /^\d{4}/.exec(value || '')?.[0] || '';
+
+/** Years of birth and death as shown after every name: "(1890 - 1962)", "(1989 - )", "(? - 1944)", or nothing. */
+export const lifeYears = (person: { birthDate?: string; deathDate?: string }): string => {
+  const birth = yearOf(person.birthDate), death = yearOf(person.deathDate);
+  return birth || death ? `(${birth || '?'} - ${death})` : '';
 };
 
-// Rename the shared identity without changing face positions, photo data, or unrelated tags.
-export const renamePhotoPerson = (photo: Photo, previous: string, next: string): Photo => {
-  const oldKey = personNameKey(previous);
-  if (!collectArchivePeople([photo]).some(name => personNameKey(name) === oldKey)) return photo;
-  const seen = new Set<string>();
-  const people = (photo.people || []).map(name => personNameKey(name) === oldKey ? next : name).filter(name => {
-    const key = personNameKey(name);
-    if (seen.has(key)) return false;
-    seen.add(key); return true;
-  });
-  return { ...photo, people, faceTags: (photo.faceTags || []).map(tag => personNameKey(tag.name) === oldKey ? { ...tag, name: next } : tag) };
+/** A name without years typed into it, e.g. "Ján Hyža (1843)", when they repeat the known ones. */
+export const nameWithoutYears = (person: { name: string; birthDate?: string; deathDate?: string }): string => {
+  const known = [yearOf(person.birthDate), yearOf(person.deathDate)].filter(Boolean);
+  if (!known.length) return person.name;
+  return normalizePersonName(person.name.replace(/\([\s\d*†?–-]+\)/g, part => {
+    const years = part.match(/\d{4}/g) || [];
+    return years.length && years.every(year => known.includes(year)) ? ' ' : part;
+  })) || person.name;
 };
 
+/** How the app writes a person's name wherever it is shown. */
+export const personLabel = (person: { name: string; birthDate?: string; deathDate?: string }): string =>
+  [nameWithoutYears(person), lifeYears(person)].filter(Boolean).join(' ');
 
 export interface PersonNameParts { firstName: string; lastName: string }
 export const composePersonName = (firstName: string, lastName: string): string => normalizePersonName(`${firstName} ${lastName}`);
 export const getPersonNameParts = (person: Pick<FamilyTreePerson, 'name' | 'firstName' | 'lastName'>): PersonNameParts => {
   if (person.firstName !== undefined && person.lastName !== undefined) return { firstName: normalizePersonName(person.firstName), lastName: normalizePersonName(person.lastName) };
   // Existing archives have a single name. Keep their display names unchanged and let the user correct the split.
-  const parts = normalizePersonName(person.name).split(' ');
-  return parts.length > 1 ? { firstName: parts.slice(0, -1).join(' '), lastName: parts[parts.length - 1] } : { firstName: parts[0], lastName: '' };
+  // Years typed after the name ("Ján Hyža (1843)") stay with the last name.
+  const [, name, years = ''] = /^(.*?)( \([\s\d*†?–-]+\))?$/.exec(normalizePersonName(person.name))!;
+  const parts = name.split(' ');
+  return parts.length > 1 ? { firstName: parts.slice(0, -1).join(' '), lastName: parts[parts.length - 1] + years } : { firstName: parts[0] + years, lastName: '' };
 };
 
 export interface MaidenNameInfo { value: string; inheritedValue: string; inherited: boolean; display: string; fatherName?: string }
+/** A last name without years typed after it: those belong to one person, not to the family. */
+export const familyName = (person: FamilyTreePerson) => getPersonNameParts(person).lastName.replace(/ ?\([\s\d*†?–-]+\)$/, '');
 export const getFamilyMaidenNames = (tree: FamilyTreeData): Map<string, MaidenNameInfo> => {
   const people = new Map(tree.people.map(person => [person.id, person]));
   const parentFamilies = new Map(tree.families.flatMap(family => family.childIds.map(id => [id, family] as const)));
@@ -51,11 +58,11 @@ export const getFamilyMaidenNames = (tree: FamilyTreeData): Map<string, MaidenNa
     const fathers = (parentFamilies.get(person.id)?.parentIds || []).map(id => people.get(id)).filter(parent => parent?.relationshipGender === 'male');
     // Parent roles are currently expressed by relationship titles. Do not guess from names or parent order.
     const father = fathers.length === 1 ? fathers[0] : undefined;
-    const inheritedValue = father ? getPersonNameParts(father).lastName : '';
+    const inheritedValue = father ? familyName(father) : '';
     const inherited = person.maidenName === undefined;
     const value = inherited ? inheritedValue : normalizePersonName(person.maidenName);
-    const display = value && personNameKey(value) !== personNameKey(getPersonNameParts(person).lastName) ? value : '';
-    return [person.id, { value, inheritedValue, inherited, display, ...(father ? { fatherName: father.name } : {}) }];
+    const display = value && personNameKey(value) !== personNameKey(familyName(person)) ? value : '';
+    return [person.id, { value, inheritedValue, inherited, display, ...(father ? { fatherName: personLabel(father) } : {}) }];
   }));
 };
 

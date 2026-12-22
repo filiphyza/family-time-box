@@ -3,9 +3,11 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, Search, type LucideIcon } from 'lucide-react';
 import { searchMatcher } from '../utils/textSearch';
 
+export interface FilterOption { value: string; label: string; search?: string } // `search`: text to find it by, when it is more than the label
+
 interface MultiFilterProps {
   label: string; // shown when nothing is chosen, e.g. "All people"; also the control's accessible name
-  options: string[];
+  options: FilterOption[]; // in the order to list them
   selected: string[];
   onChange: (selected: string[]) => void;
   icon: LucideIcon;
@@ -28,14 +30,15 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
   useEffect(() => { if (!open) setQuery(''); }, [open]);
   const matches = searchMatcher(query);
   const shownGroups = groups.filter(group => matches(group.label));
-  const shownOptions = options.filter(option => matches(option));
+  const shownOptions = options.filter(option => matches(option.search ?? option.label));
+  const labelOf = (value: string) => options.find(option => option.value === value)?.label ?? value;
   const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const listId = useId();
   // A choice that is exactly one group is summarised by the group's name.
   const matchingGroup = selected.length > 1 ? groups.find(group => sameSet(selected, group.members)) : undefined;
-  const summary = selected.length === 0 ? label : matchingGroup ? matchingGroup.label : selected.length === 1 ? selected[0] : `${selected[0]} +${selected.length - 1}`;
+  const summary = selected.length === 0 ? label : matchingGroup ? matchingGroup.label : selected.length === 1 ? labelOf(selected[0]) : `${labelOf(selected[0])} +${selected.length - 1}`;
 
   // Close on a click elsewhere or Escape (focus returns to the button).
   useEffect(() => {
@@ -76,7 +79,7 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
   return (
     <div ref={root} className="relative w-full lg:w-auto">
       <button type="button" aria-label={label} aria-expanded={open} aria-controls={listId} onClick={() => setOpen(value => !value)}
-        title={selected.length > 1 ? selected.join(', ') : undefined}
+        title={selected.length > 1 ? selected.map(labelOf).join(', ') : undefined}
         className={`flex h-10 w-full items-center gap-2 rounded border bg-paper pl-3 pr-2.5 text-left text-sm text-ink focus:border-oxblood focus:outline-none lg:h-9 lg:w-[180px] ${selected.length ? 'border-ink' : 'border-edge'}`}>
         <Icon size={14} strokeWidth={1.5} className="shrink-0 text-ink-soft" aria-hidden="true" />
         <span className={`min-w-0 flex-1 truncate ${selected.length ? 'font-semibold' : ''}`}>{summary}</span>
@@ -95,7 +98,7 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
             {/* Focused at once only with a mouse or keyboard: on a phone it would raise the on-screen keyboard. */}
             <input type="search" aria-label={searchLabel} placeholder={searchLabel} autoComplete="off" autoFocus={window.matchMedia('(pointer: fine)').matches}
               value={query} onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => { if (event.key === 'Enter' && query.trim() && shownOptions.length) { event.preventDefault(); toggle(shownOptions[0]); } }}
+              onKeyDown={event => { if (event.key === 'Enter' && query.trim() && shownOptions.length) { event.preventDefault(); toggle(shownOptions[0].value); } }}
               className="h-9 w-full rounded border border-edge bg-paper pl-8 pr-2 text-sm text-ink placeholder:text-ink-soft focus:border-oxblood focus:outline-none" />
           </div>}
           <div className="max-h-[min(25rem,60vh)] overflow-y-auto py-1">
@@ -120,12 +123,12 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
             {options.length === 0 && <p className="px-3 py-2 text-sm text-ink-soft">{emptyLabel}</p>}
             {options.length > 0 && !shownOptions.length && !shownGroups.length && <p role="status" className="px-3 py-2 text-sm text-ink-soft">{noMatchesLabel}</p>}
             {shownOptions.map(option => {
-              const checked = selected.includes(option);
+              const checked = selected.includes(option.value);
               return (
-                <label key={option} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-vellum">
-                  <input type="checkbox" checked={checked} onChange={() => toggle(option)}
+                <label key={option.value} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-vellum">
+                  <input type="checkbox" checked={checked} onChange={() => toggle(option.value)}
                     className="h-4 w-4 shrink-0 cursor-pointer accent-[rgb(var(--rk-action))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oxblood" />
-                  <span className="min-w-0 truncate">{option}</span>
+                  <span className="min-w-0 break-words leading-snug">{option.label}</span>
                 </label>
               );
             })}

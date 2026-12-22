@@ -60,6 +60,8 @@ export interface Photo {
   description: string;
   location?: string;
   people: string[];
+  personIds?: string[]; // Tree ids of people chosen for this photo; they tell people with the same name apart.
+  taggedAt?: Record<string, number>; // When a person (by person key) was last put on this photo by hand.
   tags: string[];
   faceTags: FaceTag[]; // Spatial tags
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
@@ -76,7 +78,7 @@ export interface Photo {
 
 export interface FilterState {
   searchTerm: string;
-  people: string[]; // photos with any of these people (empty: everyone)
+  people: string[]; // person keys (utils/personDirectory): photos with any of these people (empty: everyone)
   locations: string[]; // photos taken at any of these places (empty: everywhere)
   startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
@@ -157,6 +159,7 @@ export interface FamilyTreeSuggestion {
   personId: string; // relative: the existing person the relative attaches to; details: the person to complete.
   relation?: 'parent' | 'spouse' | 'child'; // relative only: what `name` is to `personId`.
   name?: string; // relative only: full name of the relative, new or already in the tree.
+  relativeId?: string; // relative only: which person already in the tree, when several share the name.
   details?: FamilyTreeSuggestionDetails;
   reason?: string;
   sourcePhotoIds?: string[];

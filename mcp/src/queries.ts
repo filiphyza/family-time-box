@@ -1,6 +1,7 @@
 import type { FaceTag, FamilyTreeData, FamilyTreePerson } from '../../types';
 import { getFamilyRelationshipLabels } from '../../utils/familyRelationships';
-import { getFamilyMaidenNames, personNameKey } from '../../utils/people';
+import { getFamilyMaidenNames, personLabel, personNameKey } from '../../utils/people';
+import { indexPeople, nameKey, idKey, resolveFaceTag, resolvePhotoPeople, type PhotoPerson } from '../../utils/personDirectory';
 import { getPersonLocations } from '../../utils/familyTree';
 import { isPartialDate } from '../../utils/partialDates';
 import { comparePhotoDates } from '../../utils/photoDates';
@@ -71,25 +72,40 @@ export interface PersonResolver {
   byId: Map<string, FamilyTreePerson>;
   find(reference: string): FamilyTreePerson | undefined;
   photoIsOf(photo: ArchivePhoto, person: { id?: string; name: string }, includeSuggested?: boolean): boolean;
+  /** Everyone on the photo with their tree ids; people who share a name stay apart. */
+  peopleOn(photo: ArchivePhoto, includeSuggested?: boolean): PhotoPerson[];
+  faceOf(tag: FaceTag, photo: ArchivePhoto): PhotoPerson;
 }
 
 export const personResolver = (tree: FamilyTreeData): PersonResolver => {
-  const byId = new Map(tree.people.map(person => [person.id, person]));
-  const byName = new Map(tree.people.map(person => [personNameKey(person.name), person]));
-  const byFolded = new Map(tree.people.map(person => [fold(person.name), person]));
+  const index = indexPeople(tree.people);
+  const { byId } = index;
+  const only = (matches: FamilyTreePerson[], reference: string) => {
+    if (matches.length > 1) throw new Error(`Several people match "${reference}": ${matches.map(person => `${personLabel(person)} [id ${person.id}]`).join('; ')}. Use the id of the one you mean.`);
+    return matches[0];
+  };
+  const confirmed = new WeakMap<ArchivePhoto, PhotoPerson[]>(), all = new WeakMap<ArchivePhoto, PhotoPerson[]>();
+  const peopleOn = (photo: ArchivePhoto, includeSuggested = false) => {
+    const cache = includeSuggested ? all : confirmed;
+    let people = cache.get(photo);
+    if (!people) {
+      people = resolvePhotoPeople(includeSuggested ? photo
+        : { people: confirmedPeople(photo), personIds: photo.personIds, faceTags: photo.faceTags.filter(tag => !suggestedFaceTag(tag)) }, index);
+      cache.set(photo, people);
+    }
+    return people;
+  };
   return {
-    tree, byId,
+    tree, byId, peopleOn,
+    faceOf: (tag, photo) => resolveFaceTag(tag, photo, index),
     find(reference) {
       const value = reference.trim();
-      return byId.get(value) || byName.get(personNameKey(value)) || byFolded.get(fold(value));
+      return byId.get(value) || only(index.byName.get(personNameKey(value)) || [], value)
+        || only(tree.people.filter(person => fold(person.name) === fold(value) || fold(personLabel(person)) === fold(value)), value);
     },
     photoIsOf(photo, person, includeSuggested = false) {
-      const key = personNameKey(person.name);
-      const tags = photo.faceTags.filter(tag => includeSuggested || !suggestedFaceTag(tag));
-      if (person.id && tags.some(tag => tag.personId === person.id)) return true;
-      if (tags.some(tag => personNameKey(tag.name) === key)) return true;
-      const names = includeSuggested ? photo.people : confirmedPeople(photo);
-      return names.some(name => personNameKey(name) === key);
+      const key = person.id ? idKey(person.id) : nameKey(person.name);
+      return peopleOn(photo, includeSuggested).some(item => item.key === key);
     },
   };
 };
@@ -196,8 +212,8 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
 export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
   const resolver = personResolver(tree);
   const faceTag = (tag: FaceTag) => {
-    const person = (tag.personId && resolver.byId.get(tag.personId)) || resolver.find(tag.name);
-    return { name: tag.name, ...(person ? { personId: person.id } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
+    const { personId } = resolver.faceOf(tag, photo);
+    return { name: tag.name, ...(personId ? { personId } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
   };
   const suggestedField = (field: SuggestableField) => {
     if (!isSuggestedValue(photo, field)) return undefined;
@@ -221,10 +237,7 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     date: confirmedValue(photo, 'dateOfPhoto') || 'unknown',
     location: confirmedValue(photo, 'location') || null,
     description: confirmedValue(photo, 'description') || null,
-    people: confirmedPeople(photo).map(name => {
-      const person = resolver.find(name);
-      return person ? { name, personId: person.id } : { name };
-    }),
+    people: resolver.peopleOn(photo).map(({ name, personId }) => personId ? { name, personId } : { name }),
     faceTags: named.map(faceTag),
     ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),
     ...(unnamedFaces.length ? { facesWithoutTag: unnamedFaces } : {}),
@@ -266,7 +279,9 @@ const lifeSpan = (person: FamilyTreePerson) => ({
 
 const photoCounts = (photos: ArchivePhoto[], tree: FamilyTreeData) => {
   const resolver = personResolver(tree);
-  return new Map(tree.people.map(person => [person.id, photos.filter(photo => resolver.photoIsOf(photo, person)).length]));
+  const counts = new Map(tree.people.map(person => [person.id, 0]));
+  for (const photo of photos) for (const { personId } of resolver.peopleOn(photo)) if (personId) counts.set(personId, counts.get(personId)! + 1);
+  return counts;
 };
 
 export const listPeople = (photos: ArchivePhoto[], tree: FamilyTreeData, options: { query?: string } = {}) => {
@@ -285,11 +300,10 @@ export const listPeople = (photos: ArchivePhoto[], tree: FamilyTreeData, options
     .sort((a, b) => b.photoCount - a.photoCount || a.name.localeCompare(b.name));
 
   // Names tagged on photos that have no card in the family tree.
-  const known = new Set(tree.people.map(person => personNameKey(person.name)));
+  const resolver = personResolver(tree);
   const untracked = new Map<string, { name: string; photoCount: number }>();
-  for (const photo of photos) for (const name of confirmedPeople(photo)) {
-    const key = personNameKey(name);
-    if (known.has(key) || (query && !fold(name).includes(query))) continue;
+  for (const photo of photos) for (const { key, name, personId } of resolver.peopleOn(photo)) {
+    if (personId || (query && !fold(name).includes(query))) continue;
     const entry = untracked.get(key) || { name, photoCount: 0 };
     entry.photoCount++;
     untracked.set(key, entry);

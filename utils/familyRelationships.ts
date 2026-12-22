@@ -281,10 +281,9 @@ export interface FamilyGroup { key: FamilyGroupKey; members: string[] } // membe
 export function getFamilyGroups(tree: FamilyTreeData): { groups: FamilyGroup[]; spouseGender?: 'male' | 'female' } {
   const people = new Map(tree.people.map(person => [person.id, person]));
   const rootId = tree.rootId && people.has(tree.rootId) ? tree.rootId : null;
-  const name = (id: string) => people.get(id)!.name;
   const groups: FamilyGroup[] = [];
   const add = (key: FamilyGroupKey, ids: Iterable<string>) => {
-    const members = [...new Set([...ids].filter(id => people.has(id)))].map(name).filter(Boolean);
+    const members = [...new Set([...ids].filter(id => people.has(id)))];
     if (members.length) groups.push({ key, members });
   };
   add('all', people.keys());

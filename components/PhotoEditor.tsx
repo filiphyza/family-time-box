@@ -9,7 +9,8 @@ import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
-import { canonicalPersonName, personNameKey, getPhotoDescriptionPeople } from '../utils/people';
+import { normalizePersonName, personNameKey } from '../utils/people';
+import { addPhotoPerson, captionContext, choiceKey, idKey, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
@@ -27,14 +28,13 @@ interface PhotoEditorProps {
   onView: () => void;
   navigation: PhotoNavigationProps;
   getCurrentPhoto: (id: string) => Photo | undefined;
-  knownPeople: string[];
+  directory: PeopleDirectory;
   archivePhotos: Photo[];
   familyPeople: FamilyTreePerson[];
   recognition: ReturnType<typeof useBackgroundFaceRecognition>;
   onShowJobs: () => void;
   jobsOpen: boolean;
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
-  descriptionPeople?: Pick<FamilyTreePerson, 'name' | 'descriptionName'>[];
   saveError?: string | null;
   onUpdate: (updatedPhoto: Photo) => void;
   onDelete: (id: string) => Promise<void>;
@@ -43,7 +43,7 @@ interface PhotoEditorProps {
   onShowFaceTagsChange: (show: boolean) => void;
 }
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, knownPeople, descriptionPeople = [], saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange }) => {
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -109,14 +109,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
   const handleAutoAnalyze = async () => {
      setIsAnalyzing(true);
+     const caption = captionContext(photo, directory.index);
      try {
          const analysis = await AiService.analyzePhoto(
              photo.originalUrl, 
-             photo.faceTags,
+             caption.faceTags,
              photo.dateOfPhoto,
              photo.location,
              language,
-             getPhotoDescriptionPeople(photo, descriptionPeople)
+             caption.people
          );
          
          // Use safe checks
@@ -199,38 +200,41 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     });
   };
 
-  const saveFaceTag = (value: string, point: { x: number; y: number }, personId?: string) => {
+  // The spelling the archive already uses, and the person in the tree when the name means just one.
+  const knownPerson = (choice: PersonChoice): PersonChoice => {
+    const known = directory.people.filter(person => choice.personId ? person.personId === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
+    return known.length === 1 ? { name: known[0].name, ...(known[0].personId ? { personId: known[0].personId } : {}) } : { ...choice, name: normalizePersonName(choice.name) };
+  };
+  const saveFaceTag = (choice: PersonChoice, point: { x: number; y: number }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const currentPeople = current.people || [];
-    const name = canonicalPersonName(value, [...currentPeople, ...knownPeople]);
-    if (!name) return;
-    const linkedPerson = familyPeople.find(person => person.id === personId) || familyPeople.find(person => personNameKey(person.name) === personNameKey(name));
-    const tag: FaceTag = { id: crypto.randomUUID(), name, x: point.x, y: point.y, ...(linkedPerson ? { personId: linkedPerson.id } : {}) };
-    onUpdate({ ...current, ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}), faceTags: [...(current.faceTags || []), tag],
-      people: currentPeople.some(person => personNameKey(person) === personNameKey(name)) ? currentPeople : [...currentPeople, name] });
+    const person = knownPerson(choice);
+    if (!person.name) return;
+    const tag: FaceTag = { id: crypto.randomUUID(), name: person.name, x: point.x, y: point.y, ...(person.personId ? { personId: person.personId } : {}) };
+    onUpdate({ ...addPhotoPerson(current, person), ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}), faceTags: [...(current.faceTags || []), tag] });
     setPendingTag(null);
   };
-  const confirmPendingTag = (value: string) => {
-    if (pendingTag) saveFaceTag(value, pendingTag);
+  const confirmPendingTag = (choice: PersonChoice) => {
+    if (pendingTag) saveFaceTag(choice, pendingTag);
   };
   const removeFaceTag = (id: string) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const removed = (current.faceTags || []).find(tag => tag.id === id);
     const faceTags = (current.faceTags || []).filter(tag => tag.id !== id);
+    const namesake = removed && resolvePhotoPeople(current, directory.index).some(person => personNameKey(person.name) === personNameKey(removed.name) && person.key !== resolveFaceTag(removed, current, directory.index).key);
     onUpdate({ ...current, faceTags,
-      ...(removed?.aiSuggested && removed.aiAddedPerson && !faceTags.some(tag => personNameKey(tag.name) === personNameKey(removed.name))
+      ...(removed?.aiSuggested && removed.aiAddedPerson && !namesake && !faceTags.some(tag => personNameKey(tag.name) === personNameKey(removed.name))
         ? { people: current.people.filter(name => personNameKey(name) !== personNameKey(removed.name)) } : {}),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const confirmAiName = (name: string) => {
+  const confirmAiName = (person: PhotoPerson) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    onUpdate({ ...current,
+    onUpdate({ ...addPhotoPerson(current, person),
       faceTags: current.faceTags.map(tag => {
-        if (personNameKey(tag.name) !== personNameKey(name)) return tag;
+        if (resolveFaceTag(tag, current, directory.index).key !== person.key) return tag;
         const confirmed = { ...tag }; delete confirmed.aiSuggested; delete confirmed.aiAddedPerson; delete confirmed.suggestedBy; return confirmed;
       }),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
@@ -246,22 +250,19 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
   // --- Sidebar Logic ---
 
-  const addPerson = (value: string) => {
+  const addPerson = (choice: PersonChoice) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const currentPeople = current.people || [];
-    const name = canonicalPersonName(value, [...currentPeople, ...knownPeople]);
-    if (!name || currentPeople.some(person => personNameKey(person) === personNameKey(name))) return;
-    onUpdate({ ...current, people: [...currentPeople, name],
+    const person = knownPerson(choice);
+    if (!person.name || directory.onPhoto(current).some(item => item.key === choiceKey(person))) return;
+    onUpdate({ ...addPhotoPerson(current, person),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const removePerson = (p: string) => {
+  const removePerson = (person: PhotoPerson) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const currentPeople = current.people || [];
-    const updated = { ...current, people: currentPeople.filter(person => personNameKey(person) !== personNameKey(p)),
-      faceTags: (current.faceTags || []).filter(tag => personNameKey(tag.name) !== personNameKey(p)),
+    const updated = { ...removePhotoPerson(current, person.key, directory.index),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) };
     onUpdate(updated);
   };
@@ -288,6 +289,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
   const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
   const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences) })) || [];
+  const matchLabel = (match: PersonChoice) => directory.label({ key: match.personId ? idKey(match.personId) : nameKey(match.name), name: match.name });
+  const peopleOnPhoto = directory.onPhoto(photo);
   const hasFaceData = archivePhotos.some(item => Boolean(item.faceRecognition));
 
   useEffect(() => { setPendingTag(null); setDismissedFaces([]); }, [activeImage, photo.id, recognitionResult]);
@@ -365,9 +368,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                          
                          {/* Label */}
                          <div className={`absolute top-4 left-1/2 -translate-x-1/2 bg-black/80 text-white text-xs px-2 py-1 rounded whitespace-nowrap transition-opacity flex items-center gap-2 pointer-events-auto ${tag.aiSuggested ? 'opacity-100 border border-dashed border-violet-400' : 'opacity-0 group-hover:opacity-100'}`}>
-                            {tag.name}
+                            {directory.tagLabel(tag, photo)}
                             {tag.aiSuggested && <AiSuggestionBadge language={language} compact />}
-                            <button aria-label={`${ai.removeFace}: ${tag.name}`} type="button" onClick={(e) => { e.stopPropagation(); removeFaceTag(tag.id); }} className="hover:text-red-400">
+                            <button aria-label={`${ai.removeFace}: ${directory.tagLabel(tag, photo)}`} type="button" onClick={(e) => { e.stopPropagation(); removeFaceTag(tag.id); }} className="hover:text-red-400">
                                 <X size={10} />
                             </button>
                          </div>
@@ -383,7 +386,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   <p className="text-sm font-medium text-white">{t.whoIsThis}</p>
                   <button type="button" onClick={() => setPendingTag(null)} aria-label={t.cancelTag} className="rounded p-1 text-slate-300 hover:text-white"><X size={16} /></button>
                 </div>
-                <PersonPicker key={`${pendingTag.x}-${pendingTag.y}`} knownPeople={knownPeople} language={language} label={t.whoIsThis} submitLabel={t.tagPerson} onSelect={confirmPendingTag} autoFocus direction="up" />
+                <PersonPicker key={`${pendingTag.x}-${pendingTag.y}`} people={directory.people} language={language} label={t.whoIsThis} submitLabel={t.tagPerson} onSelect={confirmPendingTag} autoFocus direction="up" />
                 {pendingTag.detectionId && <button type="button" className="mt-2 text-xs text-slate-400 hover:text-white" onClick={() => {
                   setDismissedFaces(ids => [...ids, pendingTag.detectionId!]);
                   setPendingTag(null);
@@ -525,10 +528,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 {faceSuggestions.map(({ face, match }, index) => <div key={face.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-800 p-2 text-xs">
                   <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
                     setViewOriginal(true); startTagging(); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
-                  }}>{t.detectedFace} {index + 1}{match ? ` · ${match.name}` : ` · ${t.recognitionUnknown}`}</button>
-                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${match.name}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
+                  }}>{t.detectedFace} {index + 1}{match ? ` · ${matchLabel(match)}` : ` · ${t.recognitionUnknown}`}</button>
+                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${matchLabel(match)}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
                     const current = getCurrentPhoto(photo.id);
-                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match.name, { x: face.x + face.width / 2, y: face.y + face.height / 2 }, match.personId); }
+                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match, { x: face.x + face.width / 2, y: face.y + face.height / 2 }); }
                   }}>{t.confirmRecognition}</button>}
                 </div>)}
               </>}
@@ -636,15 +639,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             <div className="space-y-2">
                 <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.people}</label>
                 <div className="flex flex-wrap gap-2 mb-2">
-                    {(photo.people || []).map(p => (
-                        <span key={p} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${isAiPerson(photo, p) ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-slate-700 text-slate-200'}`}>
-                            {p}
-                            {isAiPerson(photo, p) && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${p}`} onClick={() => confirmAiName(p)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
-                            <button aria-label={`${t.removePerson}: ${p}`} onClick={() => removePerson(p)} className="hover:text-red-400" type="button"><X size={12}/></button>
+                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person); return (
+                        <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-slate-700 text-slate-200'}`}>
+                            {label}
+                            {suggested && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
+                            <button aria-label={`${t.removePerson}: ${label}`} onClick={() => removePerson(person)} className="hover:text-red-400" type="button"><X size={12}/></button>
                         </span>
-                    ))}
+                    ); })}
                 </div>
-                <PersonPicker knownPeople={knownPeople} excludedPeople={photo.people || []} language={language} onSelect={addPerson} />
+                <PersonPicker people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
                 <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
             </div>
         </div>

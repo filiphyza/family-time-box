@@ -4,9 +4,11 @@ import type { AvatarCrop, FamilyTreeData, FamilyTreeSuggestion, Language, Photo 
 import { addFamilyMember, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
-import { collectArchivePeople, personNameKey, getFamilyMaidenNames } from '../utils/people';
+import { familyName, getFamilyMaidenNames, lifeYears, nameWithoutYears, personLabel, personNameKey } from '../utils/people';
+import { idKey, type PeopleDirectory } from '../utils/personDirectory';
+import { isPartialDate } from '../utils/partialDates';
 import { translations } from '../utils/translations';
-import { PersonPicker } from './PersonPicker';
+import { PersonPicker, type PickedPerson } from './PersonPicker';
 import { PersonDetailsEditor, DeleteFamilyMember } from './PersonDetailsEditor';
 import { PersonAvatar, PersonAvatarPicker } from './PersonAvatar';
 import { FamilyFan, fanLineageClass } from './FamilyFan';
@@ -26,7 +28,7 @@ const savedChartView = (): ChartView => { try { return localStorage.getItem(CHAR
 const FAN_FOCUS_WIDTH = 120, FAN_FOCUS_HEIGHT = 60;
 interface Props {
   tree: FamilyTreeData;
-  knownPeople: string[];
+  directory: PeopleDirectory;
   photos: Photo[];
   language: Language;
   onSave: (tree: FamilyTreeData) => Promise<void>;
@@ -48,7 +50,7 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, language, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -59,6 +61,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(0);
   const [relation, setRelation] = useState<Relation | null>(null);
+  // A new person whose name is taken: their year of birth is asked for.
+  const [namesake, setNamesake] = useState<{ name: string; year: string } | null>(null);
   const [avatarPersonId, setAvatarPersonId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -128,21 +132,13 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const parentFamily = tree.families.find(family => family.childIds.includes(selected?.id));
   const ownFamily = tree.families.find(family => family.parentIds.includes(selected?.id));
   const spouse = ownFamily?.parentIds.map(id => people.get(id)).find(person => person.id !== selected?.id);
-  const photosByPerson = useMemo(() => {
-    const tagged = new Map<string, Photo[]>();
-    for (const photo of photos) for (const name of collectArchivePeople([photo])) {
-      const key = personNameKey(name);
-      if (!tagged.has(key)) tagged.set(key, []);
-      tagged.get(key)!.push(photo);
-    }
-    return tagged;
-  }, [photos]);
-  const photoCounts = useMemo(() => new Map([...photosByPerson].map(([key, items]) => [key, items.length])), [photosByPerson]);
-  const avatarPhotoFor = (person: FamilyTreeData['people'][number]) => photosByPerson.get(personNameKey(person.name))?.find(photo => photo.id === person.avatarPhotoId);
+  const photosOf = (personId: string): Photo[] => directory.photosByPerson.get(idKey(personId)) || [];
+  const rankedPeople = useMemo(() => directory.people.map(person => people.get(person.personId)).filter(Boolean), [directory, people]);
+  const avatarPhotoFor = (person: FamilyTreeData['people'][number]) => photosOf(person.id).find(photo => photo.id === person.avatarPhotoId);
   const avatarPerson = people.get(avatarPersonId);
   const saveAvatar = async (photoId: string | null, crop?: AvatarCrop) => {
     if (saveLock.current || !avatarPerson) throw new Error('Avatar save is unavailable.');
-    if (photoId !== null && !photosByPerson.get(personNameKey(avatarPerson.name))?.some(photo => photo.id === photoId)) throw new Error('The tagged photo is no longer available.');
+    if (photoId !== null && !photosOf(avatarPerson.id).some(photo => photo.id === photoId)) throw new Error('The tagged photo is no longer available.');
     const next = { ...tree, people: tree.people.map(person => {
       if (person.id !== avatarPerson.id) return person;
       const { avatarPhotoId, avatarCrop, ...rest } = person;
@@ -157,7 +153,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
 
   const savePerson = async (details: FamilyTreePersonDetails) => {
     if (saveLock.current || !selected) throw new Error('A person is already being saved.');
-    const next = updateFamilyMember(tree, selected.id, details, knownPeople);
+    const next = updateFamilyMember(tree, selected.id, details);
     saveLock.current = true; setSaving(true);
     try { await onPersonSave(next, selected.id); }
     finally { saveLock.current = false; setSaving(false); }
@@ -270,7 +266,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   };
   // Grandparents' surnames name the four coloured lines of the fan (parents' sides when grandparents are unknown).
   const fanLegend = useMemo(() => {
-    const surname = (id: string) => { const person = people.get(id); return person?.lastName?.trim() || person?.name.trim().split(/\s+/).slice(-1)[0] || ''; };
+    const surname = (id: string) => { const person = people.get(id); return person ? familyName(person) || person.name : ''; };
     const lines = fanLayout.segments.filter(segment => segment.generation === 2 && segment.personId).map(segment => [segment.lineage, surname(segment.personId!)] as [FanLineage, string]);
     if (lines.length) return lines;
     return fanLayout.segments.filter(segment => segment.generation === 1 && segment.personId)
@@ -307,20 +303,21 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   }, [relation]);
 
   const relationOpener = useRef<HTMLElement | null>(null);
-  const openRelation = (next: Relation) => { relationOpener.current = document.activeElement as HTMLElement | null; setError(null); setRelation(next); };
+  const openRelation = (next: Relation) => { relationOpener.current = document.activeElement as HTMLElement | null; setError(null); setNamesake(null); setRelation(next); };
   const closeRelation = () => {
     if (saveLock.current) return;
-    setRelation(null); setError(null);
+    setRelation(null); setError(null); setNamesake(null);
     // Give focus back to the button that opened the dialog.
     requestAnimationFrame(() => { if (relationOpener.current?.isConnected) relationOpener.current.focus({ preventScroll: true }); });
   };
-  const commit = async (name: string, action: Relation) => {
+  const commit = async (choice: PickedPerson, action: Relation, birthDate?: string) => {
     if (saveLock.current) return;
     setError(null);
     let next: FamilyTreeData;
-    try { next = addFamilyMember(tree, name, action); }
+    try { next = addFamilyMember(tree, choice.name, action, { personId: choice.personId, createNew: choice.createNew, birthDate }); }
     catch (cause) {
       const code = (cause as { code?: keyof typeof t.treeErrors }).code;
+      if (code === 'duplicateName' && !birthDate) { setNamesake({ name: choice.name, year: '' }); return; }
       setError(code && t.treeErrors[code] || t.treeInvalidRelation);
       return;
     }
@@ -328,16 +325,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     setSaving(true);
     try {
       await onSave(next);
-      const added = next.people.find(person => personNameKey(person.name) === personNameKey(name));
+      const added = next.people.find(person => !people.has(person.id)) || next.people.find(person => choice.personId ? person.id === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
       if (added) { focusAfterSave.current = added.id; setSelectedId(added.id); }
-      setRelation(null);
+      setRelation(null); setNamesake(null);
     } catch { setError(t.treeSaveFailed); }
     finally { saveLock.current = false; setSaving(false); }
   };
+  const labelOf = (id?: string | null) => { const person = people.get(id); return person ? personLabel(person) : ''; };
   const relationTitle = relation?.type === 'parent' ? t.treeAddParent : relation?.type === 'spouse' ? t.treeAddSpouse : t.treeAddChild;
   const relationNames = relation?.familyId
-    ? tree.families.find(family => family.id === relation.familyId)?.parentIds.map(id => people.get(id)?.name).join(' & ')
-    : people.get(relation?.personId)?.name;
+    ? tree.families.find(family => family.id === relation.familyId)?.parentIds.map(labelOf).join(' & ')
+    : labelOf(relation?.personId);
   const endPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     pointers.current.delete(event.pointerId);
     if (cardPress.current?.pointerId === event.pointerId) cardPress.current = null;
@@ -425,7 +423,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-  const personLink = (id: string) => <button key={id} type="button" className="ft-person-link" aria-label={`${language === 'sk' ? 'Prejsť na' : 'Go to'} ${people.get(id)?.name}`} onClick={() => goTo(id)}>{people.get(id)?.name}</button>;
+  const personLink = (id: string) => <button key={id} type="button" className="ft-person-link" aria-label={`${language === 'sk' ? 'Prejsť na' : 'Go to'} ${people.get(id)?.name}`} onClick={() => goTo(id)}>{labelOf(id)}</button>;
 
   const heading = (
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
@@ -446,7 +444,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
         <div className="ft-empty">
           <div className="ft-empty-symbol"><GitBranch size={38} strokeWidth={1.4} /></div>
           <h2>{t.treeStart}</h2><p>{t.treeStartDescription}</p>
-          <fieldset disabled={saving} className="ft-start-picker"><PersonPicker knownPeople={knownPeople} language={language} label={t.treeYourName} submitLabel={t.treeStartButton} onSelect={name => commit(name, { type: 'self' })} /></fieldset>
+          <fieldset disabled={saving} className="ft-start-picker"><PersonPicker people={directory.people} language={language} label={t.treeYourName} submitLabel={t.treeStartButton} onSelect={person => commit(person, { type: 'self' })} /></fieldset>
           <p className="ft-empty-note">{t.treeSharedPeople}</p>
           {error && <p role="alert" className="ft-error">{error}</p>}
           {saving && <p role="status">{t.treeSaving}</p>}
@@ -457,7 +455,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
           onScroll={event => { if (event.target === event.currentTarget) event.currentTarget.scrollTo(0, 0); }}>
           <div className="ft-subheader">
             {heading}
-            <TreeSearch people={tree.people} maidenNames={maidenNames} relationshipLabels={relationshipLabels} language={language} onSelect={findPerson} />
+            <TreeSearch people={rankedPeople} maidenNames={maidenNames} relationshipLabels={relationshipLabels} language={language} onSelect={findPerson} />
             <div className="ft-toolbar" role="toolbar" aria-label={t.familyTree}>
               <div className="ft-zoom-controls">
                 <button type="button" aria-label={t.treeZoomOut} title={t.treeZoomOut} disabled={view.scale <= 0.01} onClick={() => zoom(1 / 1.2)}><Minus size={17} /></button>
@@ -534,7 +532,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                 else if (event.key === '0' || event.key === 'Home') { event.preventDefault(); centerRoot(); }
               }}>
               <div className="ft-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
-                {chartView === 'fan' ? <FamilyFan tree={tree} layout={fanLayout} selectedId={selected?.id} language={language} disabled={saving} relationshipLabels={relationshipLabels}
+                {chartView === 'fan' ? <FamilyFan tree={tree} layout={fanLayout} selectedId={selected?.id} disabled={saving} relationshipLabels={relationshipLabels}
                   selectLabel={t.treeSelect} addParentLabel={t.treeFanAddParent}
                   onSelect={id => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; openDetails(id); }}
                   onAddParent={childId => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(childId); openRelation({ type: 'parent', personId: childId }); }}
@@ -553,13 +551,14 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                   const person = people.get(node.id);
                   const isRoot = node.id === tree.rootId;
                   const maidenName = maidenNames.get(node.id)?.display;
-                  const accessibleDescription = [relationshipLabels.get(node.id), maidenName ? `${t.treeMaidenName}: ${maidenName}` : ''].filter(Boolean).join(' · ');
-                  const count = photoCounts.get(personNameKey(person.name)) || 0;
+                  const years = lifeYears(person);
+                  const accessibleDescription = [relationshipLabels.get(node.id), years, maidenName ? `${t.treeMaidenName}: ${maidenName}` : ''].filter(Boolean).join(' · ');
+                  const count = photosOf(person.id).length;
                   return <button key={node.id} type="button" className={`ft-node ft-branch-${branches.get(node.id) ?? 'none'} ${selected?.id === node.id ? 'ft-node-selected' : ''} ${isRoot ? 'ft-node-root' : ''}`} aria-label={`${t.treeSelect} ${person.name}`} aria-pressed={selected?.id === node.id} aria-description={accessibleDescription} disabled={saving} data-person-id={node.id}
                     onClick={event => { const dragged = cardDragged.current && event.detail > 0; cardDragged.current = false; if (dragged) return; openDetails(node.id); }} onFocus={() => { if (document.activeElement?.matches(':focus-visible')) centerPerson(node.id); }}
                     style={{ left: node.x, top: node.y, width: TREE_NODE_WIDTH, height: TREE_NODE_HEIGHT }}>
                     <span className="ft-avatar"><PersonAvatar person={person} photo={avatarPhotoFor(person)} /></span>
-                    <span className="ft-node-content"><span className="ft-node-role" title={relationshipLabels.get(node.id)}>{relationshipLabels.get(node.id)}</span><strong>{person.name}</strong>{maidenName && <span className="ft-maiden-name" aria-label={`${t.treeMaidenName}: ${maidenName}`} title={`${t.treeMaidenName}: ${maidenName}`}>({maidenName})</span>}<span className="ft-photo-count">{count} {t.treePhotos}</span></span>
+                    <span className="ft-node-content"><span className="ft-node-role" title={relationshipLabels.get(node.id)}>{relationshipLabels.get(node.id)}</span><strong>{nameWithoutYears(person)}</strong>{years && <span className="ft-node-years">{years}</span>}{maidenName && <span className="ft-maiden-name" aria-label={`${t.treeMaidenName}: ${maidenName}`} title={`${t.treeMaidenName}: ${maidenName}`}>({maidenName})</span>}<span className="ft-photo-count">{count} {t.treePhotos}</span></span>
                   </button>;
                 })}
                 </>}
@@ -584,7 +583,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                   <PersonAvatar person={selected} photo={avatarPhotoFor(selected)} />
                   <span className="ft-avatar-camera" aria-hidden="true"><Camera size={13} /></span>
                 </button>
-                <span className="ft-node-role">{relationshipLabels.get(selected.id)}</span><h2>{selected.name}</h2>{maidenNames.get(selected.id)?.display && <p className="ft-detail-maiden">{t.treeMaidenName}: {maidenNames.get(selected.id)!.display}</p>}<p>{photoCounts.get(personNameKey(selected.name)) || 0} {t.treePhotos}</p>
+                <span className="ft-node-role">{relationshipLabels.get(selected.id)}</span><h2>{personLabel(selected)}</h2>{maidenNames.get(selected.id)?.display && <p className="ft-detail-maiden">{t.treeMaidenName}: {maidenNames.get(selected.id)!.display}</p>}<p>{photosOf(selected.id).length} {t.treePhotos}</p>
               </div>
             </div>
             <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={maidenNames.get(selected.id)!} language={language} disabled={saving} onSave={savePerson} />
@@ -595,7 +594,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
             <div className="ft-detail-section"><h3>{t.treeSpouse}</h3>
               {spouse ? personLink(spouse.id) : <><p>{t.treeNoSpouse}</p><button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'spouse', personId: selected.id })}><Heart size={15} />{t.treeAddSpouse}</button></>}
             </div>
-            {ownFamily?.parentIds.length === 2 && <div className="ft-detail-section"><h3>{t.treeCouple}</h3><p className="ft-couple-names">{ownFamily.parentIds.map(id => people.get(id)?.name).join(' & ')}</p>
+            {ownFamily?.parentIds.length === 2 && <div className="ft-detail-section"><h3>{t.treeCouple}</h3><p className="ft-couple-names">{ownFamily.parentIds.map(labelOf).join(' & ')}</p>
               <h3 className="ft-children-heading">{t.treeChildren}</h3>
               {ownFamily.childIds.length ? <div className="ft-name-list">{ownFamily.childIds.map(personLink)}</div> : <p>{t.treeNoChildren}</p>}
               <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation({ type: 'child', familyId: ownFamily.id })}><UserPlus size={16} />{t.treeAddChild}</button>
@@ -605,12 +604,20 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
           </aside>}
         </div>
       )}
-      {avatarPerson && <PersonAvatarPicker person={avatarPerson} photos={photosByPerson.get(personNameKey(avatarPerson.name)) || []} language={language} onSelect={saveAvatar} onClose={() => setAvatarPersonId(null)} />}
+      {avatarPerson && <PersonAvatarPicker person={avatarPerson} photos={photosOf(avatarPerson.id)} language={language} onSelect={saveAvatar} onClose={() => setAvatarPersonId(null)} />}
       {relation && <dialog ref={dialog} className="ft-dialog" aria-labelledby="tree-dialog-title" aria-describedby="tree-dialog-description" onCancel={event => { event.preventDefault(); closeRelation(); }}>
         <div className="ft-dialog-header"><h2 id="tree-dialog-title">{relationTitle}</h2><button type="button" onClick={closeRelation} disabled={saving} aria-label={t.close}><X size={20} /></button></div>
         <p className="ft-dialog-context">{t.treeRelationFor}: <strong>{relationNames}</strong></p>
         <p id="tree-dialog-description">{t.treeSharedPeople}</p>
-        <fieldset disabled={saving}><PersonPicker knownPeople={knownPeople} language={language} onSelect={name => commit(name, relation)} autoFocus /></fieldset>
+        <fieldset disabled={saving}>{namesake ? <form className="ft-namesake" onSubmit={event => {
+          event.preventDefault();
+          if (isPartialDate(namesake.year)) void commit({ name: namesake.name, createNew: true }, relation, namesake.year);
+          else setError(t.treeErrors.invalidDate);
+        }}>
+          <p role="status">{t.treeNamesakeHelp.replace('{name}', namesake.name)}</p>
+          <label className="ft-edit-label">{t.treeNamesakeYear}<input type="text" inputMode="numeric" maxLength={4} required autoFocus value={namesake.year} onChange={event => setNamesake({ ...namesake, year: event.target.value.trim() })} /></label>
+          <button type="submit" className="ft-action ft-action-primary"><UserPlus size={16} />{t.addPerson}</button>
+        </form> : <PersonPicker people={directory.people} language={language} onSelect={person => commit(person, relation)} allowNamesake autoFocus />}</fieldset>
         {error && <p role="alert" className="ft-error">{error}</p>}
         {saving && <p role="status">{t.treeSaving}</p>}
         <button type="button" className="ft-cancel" disabled={saving} onClick={closeRelation}>{t.treeCancel}</button>

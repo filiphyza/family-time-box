@@ -2,11 +2,11 @@ import React, { useId, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import type { FamilyTreePerson, Language } from '../types';
 import { foldText, searchMatcher } from '../utils/textSearch';
-import { fanYears } from '../utils/familyFan';
+import { personLabel } from '../utils/people';
 import { translations } from '../utils/translations';
 
 interface Props {
-  people: FamilyTreePerson[];
+  people: FamilyTreePerson[]; // most relevant first
   maidenNames: Map<string, { display: string }>;
   relationshipLabels: Map<string, string>;
   language: Language;
@@ -27,7 +27,7 @@ export const TreeSearch: React.FC<Props> = ({ people, maidenNames, relationshipL
     const matches = searchMatcher(query);
     return people
       .filter(person => matches(person.name, maidenNames.get(person.id)?.display, person.descriptionName, person.birthDate?.slice(0, 4), person.deathDate?.slice(0, 4)))
-      .sort((a, b) => Number(foldText(b.name).startsWith(start)) - Number(foldText(a.name).startsWith(start)) || a.name.localeCompare(b.name));
+      .sort((a, b) => Number(foldText(b.name).startsWith(start)) - Number(foldText(a.name).startsWith(start)));
   }, [people, maidenNames, query]);
   const active = Math.min(activeIndex, results.length - 1);
   const showList = open && Boolean(query.trim());
@@ -59,10 +59,10 @@ export const TreeSearch: React.FC<Props> = ({ people, maidenNames, relationshipL
         <ul id={listId} role="listbox" aria-label={t.treeSearch}>
           {results.map((person, index) => {
             const maidenName = maidenNames.get(person.id)?.display;
-            const facts = [maidenName && `${t.treeMaidenName}: ${maidenName}`, fanYears(person.birthDate, person.deathDate, language), relationshipLabels.get(person.id)].filter(Boolean).join(' · ');
+            const facts = [maidenName && `${t.treeMaidenName}: ${maidenName}`, relationshipLabels.get(person.id)].filter(Boolean).join(' · ');
             return <li key={person.id} id={`${listId}-${index}`} role="option" aria-selected={index === active}
               onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(person.id)}>
-              <strong>{person.name}</strong>{facts && <span>{facts}</span>}
+              <strong>{personLabel(person)}</strong>{facts && <span>{facts}</span>}
             </li>;
           })}
         </ul>

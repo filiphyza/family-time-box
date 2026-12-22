@@ -94,7 +94,7 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags'>[]): Promise<void> {
+  async savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds'>[]): Promise<void> {
     if (!changes.length) return;
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
@@ -106,7 +106,8 @@ export class BrowserPhotoStorage {
         request.onsuccess = () => {
           try {
             if (!request.result) throw new Error('A photo is no longer in this archive.');
-            store.put({ ...request.result, people: change.people, faceTags: change.faceTags });
+            const { personIds, ...photo } = request.result;
+            store.put({ ...photo, people: change.people, faceTags: change.faceTags, ...(change.personIds ? { personIds: change.personIds } : {}) });
           } catch (error) { failure = error; transaction.abort(); }
         };
       }

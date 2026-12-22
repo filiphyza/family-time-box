@@ -173,7 +173,7 @@ describe('suggestion tools against Firestore', () => {
   it('queues tree suggestions in their own document and leaves the tree alone', async () => {
     const treeBefore = firestore.get('archive/familyTree');
     const first = (await call('suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová', birthDate: '1993-06-12', reason: 'Wedding photo' })).data;
-    expect(first).toMatchObject({ saved: true, summary: { title: 'Add Veronika Hyžová as spouse of Filip Hyža' } });
+    expect(first).toMatchObject({ saved: true, summary: { title: 'Add Veronika Hyžová as spouse of Filip Hyža (1989 - )' } });
     const creation = firestore.requests.find(request => request.method === 'PATCH')!;
     expect(new URL(creation.url).searchParams.get('currentDocument.exists')).toBe('false');
 

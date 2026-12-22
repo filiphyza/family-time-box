@@ -3,7 +3,7 @@ import { Pencil, Save, Trash2, Info, X } from 'lucide-react';
 import type { FamilyTreePerson, Language } from '../types';
 import { getPersonLocations, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { partialDateDraft, serializePartialDate, formatPartialDate, type PartialDateDraft, type DatePrecision } from '../utils/partialDates';
-import { getPersonNameParts, type MaidenNameInfo } from '../utils/people';
+import { getPersonNameParts, personLabel, type MaidenNameInfo } from '../utils/people';
 import { translations } from '../utils/translations';
 
 const personError = (error: unknown, language: Language) => {
@@ -164,7 +164,7 @@ const DeleteConfirmation: React.FC<Omit<DeleteProps, 'disabled' | 'canDelete'> &
   }, []);
   return <dialog ref={dialog} className="ft-dialog ft-delete-dialog" aria-labelledby="tree-delete-title" aria-describedby="tree-delete-description" onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}>
     <div className="ft-dialog-header"><h2 id="tree-delete-title">{t.treeDeletePerson}</h2><button type="button" aria-label={t.close} disabled={saving} onClick={onClose}><X size={20} /></button></div>
-    <p id="tree-delete-description">{t.treeDeletePersonConfirm.replace('{name}', person.name)}</p>
+    <p id="tree-delete-description">{t.treeDeletePersonConfirm.replace('{name}', personLabel(person))}</p>
     {resetsRoot && <p>{t.treeDeleteRootHint}</p>}
     {error && <p role="alert" className="ft-error">{error}</p>}
     {saving && <p role="status">{t.treePersonDeleting}</p>}

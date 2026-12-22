@@ -121,16 +121,6 @@ export function layoutFamilyFan(tree: FamilyTreeData, maxGenerations = FAN_MAX_G
   return { segments, centerRadius: FAN_CENTER_RADIUS, radius, generations };
 }
 
-/** Lifespan in years only, as on a printed wheel: "1890–1962", "b. 1989", "† 1944". */
-export function fanYears(birthDate: string | undefined, deathDate: string | undefined, language: 'en' | 'sk') {
-  const year = (value?: string) => /^\d{4}/.exec(value || '')?.[0] || '';
-  const birth = year(birthDate), death = year(deathDate);
-  if (birth && death) return `${birth}–${death}`;
-  if (birth) return `${language === 'sk' ? 'nar.' : 'b.'} ${birth}`;
-  if (death) return `† ${death}`;
-  return '';
-}
-
 /** Rough text fitting for SVG labels without measuring: about half an em per character. */
 export function fitFanLabel(text: string, length: number, fontSize: number) {
   const max = Math.floor(length / (fontSize * 0.52));

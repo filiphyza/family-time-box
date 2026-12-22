@@ -10,16 +10,17 @@ interface PhotoCardProps {
   photo: Photo;
   onClick: (photo: Photo) => void;
   language: Language;
+  people: string[]; // as shown: with years
   /** Width / height of the print; the grid sizes the tile from it. */
   aspect: number;
   onAspect?: (photoId: string, aspect: number) => void;
 }
 
 /** One print in the justified PhotoGrid (Rieky v2): uncropped, captioned only when there is something to say. */
-export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, aspect, onAspect }) => {
+export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
-  const label = photo.description || [photo.dateOfPhoto && formatPartialDate(photo.dateOfPhoto, language), photo.people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
+  const label = photo.description || [photo.dateOfPhoto && formatPartialDate(photo.dateOfPhoto, language), people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
   return (
     <button
       type="button"

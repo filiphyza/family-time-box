@@ -1,12 +1,12 @@
 import React from 'react';
-import type { FamilyTreeData, FamilyTreePerson, Language } from '../types';
-import { fanArcPath, fanPoint, fanYears, fitFanLabel, type FanLayout, type FanLineage, type FanSegment } from '../utils/familyFan';
+import type { FamilyTreeData, FamilyTreePerson } from '../types';
+import { lifeYears, nameWithoutYears, personLabel } from '../utils/people';
+import { fanArcPath, fanPoint, fitFanLabel, type FanLayout, type FanLineage, type FanSegment } from '../utils/familyFan';
 
 interface Props {
   tree: FamilyTreeData;
   layout: FanLayout;
   selectedId?: string;
-  language: Language;
   disabled?: boolean;
   relationshipLabels: Map<string, string>;
   selectLabel: string; // "Select"
@@ -49,7 +49,7 @@ function SegmentLabel({ segment, name, years }: { segment: FanSegment; name: str
   </g>;
 }
 
-export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, language, disabled, relationshipLabels, selectLabel, addParentLabel, onSelect, onAddParent, onFocusPerson }) => {
+export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, disabled, relationshipLabels, selectLabel, addParentLabel, onSelect, onAddParent, onFocusPerson }) => {
   const people = new Map<string, FamilyTreePerson>(tree.people.map(person => [person.id, person]));
   const root = tree.rootId ? people.get(tree.rootId) : undefined;
   if (!root) return null;
@@ -60,8 +60,8 @@ export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, language,
     action();
   };
   const focus = (id: string) => { if (document.activeElement?.matches(':focus-visible')) onFocusPerson(id); };
-  const rootYears = fanYears(root.birthDate, root.deathDate, language);
-  const rootLines = root.firstName && root.lastName ? [root.firstName, root.lastName] : [root.name];
+  const rootYears = lifeYears(root);
+  const rootLines = root.firstName && root.lastName ? [root.firstName, nameWithoutYears({ ...root, name: root.lastName })] : [nameWithoutYears(root)];
   return (
     <svg className="ft-fan" width={size * 2} height={size * 2} viewBox={`${-size} ${-size} ${size * 2} ${size * 2}`} style={{ left: -size, top: -size }} data-testid="family-fan" data-generations={layout.generations}>
       <g role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-label={`${selectLabel} ${root.name}`} aria-pressed={selectedId === root.id}
@@ -76,7 +76,7 @@ export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, language,
         const lineage = fanLineageClass(segment.lineage);
         if (!segment.personId) {
           const child = people.get(segment.childId);
-          const label = addParentLabel.replace('{name}', child?.name || '');
+          const label = addParentLabel.replace('{name}', child ? personLabel(child) : '');
           const arcLength = (segment.innerRadius + segment.outerRadius) / 2 * (segment.endAngle - segment.startAngle);
           const mark = fanPoint((segment.innerRadius + segment.outerRadius) / 2, (segment.startAngle + segment.endAngle) / 2);
           return <g key={segment.key} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-label={label} title={label}
@@ -88,16 +88,16 @@ export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, language,
           </g>;
         }
         const person = people.get(segment.personId)!;
-        const years = fanYears(person.birthDate, person.deathDate, language);
+        const years = lifeYears(person);
         const relationship = relationshipLabels.get(person.id);
         return <g key={segment.key} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-pressed={selectedId === person.id}
           aria-label={`${selectLabel} ${person.name}`} aria-description={[relationship, years].filter(Boolean).join(' · ')}
           className={`ft-fan-seg ${lineage} ${selectedId === person.id ? 'ft-fan-selected' : ''}`} style={{ '--fan-depth': segment.generation } as React.CSSProperties}
           data-fan-target="" data-person-id={person.id} data-fan-key={segment.key} data-generation={segment.generation}
           onClick={() => !disabled && onSelect(person.id)} onKeyDown={event => !disabled && activate(event, () => onSelect(person.id))} onFocus={() => focus(person.id)}>
-          <title>{[person.name, years, relationship].filter(Boolean).join(' · ')}</title>
+          <title>{[personLabel(person), relationship].filter(Boolean).join(' · ')}</title>
           <path className="ft-fan-cell" d={segment.path} />
-          <SegmentLabel segment={segment} name={person.name} years={years} />
+          <SegmentLabel segment={segment} name={nameWithoutYears(person)} years={years} />
         </g>;
       })}
       {/* The outline of the chosen person is drawn last so neighbouring cells never cover it. */}

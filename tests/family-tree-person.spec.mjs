@@ -86,7 +86,7 @@ for (const storageType of ['local', 'filesystem']) test(`drawer edits keep share
   await form.getByRole('button', { name: 'Save person', exact: true }).click();
   await expect(form).toHaveCount(0);
   const drawer = page.locator('#family-tree-details');
-  await expect(drawer.getByRole('heading', { name: 'Anna Nováková', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('heading', { name: 'Anna Nováková (1984 - 2020)', exact: true })).toBeVisible();
   await expect(drawer.locator('dl')).toContainText('Bratislava, Slovakia');
   await expect(drawer.locator('dl')).toContainText('Prague, Czechia');
   await expect(drawer.locator('dl')).toContainText('1984');
@@ -147,7 +147,7 @@ test('full and month-only dates work on mobile, and cancel discards a draft', as
   await drawer.getByRole('textbox', { name: 'Location 1', exact: true }).fill('Discarded location');
   await page.keyboard.press('Escape');
   await expect(drawer.getByRole('form')).toHaveCount(0);
-  await expect(drawer.getByRole('heading', { name: 'Anna', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('heading', { name: 'Anna (? - 2020)', exact: true })).toBeVisible();
   const unchanged = (await stored(page)).tree.people.find(item => item.id === person.id);
   expect(unchanged.name).toBe('Anna');
   expect(unchanged).not.toHaveProperty('location');
@@ -162,9 +162,7 @@ test('duplicate names, impossible dates, and death before birth are rejected', a
   const name = form.getByRole('textbox', { name: 'First name', exact: true });
   const save = form.getByRole('button', { name: 'Save person', exact: true });
   await name.fill('Peter'); await save.click();
-  await expect(form.getByRole('alert')).toContainText('already used');
-  await name.fill('Library only'); await save.click();
-  await expect(form.getByRole('alert')).toContainText('already used');
+  await expect(form.getByRole('alert')).toContainText('already has the same name, maiden name and date of birth');
   await name.fill('   '); await save.click();
   await expect(form.getByRole('alert')).toContainText('Enter a person');
   await name.fill('Anna');

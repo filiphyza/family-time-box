@@ -110,7 +110,7 @@ describe('family tree suggestions', () => {
     }, known, new Date('2026-12-12T10:00:00Z'));
     expect(next.suggestions).toHaveLength(1);
     expect(suggestion).toMatchObject({ kind: 'relative', personId: 'palo', relation: 'parent', name: 'Emília Hyžová', suggestedBy: 'Claude', createdAt: '2026-12-12T10:00:00.000Z' });
-    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová as parent of Pavol Hyža', facts: ['born: 1905', 'places: Senica', 'female'] });
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová as parent of Pavol Hyža (1931 - 2004)', facts: ['born: 1905', 'places: Senica', 'female'] });
 
     const applied = applyTreeSuggestion(tree, suggestion);
     const emilia = applied.people.find(person => person.name === 'Emília Hyžová')!;

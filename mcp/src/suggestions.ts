@@ -94,7 +94,7 @@ export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: F
   } else throw new Error('Give a faceId (from get_photo) or the x and y of the face centre in percent.');
 
   const key = personNameKey(name);
-  const existing = photo.faceTags.find(tag => (treePerson && tag.personId === treePerson.id) || personNameKey(tag.name) === key);
+  const existing = photo.faceTags.find(tag => treePerson ? resolver.faceOf(tag, photo).personId === treePerson.id : personNameKey(tag.name) === key);
   if (existing) throw new Error(`${name} already has ${existing.aiSuggested ? 'a suggested' : 'a'} face tag on this photo.`);
   const face = photo.detectedFaces?.find(candidate => insideBox(point, candidate));
   if (face && photo.faceTags.some(tag => insideBox(tag, face))) throw new Error('That face already has a tag.');
@@ -152,7 +152,8 @@ const treeDetails = (input: TreeDetailsInput): FamilyTreeSuggestionDetails | und
 };
 
 const sameRequest = (a: FamilyTreeSuggestion, b: FamilyTreeSuggestion) =>
-  a.kind === b.kind && a.personId === b.personId && a.relation === b.relation && personNameKey(a.name || '') === personNameKey(b.name || '');
+  a.kind === b.kind && a.personId === b.personId && a.relation === b.relation && personNameKey(a.name || '') === personNameKey(b.name || '')
+  && (!a.relativeId || !b.relativeId || a.relativeId === b.relativeId);
 
 export interface TreeSuggestionInput extends TreeDetailsInput {
   kind: 'relative' | 'details';
@@ -176,11 +177,12 @@ export const planTreeSuggestion = (tree: FamilyTreeData, current: FamilyTreeSugg
 
   let suggestion: FamilyTreeSuggestion;
   if (input.kind === 'relative') {
-    const name = normalizePersonName(input.name || '');
+    const known = personResolver(tree).find(input.name || '');
+    const name = known?.name || normalizePersonName(input.name || '');
     if (!name) throw new Error('Give the relative\'s full name.');
     if (!input.relation) throw new Error('Give the relation: parent, spouse or child.');
-    suggestion = { ...base, kind: 'relative', relation: input.relation, name };
-    const existing = tree.people.find(person => personNameKey(person.name) === personNameKey(name));
+    suggestion = { ...base, kind: 'relative', relation: input.relation, name, ...(known ? { relativeId: known.id } : {}) };
+    const existing = known;
     if (existing && details) {
       const conflicts = conflictingDetails(tree, existing.id, details);
       if (conflicts.length) throw new Error(`${existing.name} already has a different ${conflicts.join(', ')}; suggestions never replace it.`);

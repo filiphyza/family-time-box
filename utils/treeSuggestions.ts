@@ -1,6 +1,6 @@
 import type { FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions, Language } from '../types';
 import { addFamilyMember, getPersonLocations, updateFamilyMember, FamilyTreeError, type FamilyTreePersonDetails } from './familyTree';
-import { getPersonNameParts, normalizePersonName, personNameKey } from './people';
+import { getPersonNameParts, normalizePersonName, personLabel, personNameKey } from './people';
 import { formatPartialDate, isPartialDate } from './partialDates';
 
 export const emptyTreeSuggestions = (): FamilyTreeSuggestions => ({ suggestions: [] });
@@ -40,7 +40,7 @@ export const validateTreeSuggestions = (value: unknown): FamilyTreeSuggestions =
       ...(Array.isArray(item.sourcePhotoIds) ? { sourcePhotoIds: item.sourcePhotoIds.filter(isText) } : {}),
     };
     if (item.kind === 'relative' && RELATIONS.includes(item.relation as typeof RELATIONS[number]) && isText(item.name)) {
-      suggestions.push({ ...base, kind: 'relative', relation: item.relation, name: normalizePersonName(item.name) });
+      suggestions.push({ ...base, kind: 'relative', relation: item.relation, name: normalizePersonName(item.name), ...(isText(item.relativeId) ? { relativeId: item.relativeId } : {}) });
     } else if (item.kind === 'details' && details) {
       suggestions.push({ ...base, kind: 'details' });
     } else continue;
@@ -82,14 +82,18 @@ const fillDetails = (tree: FamilyTreeData, personId: string, details: FamilyTree
   return updateFamilyMember(tree, personId, next);
 };
 
+/** The person already in the tree that a suggested relative means, if any. */
+const suggestedRelative = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion) => suggestion.kind !== 'relative' ? undefined
+  : tree.people.find(person => suggestion.relativeId ? person.id === suggestion.relativeId : personNameKey(person.name) === personNameKey(suggestion.name || ''));
+
 /** The tree after confirming a suggestion. Throws FamilyTreeError when it no longer fits the tree. */
 export const applyTreeSuggestion = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion): FamilyTreeData => {
   if (!tree.people.some(person => person.id === suggestion.personId)) throw new FamilyTreeError('invalidTarget');
   if (suggestion.kind === 'details') return fillDetails(tree, suggestion.personId, suggestion.details || {});
   if (!suggestion.name || !suggestion.relation) throw new FamilyTreeError('invalidName');
-  let next = addFamilyMember(tree, suggestion.name, { type: suggestion.relation, personId: suggestion.personId });
+  let next = addFamilyMember(tree, suggestion.name, { type: suggestion.relation, personId: suggestion.personId }, { personId: suggestion.relativeId });
   if (suggestion.details) {
-    const added = next.people.find(person => personNameKey(person.name) === personNameKey(suggestion.name!));
+    const added = suggestedRelative(next, suggestion);
     if (added) next = fillDetails(next, added.id, suggestion.details);
   }
   return next;
@@ -118,9 +122,11 @@ const words = {
 
 export const describeTreeSuggestion = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion, language: Language) => {
   const w = words[language];
-  const anchor = tree.people.find(person => person.id === suggestion.personId)?.name || '?';
+  const target = tree.people.find(person => person.id === suggestion.personId);
+  const anchor = target ? personLabel(target) : '?';
+  const existing = suggestedRelative(tree, suggestion);
   const title = suggestion.kind === 'relative'
-    ? w.relative(suggestion.name || '?', w[suggestion.relation || 'child'], anchor, tree.people.some(person => personNameKey(person.name) === personNameKey(suggestion.name || '')))
+    ? w.relative(existing ? personLabel(existing) : suggestion.name || '?', w[suggestion.relation || 'child'], anchor, Boolean(existing))
     : w.details(anchor);
   const details = suggestion.details || {};
   const facts = [
