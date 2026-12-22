@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 
+// These tests work in the photo editor's AI panel, which is closed by default.
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('ancestry-lens-ai-panel', 'open')));
+
 const embedding = index => Array.from({ length: 128 }, (_, position) => Number(index === position));
 const face = index => ({ id: 'background-face', x: 10, y: 20, width: 20, height: 30, confidence: 0.99, embedding: embedding(index) });
 const faces = [face(0), face(1)];

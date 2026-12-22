@@ -114,7 +114,7 @@ test('the AI gets the notes and the marks as background', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('ancestry-lens-gemini-key', 'test-key'));
   await seed(page, [{ ...FULL, notes: 'Harvest at the grandparents', unconfirmed: { date: true, people: [{ name: 'Jozef Hyža', personId: 'old' }] } }]);
   const editor = await open(page);
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Harvest near Senica.');
   const text = JSON.parse(request).contents.flatMap(content => content.parts || content).map(part => part.text || '').join('');
   expect(JSON.parse(text.slice(text.indexOf('{')))).toMatchObject({ notes: 'Harvest at the grandparents', unconfirmed: ['date', 'person: Grandpa Jozef'] });

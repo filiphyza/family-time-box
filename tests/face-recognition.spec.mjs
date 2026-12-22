@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 
+// These tests work in the photo editor's AI panel, which is closed by default.
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('ancestry-lens-ai-panel', 'open')));
+
 const vector = index => Array.from({ length: 128 }, (_, position) => Number(position === index));
 const targetFaces = [
   { id: 'recognition-1', x: 10, y: 20, width: 20, height: 30, confidence: 0.98, embedding: vector(0) },

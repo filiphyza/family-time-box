@@ -116,6 +116,9 @@ test('manual remains the default and upload leaves suggestions for review', asyn
   expect(uploaded.faceTags).toEqual([]);
   expect(uploaded.autoSuggestions).toBeUndefined();
   const details = await openUploaded(page);
+  const ai = details.getByRole('button', { name: /^AI suggestions/ });
+  await expect(ai).toContainText(/[1-9]/);
+  await ai.click();
   await expect(details.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toHaveCount(1);
   await expect(details.getByRole('button', { name: /^Use date:/ })).toBeVisible();
 });
