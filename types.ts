@@ -108,6 +108,7 @@ export interface AppSettings {
   language: Language;
   storageType: StorageType;
   slideSeconds?: number; // Slideshow: seconds per photo (default 10).
+  showPlaces?: boolean; // Photos: place next to the date under each photo (default on).
   firebaseConfig?: FirebaseConfig;
 }
 export interface AvatarCrop {
