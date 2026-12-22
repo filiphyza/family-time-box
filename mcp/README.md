@@ -229,6 +229,7 @@ Data is cached for 60 seconds, so edits made in the app show up within a minute.
 npm run mcp:test    # vitest: queries, suggestion rules, Firestore reads/writes (against a fake Firestore), the server over MCP
 npm run test:connector-remote   # the hosted connector end to end: OAuth and tools, on the Firestore and Auth emulators (needs Java)
 npx playwright test tests/connector-suggestions.spec.mjs   # the app's review UI for captions and tree suggestions
+npm run typecheck   # the app, the connector and functions/ (needs npm ci in functions/ as well)
 npm run mcp:build   # bundles mcp/src (and the app utils it reuses) into mcp/dist/server.mjs
 ```
 

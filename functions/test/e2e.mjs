@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
-const response = await fetch('https://raw.githubusercontent.com/ageitgey/face_recognition/master/examples/obama.jpg');
+const response = await fetch('https://raw.githubusercontent.com/ageitgey/face_recognition/e15120e6ba08cde1216607d2eb27e0eb0f0ea37c/examples/obama.jpg');
 const image = Buffer.from(await response.arrayBuffer());
 if (createHash('sha256').update(image).digest('hex') !== '0930e3aa8cae5920329c0c8cbc6a2ab70f47b0e67b432875beaa95cbf7e741f6') throw new Error('Unexpected test image');
 const server = http.createServer((q, r) => q.url === '/portrait.jpg' ? r.writeHead(200, { 'content-type': 'image/jpeg' }).end(image) : r.writeHead(404).end());

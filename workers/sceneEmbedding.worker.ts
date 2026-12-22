@@ -1,3 +1,4 @@
+import './sameOriginOnly';
 import { FilesetResolver, ImageEmbedder } from '@mediapipe/tasks-vision';
 import type { SceneDescriptor } from '../services/sceneEmbedding';
 

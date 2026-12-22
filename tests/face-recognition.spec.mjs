@@ -221,7 +221,7 @@ test('real local SFace worker recognizes a public test portrait without external
   test.setTimeout(120000);
   // Official White House portrait by Pete Souza, public domain. Retrieved only by
   // the test runner; no archive photo or browser inference is sent externally.
-  const fixture = await fetch('https://raw.githubusercontent.com/ageitgey/face_recognition/master/examples/obama.jpg');
+  const fixture = await fetch('https://raw.githubusercontent.com/ageitgey/face_recognition/e15120e6ba08cde1216607d2eb27e0eb0f0ea37c/examples/obama.jpg');
   expect(fixture.ok).toBe(true);
   const bytes = Buffer.from(await fixture.arrayBuffer());
   expect(createHash('sha256').update(bytes).digest('hex')).toBe('0930e3aa8cae5920329c0c8cbc6a2ab70f47b0e67b432875beaa95cbf7e741f6');

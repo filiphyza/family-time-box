@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 async function seed(page, folder = false) {
+  await page.addInitScript(() => localStorage.setItem('ancestry-lens-gemini-key', 'test-key'));
   await page.goto('/');
   await page.evaluate(async folder => {
     const { storageService } = await import('/services/storageService.ts');

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  # pages.yml calls this before it deploys.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # In a called workflow the github context is the caller's: the run id keeps deploys out of the
+  # pull request groups, and away from the "pages" group of pages.yml.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Types and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+      - run: npm ci
+      # functions/src is type-checked too and has its own dependencies.
+      - run: npm ci --prefix functions --ignore-scripts
+      - run: npm run typecheck
+      # Same base path as the deployed site. No Firebase config: pull requests must not need it.
+      - run: npm run build
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+
+  unit:
+    name: Connector and offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # The Firebase emulators need Java 21.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run mcp:test
+      # These answer every API request themselves; no key is used.
+      - run: npm run test:restoration-prompt
+      - run: npm run test:gemini
+      - run: npm run test:claude
+      - run: npm run test:flux
+      - run: npm run test:connector-remote
+
+  browser:
+    name: Browser tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The runner image has Chrome, so Chromium's system libraries are there. --with-deps would only
+      # add fonts, and a slow package mirror then holds up the deploy (4 minutes in one run).
+      - run: npx playwright install --only-shell chromium
+      - run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list,html --trace=retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.shard }}
+          path: playwright-report/
+          retention-days: 5
+          if-no-files-found: ignore

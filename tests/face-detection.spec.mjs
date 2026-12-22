@@ -136,3 +136,32 @@ test('real local model runs in a worker without an API request', async ({ page }
   expect(requests.filter(request => request.method !== 'GET' || /generativelanguage|face-detection|mediapipe/.test(request.url))).toEqual([]);
 });
 
+
+test('MediaPipe usage metrics never leave the face and scene workers', async ({ page }) => {
+  test.setTimeout(60000);
+  await page.goto('/');
+  const external = [];
+  await page.context().route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => { external.push(route.request().url()); return route.abort(); });
+  // MediaPipe reports when a model closes or every minute. The app usually ends the worker first, so a
+  // worker is kept open here, and the scene worker's minute is shortened.
+  const results = await page.evaluate(async () => {
+    const run = async (name, folder) => {
+      const source = new URL(`/workers/${name}.worker.ts?worker_file&type=module`, location.origin).href;
+      const hurry = `const every = self.setInterval; self.setInterval = (run, ms) => every(run, Math.min(ms, 200)); const early = []; self.onmessage = event => early.push(event); await import(${JSON.stringify(source)}); early.forEach(event => self.onmessage(event));`;
+      const worker = new Worker(URL.createObjectURL(new Blob([hurry], { type: 'text/javascript' })), { type: 'module' });
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256; canvas.getContext('2d');
+      const image = await createImageBitmap(canvas);
+      const type = await new Promise((resolve, reject) => {
+        worker.onerror = event => reject(new Error(event.message));
+        worker.onmessage = event => { if (event.data.type !== 'progress') resolve(event.data.type); };
+        worker.postMessage({ image, assetBase: `${location.origin}/${folder}/`, wasmBase: `${location.origin}/face-detection/wasm` }, [image]);
+      });
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      worker.terminate();
+      return type;
+    };
+    return [await run('faceDetection', 'face-detection'), await run('sceneEmbedding', 'scene-embedding')];
+  });
+  expect(results).toEqual(['result', 'result']);
+  expect(external).toEqual([]);
+});

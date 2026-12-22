@@ -11,6 +11,8 @@ globalThis.fetch = async (input, init) => {
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const caption = { description: 'Three colored blocks.', location: '', people_count: 0 };
 const response = { candidates: [{ content: { parts: [{ text: JSON.stringify(caption) }] } }] };
+// The key a person enters in Settings; every request is answered above, so it only has to exist.
+globalThis.localStorage = { getItem: name => name === 'ancestry-lens-gemini-key' ? 'test-key' : null };
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
 try {
   const service = await server.ssrLoadModule('/services/geminiService.ts');
