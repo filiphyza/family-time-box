@@ -60,10 +60,48 @@ test('labels carry the years of birth and death', async ({ page }) => {
     return [
       { name: 'Ján Hyža', birthDate: '1890-03-02', deathDate: '1962' }, { name: 'Ján Hyža', birthDate: '1989' }, { name: 'Ján Hyža', deathDate: '1944-02' },
       { name: 'Ján Hyža', birthDate: '--05' }, { name: 'Ján Hyža (1843)', birthDate: '1843' }, { name: 'Ján Hyža (1843)' }, { name: 'Ján Hyža (1843)', birthDate: '1845' },
-      { name: 'Ján Hyža (starší)', birthDate: '1843' },
+      { name: 'Ján Hyža (starší)', birthDate: '1843' }, { name: 'Ján Hyža' }, { name: 'Ján Hyža', birthDate: '1960-05', living: true }, { name: 'Ján Hyža', living: true },
+      { name: 'Ján Hyža (1960)', birthDate: '1960', living: true }, { name: 'Ján Hyža', birthDate: '1960', deathDate: '--05', living: true },
     ].map(personLabel);
   });
-  expect(labels).toEqual(['Ján Hyža (1890 - 1962)', 'Ján Hyža (1989 - )', 'Ján Hyža (? - 1944)', 'Ján Hyža', 'Ján Hyža (1843 - )', 'Ján Hyža (1843)', 'Ján Hyža (1843) (1845 - )', 'Ján Hyža (starší) (1843 - )']);
+  expect(labels).toEqual(['Ján Hyža (1890 - 1962)', 'Ján Hyža (1989 - ?)', 'Ján Hyža (? - 1944)', 'Ján Hyža (? - ?)', 'Ján Hyža (1843 - ?)', 'Ján Hyža (1843) (? - ?)', 'Ján Hyža (1843) (1845 - ?)', 'Ján Hyža (starší) (1843 - ?)',
+    'Ján Hyža (? - ?)', 'Ján Hyža (1960)', 'Ján Hyža (?)', 'Ján Hyža (1960)', 'Ján Hyža (1960 - ?)']);
+});
+
+test('someone confirmed to be living is shown with the birth year only', async ({ page }) => {
+  await seed(page);
+  const details = await openPerson(page, 'young');
+  const heading = details.getByRole('heading', { level: 2 });
+  await expect(heading).toHaveText('Jozef Hyža (1960 - ?)');
+  await details.getByRole('button', { name: 'Edit details', exact: true }).click();
+  const living = details.getByRole('checkbox', { name: 'Still living', exact: true });
+  const death = details.getByRole('group', { name: /^Date of death/ });
+  await expect(living).not.toBeChecked();
+  await expect(death).toBeVisible();
+  await living.check();
+  await expect(death).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('living.png') });
+  await details.getByRole('button', { name: 'Save person', exact: true }).click();
+  await expect(heading).toHaveText('Jozef Hyža (1960)');
+  await expect(details.getByText('Still living', { exact: true })).toBeVisible();
+  const young = async () => (await stored(page)).tree.people.find(person => person.id === 'young');
+  expect(await young()).toMatchObject({ birthDate: '1960-04-02', living: true });
+
+  await page.reload();
+  const editor = await openPhoto(page, 'young-photo');
+  await expect(editor.getByRole('button', { name: 'Remove face tag: Jozef Hyža (1960)', exact: true })).toHaveCount(1);
+  await page.keyboard.press('Escape');
+
+  // Unticking brings the date of death back, and entering one ends the mark.
+  await openPerson(page, 'young');
+  await details.getByRole('button', { name: 'Edit details', exact: true }).click();
+  await expect(living).toBeChecked();
+  await living.uncheck();
+  await details.getByRole('combobox', { name: 'Date of death precision', exact: true }).selectOption('year');
+  await details.getByRole('spinbutton', { name: 'Date of death year', exact: true }).fill('2020');
+  await details.getByRole('button', { name: 'Save person', exact: true }).click();
+  await expect(heading).toHaveText('Jozef Hyža (1960 - 2020)');
+  expect(await young()).not.toHaveProperty('living');
 });
 
 test('years typed into a name are not taken for a family name', async ({ page }) => {
@@ -83,7 +121,7 @@ test('the filter keeps two people with the same name apart', async ({ page }) =>
   await people.getByRole('checkbox', { name: 'Jozef Hyža (1890 - 1962)', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['both-photo', 'old-photo']);
   await people.getByRole('checkbox', { name: 'Jozef Hyža (1890 - 1962)', exact: true }).uncheck();
-  await people.getByRole('checkbox', { name: 'Jozef Hyža (1960 - )', exact: true }).check();
+  await people.getByRole('checkbox', { name: 'Jozef Hyža (1960 - ?)', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['both-photo', 'young-photo']);
 });
 
@@ -98,18 +136,18 @@ test('the photo picker offers both, stores the chosen one, and removes only that
   await expect(editor.getByRole('button', { name: 'Remove person: Jozef Hyža (1890 - 1962)', exact: true })).toBeVisible();
   await expect.poll(async () => (await stored(page)).photos['empty-photo'].personIds).toEqual(['old']);
   await picker.fill('Jozef');
-  await editor.getByRole('option', { name: 'Jozef Hyža (1960 - )', exact: true }).click();
+  await editor.getByRole('option', { name: 'Jozef Hyža (1960 - ?)', exact: true }).click();
   await expect.poll(async () => (await stored(page)).photos['empty-photo'].personIds).toEqual(['old', 'young']);
   await editor.getByRole('button', { name: 'Remove person: Jozef Hyža (1890 - 1962)', exact: true }).click();
   await expect.poll(async () => (await stored(page)).photos['empty-photo']).toMatchObject({ people: ['Jozef Hyža'], personIds: ['young'] });
-  await editor.getByRole('button', { name: 'Remove person: Jozef Hyža (1960 - )', exact: true }).click();
+  await editor.getByRole('button', { name: 'Remove person: Jozef Hyža (1960 - ?)', exact: true }).click();
   await expect.poll(async () => (await stored(page)).photos['empty-photo']).toMatchObject({ people: [], personIds: [] });
 });
 
 test('name tags on faces and in the people list carry the years', async ({ page }) => {
   await seed(page);
   const editor = await openPhoto(page, 'both-photo');
-  for (const label of ['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - )']) {
+  for (const label of ['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - ?)']) {
     const tag = editor.getByRole('button', { name: `Remove face tag: ${label}`, exact: true });
     await expect(tag).toHaveCount(1);
     await expect(tag.locator('..')).toContainText(label);
@@ -142,7 +180,7 @@ test('the viewer and the slideshow show years with names', async ({ page }) => {
   await editor.getByRole('button', { name: 'View mode', exact: true }).click();
   const viewer = page.getByRole('dialog', { name: 'Photo viewer' });
   await expect(viewer).toContainText('Jozef Hyža (1890 - 1962)');
-  await expect(viewer).toContainText('Jozef Hyža (1960 - )');
+  await expect(viewer).toContainText('Jozef Hyža (1960 - ?)');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
   const show = page.getByRole('dialog', { name: 'Slideshow', exact: true });
@@ -184,7 +222,7 @@ test('a new relative may share a name: their photos stay with the first one', as
   await dialog.getByRole('textbox', { name: 'Year of birth', exact: true }).fill('1901');
   await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(details.getByRole('heading', { level: 2 })).toHaveText('Jozef (1901 - )');
+  await expect(details.getByRole('heading', { level: 2 })).toHaveText('Jozef (1901 - ?)');
   await expect(details).toContainText('0 tagged photos');
   const { tree, photos } = await stored(page);
   expect(tree.people.filter(person => person.name === 'Jozef')).toHaveLength(2);
@@ -221,7 +259,7 @@ test('photos of a deleted namesake do not pass to the other one', async ({ page 
   expect(photos['both-photo'].people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža', 'Anna Nová']);
   await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
   await page.getByRole('button', { name: 'All people', exact: true }).click();
-  await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Jozef Hyža (1960 - )', exact: true }).check();
+  await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Jozef Hyža (1960 - ?)', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['both-photo', 'young-photo']);
 });
 
@@ -234,20 +272,20 @@ test('recently tagged people come first, then the most frequent, then by name', 
     await page.keyboard.press('Escape');
     return names.filter(name => !name.includes('family'));
   };
-  expect(await filterOrder()).toEqual(['Cyril', 'Beáta', 'Dana', 'Adam']);
+  expect(await filterOrder()).toEqual(['Cyril', 'Beáta', 'Dana', 'Adam (? - ?)']);
   const editor = await openPhoto(page, 'p4');
   const picker = editor.getByRole('combobox', { name: 'Person name', exact: true });
   await picker.click();
-  await expect(editor.getByRole('listbox').getByRole('option')).toHaveText(['Cyril', 'Beáta', 'Dana', 'Adam']);
+  await expect(editor.getByRole('listbox').getByRole('option')).toHaveText(['Cyril', 'Beáta', 'Dana', 'Adam (? - ?)']);
   await editor.getByRole('option', { name: 'Dana', exact: true }).click();
   await expect.poll(async () => (await stored(page)).photos.p4.people).toEqual(['Dana']);
   await picker.press('Escape');
   await page.keyboard.press('Escape');
   await expect(editor).toHaveCount(0);
-  expect(await filterOrder()).toEqual(['Dana', 'Cyril', 'Beáta', 'Adam']);
+  expect(await filterOrder()).toEqual(['Dana', 'Cyril', 'Beáta', 'Adam (? - ?)']);
   await page.reload(); // remembered with the archive
   await expect.poll(() => shown(page)).toHaveLength(4);
-  expect(await filterOrder()).toEqual(['Dana', 'Cyril', 'Beáta', 'Adam']);
+  expect(await filterOrder()).toEqual(['Dana', 'Cyril', 'Beáta', 'Adam (? - ?)']);
 });
 
 test('captions use each namesake\'s own wording, without years', async ({ page }) => {

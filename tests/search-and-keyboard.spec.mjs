@@ -116,9 +116,9 @@ test('the people picker in the editor and in the tree finds names without diacri
   await openPhoto(page, 'Svadba');
   const picker = editor(page).getByRole('combobox', { name: 'Person name', exact: true });
   await picker.fill('ludovit');
-  await expect(editor(page).getByRole('listbox').getByRole('option').first()).toHaveText('Ľudovít Kováč');
+  await expect(editor(page).getByRole('listbox').getByRole('option').first()).toHaveText('Ľudovít Kováč (? - ?)');
   await picker.press('Enter');
-  await expect(editor(page).getByRole('button', { name: 'Remove person: Ľudovít Kováč', exact: true })).toBeVisible();
+  await expect(editor(page).getByRole('button', { name: 'Remove person: Ľudovít Kováč (? - ?)', exact: true })).toBeVisible();
   await picker.fill('KOVAC ZOFIA');
   await expect(editor(page).getByRole('listbox').getByRole('option').first()).toContainText('Žofia Kováčová');
   await page.keyboard.press('Escape'); // closes the list only
@@ -130,7 +130,7 @@ test('the people picker in the editor and in the tree finds names without diacri
   await details(page).getByRole('button', { name: 'Add spouse', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add spouse', exact: true });
   await dialog.getByRole('combobox').fill('maria');
-  await expect(dialog.getByRole('option').first()).toHaveText('Mária Kováčová');
+  await expect(dialog.getByRole('option').first()).toHaveText('Mária Kováčová (? - ?)');
 });
 
 test('filters can be searched, and Enter ticks the first match', async ({ page }) => {

@@ -114,6 +114,7 @@ export const validateFamilyTree = (value: unknown): FamilyTreeData => {
       if (person.location !== undefined && typeof person.location !== 'string') fail('invalidTree');
       if (person.locations !== undefined && (!Array.isArray(person.locations) || person.locations.some(location => typeof location !== 'string'))) fail('invalidTree');
       if (person.relationshipGender !== undefined && person.relationshipGender !== 'male' && person.relationshipGender !== 'female') fail('invalidTree');
+      if (person.living !== undefined && typeof person.living !== 'boolean') fail('invalidTree');
       if (person.avatarPhotoId !== undefined && (typeof person.avatarPhotoId !== 'string' || !person.avatarPhotoId.trim())) fail('invalidTree');
       if (person.avatarCrop !== undefined) {
         const crop = person.avatarCrop;
@@ -137,6 +138,7 @@ export const validateFamilyTree = (value: unknown): FamilyTreeData => {
       const normalized = { ...person, name: normalizePersonName(person.name), ...(person.firstName !== undefined ? getPersonNameParts(person) : {}), ...(person.maidenName !== undefined ? { maidenName: normalizePersonName(person.maidenName) } : {}) };
       delete normalized.descriptionName;
       if (person.descriptionName && normalizePersonName(person.descriptionName)) normalized.descriptionName = normalizePersonName(person.descriptionName);
+      if (!person.living || person.deathDate) delete normalized.living;
       delete normalized.location;
       delete normalized.locations;
       const locations = getPersonLocations(person);
@@ -238,6 +240,7 @@ export interface FamilyTreePersonDetails {
   location?: string; // Backwards-compatible single-location updates.
   birthDate?: string;
   deathDate?: string;
+  living?: boolean; // Ignored when there is a date of death.
   relationshipGender?: 'male' | 'female';
 }
 
@@ -280,9 +283,10 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
     const locations = getPersonLocations(details);
     if (locations.length) person.locations = locations;
   }
-  delete person.birthDate; delete person.deathDate; delete person.relationshipGender;
+  delete person.birthDate; delete person.deathDate; delete person.living; delete person.relationshipGender;
   if (details.birthDate) person.birthDate = details.birthDate;
   if (details.deathDate) person.deathDate = details.deathDate;
+  else if (details.living) person.living = true;
   if (details.relationshipGender) person.relationshipGender = details.relationshipGender;
   if (identityOf(tree, getFamilyMaidenNames(tree), personId) !== identity) assertUnique(tree, personId);
   return tree;

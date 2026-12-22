@@ -40,7 +40,7 @@ test('date, place and people can be marked as unconfirmed, and the marks show wh
   const person = editor.getByRole('button', { name: 'Unconfirmed: Jozef Hyža (1890 - 1962)', exact: true });
   await person.click();
   await expect(person).toHaveAttribute('aria-pressed', 'true');
-  await expect(editor.getByRole('button', { name: 'Unconfirmed: Jozef Hyža (1960 - )', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(editor.getByRole('button', { name: 'Unconfirmed: Jozef Hyža (1960 - ?)', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(async () => (await stored(page)).unconfirmed).toEqual({ date: true, location: true, people: [{ name: 'Jozef Hyža', personId: 'old' }] });
 
   await editor.getByRole('button', { name: 'View mode', exact: true }).click();
@@ -53,7 +53,7 @@ test('date, place and people can be marked as unconfirmed, and the marks show wh
   await expect(show).toContainText('1961 (?)');
   await show.getByRole('button', { name: 'Show people', exact: true }).click();
   await expect(show).toContainText('Jozef Hyža (1890 - 1962) (?)');
-  await expect(show).not.toContainText('Jozef Hyža (1960 - ) (?)');
+  await expect(show).not.toContainText('Jozef Hyža (1960 - ?) (?)');
   await page.keyboard.press('Escape');
 
   await page.reload();
@@ -69,7 +69,7 @@ test('a mark goes away with the value it belongs to', async ({ page }) => {
   const editor = await open(page);
   await editor.getByRole('textbox', { name: 'Location', exact: true }).or(editor.getByRole('combobox', { name: 'Location', exact: true })).fill('');
   await editor.getByRole('combobox', { name: 'Date Taken precision', exact: true }).selectOption('none');
-  await editor.getByRole('button', { name: 'Remove person: Anna', exact: true }).click();
+  await editor.getByRole('button', { name: 'Remove person: Anna (? - ?)', exact: true }).click();
   await expect(editor.getByRole('checkbox', { name: /^Unconfirmed/ })).toHaveCount(0);
   await expect.poll(async () => (await stored(page)).unconfirmed).toEqual({ date: false, location: false, people: [] });
 });

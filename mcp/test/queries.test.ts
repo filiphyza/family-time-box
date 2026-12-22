@@ -74,7 +74,7 @@ describe('photoDetail', () => {
     // app, it no longer counts; only the face is still pending.
     expect(detail.location).toBe('Bratislava');
     expect(detail.unconfirmedAiSuggestions).toEqual({
-      faces: [{ faceTagId: 't4', name: 'Ján Hyža', label: 'Ján Hyža (1960 - )', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
+      faces: [{ faceTagId: 't4', name: 'Ján Hyža', label: 'Ján Hyža (1960 - ?)', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
     });
     expect(detail.images).toMatchObject({ restored: true, thumbnail: false, original: true });
   });
@@ -119,7 +119,7 @@ describe('family tree and overview', () => {
   it('narrows the tree around a person', () => {
     const view = familyTreeView(photos, tree, { focus: 'filip', steps: 1 });
     expect(view.people.map(person => person.id).sort()).toEqual(['eva', 'filip', 'jan']);
-    expect(view.families).toContainEqual({ parents: ['Ján Hyža (1960 - )', 'Eva Hyžová'], children: ['Filip Hyža (1989 - )'] });
+    expect(view.families).toContainEqual({ parents: ['Ján Hyža (1960 - ?)', 'Eva Hyžová (? - ?)'], children: ['Filip Hyža (1989 - ?)'] });
     expect(familyTreeView(photos, tree).peopleCount).toBe(6);
   });
 

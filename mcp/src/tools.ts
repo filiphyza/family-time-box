@@ -17,7 +17,7 @@ export interface ToolOptions {
   localFileUploads?: boolean;
 }
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
@@ -31,7 +31,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
 - Two tools save at once, without review: add_photo_notes adds text to a photo's internal notes, and mark_photo_unconfirmed marks a date, place or person as a guess. Use them only when the user asked for that change, and say what you saved. Neither can remove anything: editing notes and clearing a mark is done by the family in the app.
 - People may share a full name. What must be unique is the combination of full name, maiden name and birth date. So the same name does not mean the same person: compare maiden names and birth dates, use ids when a name is shared, and give the birthDate and maidenName you know for a new person.
-- The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "(1960 - )" means no known death, and there are no years when neither date is known. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
+- The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "?" stands for an unknown year, as in "(1960 - ?)" or "(? - ?)", and a single year, "(1960)", means the family confirmed that the person still lives ("living": true). Never conclude from a missing date of death that someone lives. A tagged name without years has no card in the family tree, or is shared by several people and nobody chose which one. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
 - To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.

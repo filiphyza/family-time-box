@@ -129,6 +129,7 @@ export interface FamilyTreePerson {
   avatarPhotoId?: string; // Archive photo reference; never persist a session Blob URL.
   birthDate?: string; // YYYY, YYYY-MM, YYYY-MM-DD, or --MM when only the month is known.
   deathDate?: string;
+  living?: true; // The family confirmed that the person still lives; never together with a date of death.
   relationshipGender?: 'male' | 'female'; // Optional preference for gendered relationship titles.
 }
 

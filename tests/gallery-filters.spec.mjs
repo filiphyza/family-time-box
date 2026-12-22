@@ -135,7 +135,7 @@ test('family groups from the tree tick their people in the People filter', async
   await expect.poll(async () => (await shown(page)).sort()).toEqual(['Anna', 'Mária']);
 
   // Unticking one person leaves the group half-ticked.
-  await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Anna', exact: true }).uncheck();
+  await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Anna (? - ?)', exact: true }).uncheck();
   expect(await group("My mother's family").evaluate(input => input.indeterminate)).toBe(true);
 
   await page.getByRole('button', { name: 'Clear selection', exact: true }).click();

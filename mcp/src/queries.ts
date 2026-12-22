@@ -294,6 +294,7 @@ const lifeSpan = (person: FamilyTreePerson) => ({
   label: personLabel(person),
   ...(person.birthDate ? { born: person.birthDate } : {}),
   ...(person.deathDate ? { died: person.deathDate } : {}),
+  ...(person.living ? { living: true } : {}),
 });
 
 const photoCounts = (photos: ArchivePhoto[], tree: FamilyTreeData) => {

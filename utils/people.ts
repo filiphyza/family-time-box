@@ -23,14 +23,18 @@ export const isUnconfirmedPerson = (photo: Pick<Photo, 'unconfirmed'>, person: {
 
 const yearOf = (value?: string) => /^\d{4}/.exec(value || '')?.[0] || '';
 
-/** Years of birth and death as shown after every name: "(1890 - 1962)", "(1989 - )", "(? - 1944)", or nothing. */
-export const lifeYears = (person: { birthDate?: string; deathDate?: string }): string => {
-  const birth = yearOf(person.birthDate), death = yearOf(person.deathDate);
-  return birth || death ? `(${birth || '?'} - ${death})` : '';
+interface NamedLife { name: string; birthDate?: string; deathDate?: string; living?: boolean }
+
+export const hasKnownYear = (person: Omit<NamedLife, 'name'>): boolean => Boolean(yearOf(person.birthDate) || yearOf(person.deathDate));
+
+/** Years as shown after every name: "(1890 - 1962)", "(1890 - ?)", "(? - ?)", and "(1989)" for someone confirmed to be living. */
+export const lifeYears = (person: Omit<NamedLife, 'name'>): string => {
+  const birth = yearOf(person.birthDate) || '?';
+  return person.living && !person.deathDate ? `(${birth})` : `(${birth} - ${yearOf(person.deathDate) || '?'})`;
 };
 
 /** A name without years typed into it, e.g. "Ján Hyža (1843)", when they repeat the known ones. */
-export const nameWithoutYears = (person: { name: string; birthDate?: string; deathDate?: string }): string => {
+export const nameWithoutYears = (person: NamedLife): string => {
   const known = [yearOf(person.birthDate), yearOf(person.deathDate)].filter(Boolean);
   if (!known.length) return person.name;
   return normalizePersonName(person.name.replace(/\([\s\d*†?–-]+\)/g, part => {
@@ -40,8 +44,7 @@ export const nameWithoutYears = (person: { name: string; birthDate?: string; dea
 };
 
 /** How the app writes a person's name wherever it is shown. */
-export const personLabel = (person: { name: string; birthDate?: string; deathDate?: string }): string =>
-  [nameWithoutYears(person), lifeYears(person)].filter(Boolean).join(' ');
+export const personLabel = (person: NamedLife): string => `${nameWithoutYears(person)} ${lifeYears(person)}`;
 
 export interface PersonNameParts { firstName: string; lastName: string }
 export const composePersonName = (firstName: string, lastName: string): string => normalizePersonName(`${firstName} ${lastName}`);

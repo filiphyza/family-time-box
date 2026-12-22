@@ -29,7 +29,7 @@ test('existing names split without changing their display, and explicit compound
 test('maiden names follow the father, while custom and explicitly blank values override inheritance', () => {
   const tree = namesTree(); const original = JSON.stringify(tree);
   const names = getFamilyMaidenNames(tree);
-  expect(names.get('anna')).toMatchObject({ value: 'Jones', inheritedValue: 'Jones', inherited: true, display: 'Jones', fatherName: 'John Jones' });
+  expect(names.get('anna')).toMatchObject({ value: 'Jones', inheritedValue: 'Jones', inherited: true, display: 'Jones', fatherName: 'John Jones (? - ?)' });
   expect(names.get('ben').display).toBe(''); expect(JSON.stringify(tree)).toBe(original);
   tree.people[0].maidenName = '  van   Dijk ';
   tree.people[1].name = 'John de la Cruz'; tree.people[1].lastName = 'de la Cruz';

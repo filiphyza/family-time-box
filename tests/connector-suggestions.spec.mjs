@@ -58,21 +58,21 @@ for (const storageType of ['local', 'filesystem']) {
     await page.getByRole('button', { name: 'Suggestions: 3', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Suggested changes to the family tree', exact: true });
     await expect(dialog.getByTestId('tree-suggestion')).toHaveCount(3);
-    await expect(dialog).toContainText('Add Maria (1905 - ) as parent of Peter');
+    await expect(dialog).toContainText('Add Maria (1905 - ?) as parent of Peter (? - ?)');
     await expect(dialog).toContainText('born: 1905 · places: Senica');
     await expect(dialog).toContainText('Why: Named on the back of a photo');
     await expect(dialog).toContainText('Suggested by: Claude');
     // A birth year that is only suggested is not shown as Anna's.
     await expect(dialog).not.toContainText('Anna (1989');
     // Anna cannot be her own father's parent: the conflict is shown and Confirm is disabled.
-    const impossible = dialog.getByTestId('tree-suggestion').filter({ hasText: 'Add Peter (already in the tree) as child of Anna' });
+    const impossible = dialog.getByTestId('tree-suggestion').filter({ hasText: 'Add Peter (? - ?) (already in the tree) as child of Anna (? - ?)' });
     await expect(impossible.getByRole('alert')).toBeVisible();
     await expect(impossible.getByRole('button', { name: /^Confirm/ })).toBeDisabled();
     await page.screenshot({ path: test.info().outputPath(`tree-suggestions-${storageType}.png`) });
 
-    await dialog.getByRole('button', { name: 'Confirm: Add Maria (1905 - ) as parent of Peter', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Confirm: Add Maria (1905 - ?) as parent of Peter (? - ?)', exact: true }).click();
     await expect(dialog.getByTestId('tree-suggestion')).toHaveCount(2);
-    await dialog.getByRole('button', { name: 'Dismiss: Add Peter (already in the tree) as child of Anna', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Dismiss: Add Peter (? - ?) (already in the tree) as child of Anna (? - ?)', exact: true }).click();
     await expect(dialog.getByTestId('tree-suggestion')).toHaveCount(1);
 
     const result = await stored(page);
@@ -111,10 +111,10 @@ for (const storageType of ['local', 'filesystem']) {
     const rows = page.getByRole('dialog', { name: 'Suggested changes to the family tree', exact: true }).getByTestId('tree-suggestion');
     // Each generation follows the one it builds on, not the order of arrival.
     await expect(rows.locator('.ft-suggestion-title')).toHaveText([
-      'Add Michal (1960 - ) as child of Peter', 'Add Adam (1985 - ) as child of Michal (1960 - )', 'Add Michal (2015 - ) as child of Adam (1985 - )',
-      'Add Zuzana (1964 - ) as child of Peter', 'Add Lucia (1990 - ) as child of Zuzana (1964 - )']);
-    await expect(rows.nth(2)).toContainText('not the same person as Michal (1960 - )');
-    await expect(rows.nth(1)).toContainText('Confirm first: Add Michal (1960 - ) as child of Peter');
+      'Add Michal (1960 - ?) as child of Peter (? - ?)', 'Add Adam (1985 - ?) as child of Michal (1960 - ?)', 'Add Michal (2015 - ?) as child of Adam (1985 - ?)',
+      'Add Zuzana (1964 - ?) as child of Peter (? - ?)', 'Add Lucia (1990 - ?) as child of Zuzana (1964 - ?)']);
+    await expect(rows.nth(2)).toContainText('not the same person as Michal (1960 - ?)');
+    await expect(rows.nth(1)).toContainText('Confirm first: Add Michal (1960 - ?) as child of Peter (? - ?)');
     await expect(rows.nth(1).getByRole('button', { name: /^Confirm/ })).toHaveCount(0);
     await expect(rows.getByRole('alert')).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath(`branch-${storageType}.png`) });

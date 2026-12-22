@@ -57,6 +57,7 @@ export const conflictingDetails = (tree: FamilyTreeData, personId: string, detai
   for (const field of ['birthDate', 'deathDate', 'relationshipGender'] as const) {
     if (details[field] && person[field] && details[field] !== person[field]) conflicts.push(field);
   }
+  if (details.deathDate && person.living) conflicts.push('deathDate (the family confirmed that the person still lives)');
   if (details.maidenName && person.maidenName && personNameKey(details.maidenName) !== personNameKey(person.maidenName)) conflicts.push('maidenName');
   return conflicts;
 };
@@ -71,11 +72,12 @@ const fillDetails = (tree: FamilyTreeData, personId: string, details: FamilyTree
     locations: [...new Set([...getPersonLocations(person), ...(details.locations || [])])],
   };
   const birthDate = person.birthDate || details.birthDate;
-  const deathDate = person.deathDate || details.deathDate;
+  const deathDate = person.deathDate || (person.living ? undefined : details.deathDate);
   const relationshipGender = person.relationshipGender || details.relationshipGender;
   const maidenName = person.maidenName !== undefined ? person.maidenName : details.maidenName;
   if (birthDate) next.birthDate = birthDate;
   if (deathDate) next.deathDate = deathDate;
+  if (person.living) next.living = true;
   if (relationshipGender) next.relationshipGender = relationshipGender;
   if (maidenName !== undefined) next.maidenName = maidenName;
   if (person.descriptionName) next.descriptionName = person.descriptionName;

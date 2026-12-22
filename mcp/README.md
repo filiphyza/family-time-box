@@ -101,7 +101,8 @@ People and names:
 
 - People may share a name; full name, maiden name and birth date together must be unique. `suggest_relative` refuses a
   name that is taken when these details differ, unless `newPerson: true` says it is someone else.
-- Results carry a `label` with the years as the app shows them, "Ján Hyža (1930 - 1999)".
+- Results carry a `label` with the years as the app shows them, "Ján Hyža (1930 - 1999)". "?" is an
+  unknown year; "(1960)" is someone the family marked as still living (only the app can set that).
 - `suggest_relative` returns the new person's `personId` right away. Further suggestions can use it, so several generations
   can be proposed without confirming each layer. The app lists such a branch together, with **Confirm all**; dismissing or
   withdrawing a person takes everything that builds on them along.

@@ -255,7 +255,7 @@ test('a failed delete keeps the person and their relationships', async ({ page }
   await expect(confirm.getByRole('alert')).toContainText('could not be saved');
   expect((await stored(page)).tree).toEqual(before);
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(drawer.getByRole('heading', { name: 'Nina', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('heading', { name: 'Nina (? - ?)', exact: true })).toBeVisible();
 });
 
 
