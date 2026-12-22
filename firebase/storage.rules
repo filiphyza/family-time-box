@@ -17,5 +17,13 @@ service firebase.storage {
         && request.resource.size < 60 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }
+
+    // Scanned pages of documents.
+    match /documents/{documentId}/{file=**} {
+      allow read, delete: if isFamily();
+      allow create, update: if isFamily()
+        && request.resource.size < 60 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
   }
 }

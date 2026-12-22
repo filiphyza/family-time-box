@@ -1,0 +1,21 @@
+/* Documents share the photo grid's prints (PhotoGrid.css); further pages peek out behind the first. */
+.doc-tile .rk-frame { overflow: visible; }
+.doc-tile .rk-frame img { position: relative; object-fit: contain; background: rgb(var(--rk-print-mat)); }
+.doc-sheet { position: absolute; inset: -7px; border: 1px solid rgb(var(--rk-brace)); background: rgb(var(--rk-print-mat)); box-shadow: var(--shadow-print); }
+.doc-sheet-1 { transform: translate(5px, 5px); }
+.doc-sheet-2 { transform: translate(10px, 10px); }
+.doc-paper { position: absolute; inset: -7px; background: rgb(var(--rk-print-mat)); }
+.doc-tile .rk-tile-meta { margin-top: 6px; flex-wrap: wrap; }
+.doc-tile .rk-badges { z-index: 1; }
+@media (max-width: 639px) { .doc-sheet, .doc-paper { inset: -4px; } .doc-sheet-1 { transform: translate(3px, 3px); } .doc-sheet-2 { transform: translate(6px, 6px); } }
+
+/* Reading a document: pages follow each other downwards, documents sideways. */
+.doc-scroll { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.doc-scroll.is-page { scroll-snap-type: y mandatory; }
+.doc-page { margin: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px 76px; }
+.is-page .doc-page { height: 100%; scroll-snap-align: start; scroll-snap-stop: always; }
+.is-page .doc-page img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.is-width .doc-page { padding-bottom: 16px; }
+.is-width .doc-page:last-child { padding-bottom: 76px; }
+.is-width .doc-page img { width: 100%; max-width: 1200px; height: auto; }
+.doc-page img { background: rgb(var(--rk-print-mat)); box-shadow: var(--shadow-print); }

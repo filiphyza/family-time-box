@@ -1,5 +1,7 @@
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
-import type { CaptionContext, PhotoAnalysis } from './captionPrompt';
+import type { CaptionContext, DocumentCaptionContext, PhotoAnalysis } from './captionPrompt';
+import { MAX_DOCUMENT_PAGES } from './captionPrompt';
+export { MAX_DOCUMENT_PAGES };
 import { getSharedAiSettings, type CaptionProvider, type RestorationProvider } from './aiKeys';
 export type { CaptionProvider, RestorationProvider } from './aiKeys';
 import type { RestorationOptions } from './restorationPrompt';
@@ -36,6 +38,10 @@ export const analyzePhoto = (
   provider: CaptionProvider = getCaptionProvider(),
 ): Promise<PhotoAnalysis> =>
   (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople, context);
+
+/** Describes a document from its first pages (MAX_DOCUMENT_PAGES at most). */
+export const analyzeDocument = (pages: string[], document: DocumentCaptionContext, language: Language, provider: CaptionProvider = getCaptionProvider()): Promise<string> =>
+  (provider === 'claude' ? Claude.analyzeDocument : Gemini.analyzeDocument)(pages.slice(0, MAX_DOCUMENT_PAGES), document, language);
 
 export const getCaptionErrorMessage = (error: unknown, language: Language, provider: CaptionProvider = getCaptionProvider()): string =>
   provider === 'claude' ? Claude.getClaudeErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);

@@ -1,0 +1,244 @@
+import type { Firestore } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, doc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
+import type { ArchiveDocument, DocumentPage } from '../types';
+
+/**
+ * Where documents are kept. Unlike photos, page images are stored on their own and a record holds
+ * only references to them, so changing a caption never rewrites the scans.
+ */
+export interface DocumentBackend {
+  loadRecords(): Promise<ArchiveDocument[]>;
+  /** An address the browser can show for a stored image. */
+  imageUrl(reference: string): Promise<string>;
+  putImage(documentId: string, name: string, image: Blob): Promise<string>;
+  createRecord(record: ArchiveDocument): Promise<void>;
+  /** Changes only the given fields; fails when the document is no longer in the archive. */
+  updateRecord(id: string, changes: Partial<ArchiveDocument>): Promise<void>;
+  deleteRecord(id: string): Promise<void>;
+  /** Images no record points to any more. */
+  deleteImages(documentId: string, references: string[] | 'all'): Promise<void>;
+}
+
+const MISSING = 'This document is no longer in the archive.';
+const IMAGE_FIELDS = ['originalUrl', 'restoredUrl', 'thumbnailUrl'] as const;
+const pageImages = (page: DocumentPage) => IMAGE_FIELDS.map(field => page[field]).filter((value): value is string => Boolean(value));
+const extensionOf = (type: string) => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[type] || 'png';
+const applyChanges = (record: ArchiveDocument, changes: Partial<ArchiveDocument>): ArchiveDocument => {
+  const next: Record<string, unknown> = { ...record, ...changes };
+  for (const key of Object.keys(changes)) if (next[key] === undefined) delete next[key];
+  return next as unknown as ArchiveDocument;
+};
+
+/** The documents of one archive as last saved, with image references turned into browser addresses. */
+export class DocumentStore {
+  // `record` is what the archive holds. Browser addresses change with every load, so only records are compared.
+  private saved = new Map<string, { document: ArchiveDocument; record: ArchiveDocument }>();
+  private references = new Map<string, string>(); // browser address to stored reference
+
+  constructor(private backend: DocumentBackend) {}
+
+  current(): ArchiveDocument[] { return [...this.saved.values()].map(entry => entry.document); }
+
+  private async open(reference: string): Promise<string> {
+    let url: string;
+    // A page whose file is missing must not hide the rest; its reference is kept.
+    try { url = await this.backend.imageUrl(reference); }
+    catch (error) { console.warn('Could not load a document page image.', error); url = `missing:${reference}`; }
+    this.references.set(url, reference);
+    return url;
+  }
+
+  private toRecord(document: ArchiveDocument): ArchiveDocument {
+    const pages = document.pages.map(page => {
+      const stored = { ...page };
+      for (const field of IMAGE_FIELDS) if (page[field]) {
+        const reference = this.references.get(page[field]!);
+        if (!reference) throw new Error('This page image has not been stored yet.');
+        stored[field] = reference;
+      }
+      return stored;
+    });
+    // Leaves out undefined values, which Firestore refuses.
+    return JSON.parse(JSON.stringify({ ...document, pages }));
+  }
+
+  async load(): Promise<ArchiveDocument[]> {
+    const records = await this.backend.loadRecords();
+    this.saved.clear();
+    for (const record of records) {
+      const pages = await Promise.all((record.pages || []).map(async page => {
+        const opened = { ...page };
+        for (const field of IMAGE_FIELDS) if (page[field]) opened[field] = await this.open(page[field]!);
+        return opened;
+      }));
+      this.saved.set(record.id, { document: { ...record, pages }, record });
+    }
+    return this.current();
+  }
+
+  async putImage(documentId: string, name: string, dataUrl: string): Promise<string> {
+    const image = await (await fetch(dataUrl)).blob();
+    // Every image gets a name of its own, so saved ones are never overwritten.
+    return this.open(await this.backend.putImage(documentId, `${name}_${crypto.randomUUID()}`, image));
+  }
+
+  async save(document: ArchiveDocument): Promise<void> {
+    const before = this.saved.get(document.id)?.record;
+    const record = this.toRecord(document);
+    if (!before) await this.backend.createRecord(record);
+    else {
+      const keys = [...new Set([...Object.keys(before), ...Object.keys(record)])] as (keyof ArchiveDocument)[];
+      const changed = keys.filter(key => JSON.stringify(before[key]) !== JSON.stringify(record[key]));
+      if (changed.length) await this.backend.updateRecord(document.id, Object.fromEntries(changed.map(key => [key, record[key]])));
+    }
+    this.saved.set(document.id, { document, record });
+    if (!before) return;
+    // Only after the record is saved: images of removed pages and replaced restorations.
+    const kept = new Set(record.pages.flatMap(pageImages));
+    const dropped = before.pages.flatMap(pageImages).filter(reference => !kept.has(reference));
+    if (dropped.length) await this.cleanUp(document.id, dropped);
+  }
+
+  async delete(id: string): Promise<void> {
+    await this.backend.deleteRecord(id);
+    this.saved.delete(id);
+    await this.cleanUp(id, 'all');
+  }
+
+  private async cleanUp(id: string, references: string[] | 'all') {
+    // Leftover files only take up space; the change itself is already saved.
+    try { await this.backend.deleteImages(id, references); }
+    catch (error) { console.warn('Could not remove unused document page images.', error); }
+  }
+}
+
+// --- Browser (IndexedDB) ---
+
+// A separate database leaves the existing photo database and its migrations untouched.
+export class BrowserDocumentBackend implements DocumentBackend {
+  private database?: Promise<IDBDatabase>;
+
+  private open(): Promise<IDBDatabase> {
+    this.database ??= new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('ancestry-lens-documents', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('documents', { keyPath: 'id' });
+        request.result.createObjectStore('images'); // `<document id>/<name>` to Blob
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); this.database = undefined; };
+        resolve(db);
+      };
+    }).catch(error => { this.database = undefined; throw error; });
+    return this.database;
+  }
+
+  private async run<T>(store: 'documents' | 'images', mode: IDBTransactionMode, work: (store: IDBObjectStore, fail: (error: Error) => void) => IDBRequest | void): Promise<T> {
+    const db = await this.open();
+    return new Promise<T>((resolve, reject) => {
+      const transaction = db.transaction(store, mode);
+      let failure: unknown;
+      const request = work(transaction.objectStore(store), error => { failure = error; transaction.abort(); });
+      transaction.oncomplete = () => resolve((request as IDBRequest<T> | undefined)?.result as T);
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not access the browser archive.'));
+      transaction.onerror = () => {}; // The abort handler reports it.
+    });
+  }
+
+  loadRecords() { return this.run<ArchiveDocument[]>('documents', 'readonly', store => store.getAll()); }
+  async imageUrl(reference: string) {
+    const image = await this.run<Blob | undefined>('images', 'readonly', store => store.get(reference));
+    if (!image) throw new Error('Image not found.');
+    return URL.createObjectURL(image);
+  }
+  async putImage(documentId: string, name: string, image: Blob) {
+    const reference = `${documentId}/${name}`;
+    await this.run('images', 'readwrite', store => store.put(image, reference));
+    return reference;
+  }
+  async createRecord(record: ArchiveDocument) { await this.run('documents', 'readwrite', store => store.add(record)); }
+  async updateRecord(id: string, changes: Partial<ArchiveDocument>) {
+    await this.run('documents', 'readwrite', (store, fail) => {
+      const request = store.get(id);
+      request.onsuccess = () => { if (request.result) store.put(applyChanges(request.result, changes)); else fail(new Error(MISSING)); };
+    });
+  }
+  async deleteRecord(id: string) { await this.run('documents', 'readwrite', store => store.delete(id)); }
+  async deleteImages(documentId: string, references: string[] | 'all') {
+    await this.run('images', 'readwrite', store => {
+      if (references === 'all') store.delete(IDBKeyRange.bound(`${documentId}/`, `${documentId}/\uffff`));
+      else for (const reference of references) store.delete(reference);
+    });
+  }
+}
+
+// --- Local folder ---
+
+const DOCUMENTS_FILENAME = 'ancestry_documents.json';
+
+export class FolderDocumentBackend implements DocumentBackend {
+  constructor(private folders: () => { root: FileSystemDirectoryHandle; images: FileSystemDirectoryHandle }) {}
+
+  async loadRecords(): Promise<ArchiveDocument[]> {
+    let handle: FileSystemFileHandle;
+    try { handle = await this.folders().root.getFileHandle(DOCUMENTS_FILENAME); }
+    catch (error) {
+      if ((error as DOMException)?.name === 'NotFoundError') return [];
+      throw error;
+    }
+    // A damaged file is an error, not permission to overwrite it.
+    const records = JSON.parse(await (await handle.getFile()).text());
+    if (!Array.isArray(records)) throw new Error('The documents file is damaged.');
+    return records;
+  }
+  private async write(records: ArchiveDocument[]) {
+    await this.writeFile(await this.folders().root.getFileHandle(DOCUMENTS_FILENAME, { create: true }), JSON.stringify(records, null, 2));
+  }
+  private async writeFile(handle: FileSystemFileHandle, content: string | Blob) {
+    const writer = await handle.createWritable();
+    try { await writer.write(content); await writer.close(); }
+    catch (error) { try { await writer.abort(); } catch {} throw error; }
+  }
+  async imageUrl(reference: string) {
+    return URL.createObjectURL(await (await this.folders().images.getFileHandle(reference.split('/').pop()!)).getFile());
+  }
+  async putImage(documentId: string, name: string, image: Blob) {
+    const filename = `document_${documentId}_${name}.${extensionOf(image.type)}`;
+    await this.writeFile(await this.folders().images.getFileHandle(filename, { create: true }), image);
+    return `images/${filename}`;
+  }
+  async createRecord(record: ArchiveDocument) { await this.write([record, ...await this.loadRecords()]); }
+  async updateRecord(id: string, changes: Partial<ArchiveDocument>) {
+    const records = await this.loadRecords();
+    if (!records.some(record => record.id === id)) throw new Error(MISSING);
+    await this.write(records.map(record => record.id === id ? applyChanges(record, changes) : record));
+  }
+  async deleteRecord(id: string) { await this.write((await this.loadRecords()).filter(record => record.id !== id)); }
+  async deleteImages() { /* Files in the family's own folder are kept, as with photos. */ }
+}
+
+// --- Cloud (Firebase) ---
+
+export class CloudDocumentBackend implements DocumentBackend {
+  constructor(private db: Firestore, private storage: FirebaseStorage) {}
+
+  async loadRecords() { return (await getDocs(collection(this.db, 'documents'))).docs.map(snapshot => snapshot.data() as ArchiveDocument); }
+  async imageUrl(reference: string) { return reference; }
+  async putImage(documentId: string, name: string, image: Blob) {
+    const file = ref(this.storage, `documents/${documentId}/${name}`);
+    await uploadBytes(file, image, { contentType: image.type });
+    return getDownloadURL(file);
+  }
+  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), record); }
+  async updateRecord(id: string, changes: Partial<ArchiveDocument>) {
+    await updateDoc(doc(this.db, 'documents', id), Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value])));
+  }
+  async deleteRecord(id: string) { await deleteDoc(doc(this.db, 'documents', id)); }
+  async deleteImages(documentId: string, references: string[] | 'all') {
+    const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : references.map(url => ref(this.storage, url));
+    await Promise.all(files.map(file => deleteObject(file)));
+  }
+}

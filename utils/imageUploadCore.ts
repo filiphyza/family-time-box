@@ -45,12 +45,25 @@ export interface DecodedTiff {
   dateOfPhoto?: string;
 }
 
-/** Decodes the first readable page of a TIFF; later pages are ignored, as in the app. */
-export const decodeFirstTiffPage = (UTIF: TiffDecoder, buffer: ArrayBuffer): DecodedTiff => {
-  const pages = UTIF.decode(buffer);
-  const firstPage = pages.find(page => Array.isArray(page.t256) && Array.isArray(page.t257) &&
+const readableTiffPages = (UTIF: TiffDecoder, buffer: ArrayBuffer) => {
+  const pages = UTIF.decode(buffer).filter(page => Array.isArray(page.t256) && Array.isArray(page.t257) &&
     Number(page.t256[0]) > 0 && Number(page.t257[0]) > 0);
-  if (!firstPage) throw new Error('This TIFF has no readable image page.');
+  if (!pages.length) throw new Error('This TIFF has no readable image page.');
+  return pages;
+};
+
+/** Decodes the first readable page of a TIFF; later pages are ignored, as in the app's photo upload. */
+export const decodeFirstTiffPage = (UTIF: TiffDecoder, buffer: ArrayBuffer): DecodedTiff =>
+  decodeTiffPage(UTIF, buffer, readableTiffPages(UTIF, buffer)[0]);
+
+/** Every page of a TIFF, decoded one at a time; embedded previews (reduced-size copies) are not pages. */
+export function* decodeTiffPages(UTIF: TiffDecoder, buffer: ArrayBuffer): Generator<DecodedTiff> {
+  const pages = readableTiffPages(UTIF, buffer);
+  const full = pages.filter(page => !(Array.isArray(page.t254) && Number(page.t254[0]) & 1));
+  for (const page of full.length ? full : pages.slice(0, 1)) yield decodeTiffPage(UTIF, buffer, page);
+}
+
+const decodeTiffPage = (UTIF: TiffDecoder, buffer: ArrayBuffer, firstPage: Record<string, any>): DecodedTiff => {
   UTIF.decodeImage(buffer, firstPage);
   const { width, height } = firstPage;
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {

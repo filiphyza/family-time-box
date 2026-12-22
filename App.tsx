@@ -8,20 +8,24 @@ import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
 import { Slideshow } from './components/Slideshow';
-import { MultiFilter } from './components/MultiFilter';
+import { ArchiveToolbar } from './components/ArchiveToolbar';
+import { DocumentsView } from './components/DocumentsView';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Play, ListChecks, Users, Filter, MapPin, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
-import { createPeopleDirectory, idKey, relinker, relinkPersonKey } from './utils/personDirectory';
+import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
-import { collectArchiveLocations, locationKey } from './utils/locations';
+import { collectArchiveLocations } from './utils/locations';
+import { emptyFilters, filterArchive, yearSpan } from './utils/archiveFilters';
+import { documentTranslations } from './utils/documentTranslations';
+import { useDocuments } from './hooks/useDocuments';
 import { displaySource } from './utils/thumbnails';
 import { comparePhotoDates } from './utils/photoDates';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
@@ -31,7 +35,6 @@ import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
 import { needsReview } from './utils/photoReview';
-import { searchMatcher } from './utils/textSearch';
 import { usePageScrollLock } from './hooks/useOverlay';
 
 // Simple UUID generator fallback
@@ -71,7 +74,6 @@ const App: React.FC = () => {
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number } | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
   // Passing news fades after 4s; failures stay until dismissed (Rieky v2 Toast).
   useEffect(() => {
     if (!uploadSummary || uploadSummary.failed > 0) return;
@@ -98,13 +100,9 @@ const App: React.FC = () => {
   const t = translations[language];
 
   // Filters
-  const [filters, setFilters] = useState<FilterState>({
-    searchTerm: '',
-    people: [],
-    locations: [],
-    startDate: '',
-    endDate: '',
-  });
+  const [filters, setFilters] = useState<FilterState>(emptyFilters);
+  const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
+  const documents = useDocuments();
 
   // PWA Install Prompt Listener
   useEffect(() => {
@@ -140,6 +138,7 @@ const App: React.FC = () => {
     setFamilyTree(null);
     setTreeLoadError(false);
     setTreeSuggestions([]);
+    documents.reset();
     try {
         // If filesystem, we might not be connected yet (e.g. reload)
         const settings = storageService.getSettings();
@@ -159,6 +158,8 @@ const App: React.FC = () => {
         } else setCloudEmail(null);
         setCloudGate(null);
 
+        // On its own: documents that cannot be read must not hold up or hide the photos.
+        void documents.load();
         const [photoResult, treeResult, suggestionResult, aiSettingsResult] = await Promise.allSettled([
           storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(), storageService.loadSharedAiSettings(),
         ]);
@@ -449,41 +450,15 @@ const App: React.FC = () => {
   };
 
   // Who is in the tree and on which photos; names are shown and compared through this.
-  const directory = useMemo(() => createPeopleDirectory(familyTree, photos, language), [familyTree, photos, language]);
+  const directory = useMemo(() => {
+    const index = indexPeople(familyTree?.people || []);
+    return createPeopleDirectory(familyTree, photos, language, documents.people.map(entry => resolveCorrespondent(entry, index)));
+  }, [familyTree, photos, language, documents.people]);
 
-  const filteredPhotos = useMemo(() => {
-    let result = photos;
-
-    if (filters.searchTerm.trim()) {
-      const matches = searchMatcher(filters.searchTerm);
-      result = result.filter(p => matches(p.description, p.notes, p.location, ...collectArchivePeople([p])));
-    }
-
-    // Several people or places: a photo matches when it has any of them.
-    if (filters.people.length) {
-      const keys = new Set(filters.people);
-      result = result.filter(p => directory.onPhoto(p).some(person => keys.has(person.key)));
-    }
-
-    if (filters.locations.length) {
-      const keys = new Set(filters.locations.map(locationKey));
-      result = result.filter(p => !!p.location && keys.has(locationKey(p.location)));
-    }
-
-    // Year range: photos whose known year falls inside it; undated photos drop out once a bound is set.
-    const fromYear = /^\d{4}$/.test(filters.startDate) ? Number(filters.startDate) : null;
-    const toYear = /^\d{4}$/.test(filters.endDate) ? Number(filters.endDate) : null;
-    if (fromYear !== null || toYear !== null) {
-      result = result.filter(p => {
-        const year = Number(/^(\d{4})/.exec(p.dateOfPhoto || '')?.[1]);
-        return !!year && (fromYear === null || year >= fromYear) && (toYear === null || year <= toYear);
-      });
-    }
-    
-    const sortedResult = [...result].sort(comparePhotoDates);
-
-    return sortedResult;
-  }, [photos, filters, directory]);
+  const filteredPhotos = useMemo(() => filterArchive<Photo>(photos, filters, photo => ({
+    texts: [photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
+    personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
+  })).sort(comparePhotoDates), [photos, filters, directory]);
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
@@ -515,13 +490,6 @@ const App: React.FC = () => {
   };
   const getCurrentPhoto = (id: string) => replacingPhotoIds.current.has(id) || deletedPhotoIds.current.has(id) ? undefined : photosRef.current.find(photo => photo.id === id);
 
-  const peopleOptions = useMemo(() => {
-    const options = directory.people.map(person => ({ value: person.key, label: person.label, search: person.search }));
-    // A chosen name that is no longer on any photo can still be unticked.
-    const missing = filters.people.filter(key => !options.some(option => option.value === key));
-    return [...missing.map(key => ({ value: key, label: key.replace(/^\w+:/, '') })), ...options];
-  }, [directory, filters.people]);
-
   // Storage updated the photos of renamed people and of names that became shared; show the same here.
   const saveTree = async (next: FamilyTreeData, save: () => Promise<void>) => {
     const previous = familyTree?.people || [];
@@ -535,10 +503,13 @@ const App: React.FC = () => {
         setPhotos(current => current.map(relink));
         setSelectedPhoto(current => current && relink(current));
       }
-      setFilters(current => {
+      documents.relink(previous, next.people);
+      const relinkFilters = (current: FilterState) => {
         const people = [...new Set(current.people.map(key => relinkPersonKey(key, previous, next.people)))];
         return people.length === current.people.length && people.every((key, position) => key === current.people[position]) ? current : { ...current, people };
-      });
+      };
+      setFilters(relinkFilters);
+      setDocumentFilters(relinkFilters);
       setFamilyTree(next);
     } finally { setTreeSaving(false); }
   };
@@ -559,7 +530,8 @@ const App: React.FC = () => {
     setTreeSuggestions(remaining);
   };
 
-  const locationOptions = useMemo(() => collectArchiveLocations(photos).map(place => ({ value: place, label: place })), [photos]);
+  const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
+  const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
 
   // People filter shortcuts from the family tree, seen from its starting person; members are filter options.
   const familyGroups = useMemo(() => {
@@ -639,8 +611,7 @@ const App: React.FC = () => {
   // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
   const galleryLoading = isLoading && !uploadProgress && photos.length === 0;
   const galleryMeta = useMemo(() => {
-    const years = filteredPhotos.map(photo => /^(\d{4})/.exec(photo.dateOfPhoto || '')?.[1]).filter(Boolean).map(Number);
-    const span = years.length ? (Math.min(...years) === Math.max(...years) ? `${years[0]}` : `${Math.min(...years)}–${Math.max(...years)}`) : '';
+    const span = yearSpan(filteredPhotos.map(photo => photo.dateOfPhoto));
     const peopleTotal = familyTree?.people.length || directory.people.length;
     return [`${filteredPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
   }, [filteredPhotos, familyTree, directory, t]);
@@ -649,28 +620,9 @@ const App: React.FC = () => {
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
   const pageTabs = [
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
+    { mode: 'documents', label: documentTranslations[language].title, Icon: FileText },
     { mode: 'tree', label: t.familyTree, Icon: GitBranch },
   ] as const;
-  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0);
-  const filterSelects = (
-    <>
-      <MultiFilter label={t.allPeople} icon={Users} options={peopleOptions} selected={filters.people}
-        onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
-        groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
-      <MultiFilter label={t.allPlaces} icon={MapPin} options={locationOptions} selected={filters.locations}
-        onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
-        searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
-      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
-        {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
-          {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
-          <input type="number" inputMode="numeric" min={1800} max={2100} step={1}
-            aria-label={field === 'startDate' ? t.yearFrom : t.yearTo} placeholder={field === 'startDate' ? t.yearFrom : t.yearTo}
-            value={filters[field]} onChange={(e) => setFilters(prev => ({...prev, [field]: e.target.value.slice(0, 4)}))}
-            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
-        </React.Fragment>)}
-      </div>
-    </>
-  );
 
   return (
     <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
@@ -696,12 +648,12 @@ const App: React.FC = () => {
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
               active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
-            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress) || treeSaving}>
+            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || treeSaving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
             {cloudEmail && (
               <button type="button" onClick={handleSignOut} className={iconButton}
-                title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress) || treeSaving}>
+                title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress || documents.progress) || treeSaving}>
                 <LogOut size={20} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )}
@@ -771,6 +723,9 @@ const App: React.FC = () => {
           ) : familyTree ? (
             <FamilyTree tree={familyTree} directory={directory} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} suggestions={treeSuggestions} onSuggestion={handleTreeSuggestion} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
+        ) : viewMode === 'documents' ? (
+          !archiveBlocked && <DocumentsView api={documents} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
+            filters={documentFilters} onFiltersChange={setDocumentFilters} isEditing={isEditing} onEditingChange={setIsEditing} navigationEdge={navigationEdge} language={language} />
         ) : viewMode === 'upload' ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div className="text-center space-y-2">
@@ -802,51 +757,8 @@ const App: React.FC = () => {
               </button>}
             </div>
 
-            {/* Toolbar (Rieky v2): thin, sticky under the header */}
-            <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-              <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
-              <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2">
-                <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs">
-                  <span className="sr-only">{t.searchPlaceholder}</span>
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
-                  <input
-                    type="search"
-                    placeholder={t.searchPlaceholder}
-                    value={filters.searchTerm}
-                    onChange={(e) => setFilters(prev => ({...prev, searchTerm: e.target.value}))}
-                    className="h-10 w-full rounded border border-edge bg-paper pl-9 pr-3 text-[15px] text-ink focus:border-oxblood focus:outline-none lg:h-9"
-                  />
-                </label>
-                <div className="hidden items-center gap-2 lg:flex">{filterSelects}</div>
-                <button type="button" onClick={() => setFiltersOpen(open => !open)} aria-expanded={filtersOpen} aria-controls="gallery-filters"
-                  className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink lg:hidden">
-                  <Filter size={16} strokeWidth={1.5} aria-hidden="true" />{t.filter}{activeFilterCount > 0 && <span className="text-oxblood">({activeFilterCount})</span>}
-                </button>
-                {/* The view's own actions, at the end of the row */}
-                <div className="ml-auto flex shrink-0 items-center gap-4">
-                  <button
-                    type="button" role="switch" aria-checked={isEditing}
-                    onClick={() => setIsEditing(current => !current)}
-                    className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]"
-                  >
-                    <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
-                      <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
-                    </span>
-                    {t.editMode}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('upload')}
-                    aria-label={t.uploadBtn}
-                    className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9"
-                  >
-                    <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
-                    <span className="hidden sm:inline">{t.uploadBtn}</span>
-                  </button>
-                </div>
-              </div>
-              {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 lg:hidden">{filterSelects}</div>}
-            </div>
+            <ArchiveToolbar filters={filters} onFiltersChange={setFilters} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
+              isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')} />
 
             <div className="pt-6 sm:pt-8">
             {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
@@ -873,7 +785,7 @@ const App: React.FC = () => {
       </main>
 
       {/* Phone page tabs (Rieky v2 bottom bar) */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-2 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>
+      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>
         {pageTabs.map(({ mode, label, Icon }) => (
           <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 border-t-2 text-xs font-semibold ${viewMode === mode ? 'border-oxblood text-oxblood' : 'border-transparent text-ink-soft'}`}>

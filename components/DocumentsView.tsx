@@ -1,0 +1,177 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Files, Loader2, PlusCircle, Sparkles } from 'lucide-react';
+import type { ArchiveDocument, DocumentPage, FilterState, Language } from '../types';
+import { documentTranslations } from '../utils/documentTranslations';
+import { filterArchive, yearSpan } from '../utils/archiveFilters';
+import { collectArchiveLocations } from '../utils/locations';
+import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
+import { comparePhotoDates } from '../utils/photoDates';
+import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
+import * as AiService from '../services/aiProvider';
+import type { DocumentsApi, ImportFailure } from '../hooks/useDocuments';
+import { usePageScrollLock } from '../hooks/useOverlay';
+import { ArchiveToolbar } from './ArchiveToolbar';
+import { DocumentEditor } from './DocumentEditor';
+import { DocumentViewer } from './DocumentViewer';
+import { PhotoGallerySkeleton } from './PhotoGallerySkeleton';
+import type { PhotoNavigationProps } from './PhotoNavigation';
+import { UploadZone } from './UploadZone';
+import './PhotoGrid.css';
+import './Documents.css';
+
+interface DocumentsViewProps {
+  api: DocumentsApi;
+  directory: PeopleDirectory;
+  familyGroups: { label: string; members: string[] }[];
+  knownLocations: string[]; // places used anywhere in the archive
+  filters: FilterState;
+  onFiltersChange: (change: (filters: FilterState) => FilterState) => void;
+  isEditing: boolean;
+  onEditingChange: (editing: boolean) => void;
+  navigationEdge: PhotoNavigationProps['activeEdge'];
+  language: Language;
+}
+
+const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string; language: Language; onOpen: () => void }> = ({ document, correspondence, language, onOpen }) => {
+  const d = documentTranslations[language];
+  const [loaded, setLoaded] = useState(false);
+  const cover = document.pages[0];
+  const date = document.date && markUnconfirmed(formatPartialDate(document.date, language), document.unconfirmed?.date);
+  const label = [document.description || correspondence || cover.fileName, date].filter(Boolean).join(' · ');
+  return (
+    <button type="button" onClick={onOpen} title={label} className="rk-tile doc-tile group" style={{ '--ar': Math.min(Math.max(cover.aspect || 0.7, 0.4), 3) } as React.CSSProperties}>
+      <span className="rk-frame">
+        {document.pages.length > 2 && <span aria-hidden="true" className="doc-sheet doc-sheet-2" />}
+        {document.pages.length > 1 && <span aria-hidden="true" className="doc-sheet doc-sheet-1" />}
+        <span aria-hidden="true" className="doc-paper" />
+        <img loading="lazy" decoding="async" src={cover.thumbnailUrl} alt={label} onLoad={() => setLoaded(true)} className={loaded ? 'is-loaded' : ''} />
+        <span className="rk-badges">
+          {document.pages.some(page => page.restoredUrl) && <span title={d.restored} className="inline-flex items-center border border-river-ink bg-paper px-1.5 py-1 text-river-ink"><Sparkles size={12} aria-hidden="true" /><span className="sr-only">{d.restored}</span></span>}
+          {document.pages.length > 1 && <span aria-label={`${d.pages}: ${document.pages.length}`} className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold leading-none tabular-nums text-ink"><Files size={12} aria-hidden="true" />{document.pages.length}</span>}
+        </span>
+      </span>
+      {date && <span className="rk-tile-meta">{date}</span>}
+      {correspondence && <span className="text-sm leading-5 text-ink">{correspondence}</span>}
+      {document.description && <span className="rk-tile-caption">{document.description}</span>}
+    </button>
+  );
+};
+
+/** The Documents page: like the photo gallery, for things with several pages. */
+export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language }) => {
+  const d = documentTranslations[language];
+  const [adding, setAdding] = useState(false);
+  const [failures, setFailures] = useState<ImportFailure[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [sequence, setSequence] = useState<string[]>([]); // stays the same while the open document is edited
+  const [pageId, setPageId] = useState('');
+  // Kept here, so a restoration goes on while other documents are open.
+  const [restoringIds, setRestoringIds] = useState<ReadonlySet<string>>(new Set());
+  const restoring = useRef(new Set<string>());
+  usePageScrollLock(Boolean(openId));
+
+  const names = (entries: ArchiveDocument['senders']) => entries.map(entry => markUnconfirmed(resolveCorrespondent(entry, directory.index).name, entry.unconfirmed)).join(', ');
+  const correspondenceOf = (document: ArchiveDocument) => {
+    const from = names(document.senders), to = names(document.recipients);
+    return from && to ? `${from} → ${to}` : from ? `${d.from}: ${from}` : to ? `${d.to}: ${to}` : '';
+  };
+  const shown: ArchiveDocument[] = useMemo(() => filterArchive<ArchiveDocument>(api.documents, filters, document => {
+    const people = [...document.senders, ...document.recipients].map(entry => resolveCorrespondent(entry, directory.index));
+    return { texts: [document.description, document.notes, document.location, ...people.map(directory.label)], personKeys: people.map(person => person.key), location: document.location, date: document.date };
+  }).sort((a, b) => comparePhotoDates({ dateOfPhoto: a.date, uploadDate: a.uploadDate }, { dateOfPhoto: b.date, uploadDate: b.uploadDate })), [api.documents, filters, directory]);
+  const documentLocations = useMemo(() => collectArchiveLocations(api.documents), [api.documents]);
+  const meta = [d.count(shown.length), yearSpan(shown.map(document => document.date))].filter(Boolean).join(' · ');
+
+  const open = (document: ArchiveDocument, among: string[]) => { setSequence(among); setOpenId(document.id); setPageId(document.pages[0].id); };
+  const byId = new Map<string, ArchiveDocument>(api.documents.map(document => [document.id, document]));
+  const current = openId ? byId.get(openId) : undefined;
+  const available = sequence.filter(id => byId.has(id));
+  const index = current ? available.indexOf(current.id) : -1;
+  const goTo = (step: -1 | 1) => { const next = byId.get(available[index + step]); if (next) open(next, sequence); };
+  const navigation: PhotoNavigationProps = {
+    index, total: available.length, language, activeEdge: navigationEdge, onPrevious: () => goTo(-1), onNext: () => goTo(1),
+    labels: { group: d.navigation, position: d.position, previous: d.previous, next: d.next },
+  };
+
+  const create = async (files: FileList) => {
+    setFailures([]);
+    const result = await api.create([...files]);
+    setFailures(result.failures);
+    if (!result.id) return;
+    setAdding(false);
+    // Straight to the details and the order of the pages.
+    onEditingChange(true);
+    open(api.get(result.id)!, [result.id, ...shown.map(document => document.id)]);
+  };
+
+  const restore = async (documentId: string, page: DocumentPage, options: AiService.RestorationOptions) => {
+    if (restoring.current.has(page.id)) return;
+    const mark = (busy: boolean) => { if (busy) restoring.current.add(page.id); else restoring.current.delete(page.id); setRestoringIds(new Set(restoring.current)); };
+    mark(true);
+    let restored: string;
+    try { restored = await AiService.restorePhoto(page.originalUrl, options); }
+    catch (error) {
+      console.error('Page restoration failed', error);
+      mark(false);
+      alert(AiService.getRestorationErrorMessage(error, language));
+      return;
+    }
+    try { if (api.get(documentId)) await api.setRestored(documentId, page.id, restored); }
+    catch (error) { console.error('Could not save the restored page', error); alert(d.saveFailed); }
+    finally { mark(false); }
+  };
+
+  const failureList = failures.length > 0 && (
+    <div role="alert" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">
+      {failures.map((failure, position) => <p key={position}>{failure.fileName}: {d.importErrors[failure.reason]}</p>)}
+    </div>
+  );
+  const startAdding = () => { setFailures([]); setAdding(true); };
+
+  if (adding) return (
+    <div className="mx-auto max-w-3xl space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <button type="button" disabled={Boolean(api.progress)} onClick={() => { setAdding(false); setFailures([]); }} className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink-soft hover:text-ink disabled:opacity-50"><ArrowLeft size={16} aria-hidden="true" />{d.back}</button>
+      <div className="space-y-2 text-center"><h1 className="text-3xl font-bold text-ink">{d.addTitle}</h1><p className="text-ink-soft">{d.addDesc}</p></div>
+      {failureList}
+      <UploadZone onFileSelect={create} language={language} disabled={api.loading} progress={api.progress} title={d.dropTitle} description={d.dropDesc} progressTitle={d.adding} />
+    </div>
+  );
+
+  const pageProps = { language, directory, pageId, onPageChange: setPageId, onClose: () => setOpenId(null), navigation, restoringIds };
+  return (
+    <div className="rk-gallery">
+      {failureList}
+      <div className="rk-titleband flex items-center gap-4 sm:gap-5">
+        <div className="rk-titleblock"><div className="rk-title-line">
+          <h1>{d.title}</h1>
+          {!api.loading && !api.loadError && <span className="rk-title-meta">{meta}</span>}
+        </div></div>
+        {api.progress && <Loader2 size={18} className="animate-spin text-ink-soft" aria-hidden="true" />}
+      </div>
+      {api.loadError ? (
+        <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
+          <p>{api.loadError === 'denied' ? d.loadDenied : d.loadFailed}</p>
+          <button type="button" onClick={() => void api.load()} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{d.retry}</button>
+        </div>
+      ) : <>
+        <ArchiveToolbar filters={filters} onFiltersChange={onFiltersChange} directory={directory} familyGroups={familyGroups} locations={documentLocations} language={language}
+          isEditing={isEditing} onEditingChange={onEditingChange} searchPlaceholder={d.search} addLabel={d.add} onAdd={startAdding} />
+        <div className="pt-6 sm:pt-8">
+          {api.loading && !api.documents.length ? <PhotoGallerySkeleton label={d.loading} /> : shown.length ? (
+            <div className="rk-grid">
+              {shown.map(document => <DocumentCard key={document.id} document={document} correspondence={correspondenceOf(document)} language={language} onOpen={() => open(document, shown.map(item => item.id))} />)}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-4 py-20 text-center">
+              <h2 className="text-[26px] leading-8 text-ink">{d.none}</h2>
+              <button type="button" onClick={startAdding} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]"><PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{d.add}</button>
+            </div>
+          )}
+        </div>
+      </>}
+      {current && (isEditing
+        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => void restore(current.id, page, options)} />
+        : <DocumentViewer key={current.id} {...pageProps} document={current} onEdit={() => onEditingChange(true)} />)}
+    </div>
+  );
+};

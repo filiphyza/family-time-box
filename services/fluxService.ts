@@ -58,7 +58,7 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
   });
   const result = await fal.subscribe(FLUX_MODELS.restoration, {
     input: {
-      prompt: buildRestorationPrompt(options.notes),
+      prompt: buildRestorationPrompt(options.notes, options.kind),
       image_url: `data:${photo.mimeType};base64,${photo.data}`,
       ...(photo.width && photo.height ? { aspect_ratio: closestAspectRatio(photo.width, photo.height) } : {}),
       output_format: 'jpeg',

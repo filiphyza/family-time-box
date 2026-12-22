@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { CLAUDE_MODELS } from './claudeModels.mjs';
 import { prepareImage } from './imagePrep';
-import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type CaptionContext, type PhotoAnalysis } from './captionPrompt';
+import { CAPTION_SYSTEM_INSTRUCTION, DOCUMENT_SYSTEM_INSTRUCTION, buildCaptionRequest, buildDocumentRequest, finishCaption, getImageDetails, type CaptionContext, type DocumentCaptionContext, type PhotoAnalysis } from './captionPrompt';
 import { getAiKey } from './aiKeys';
 
 const getApiKey = (): string => getAiKey('claude');
@@ -47,9 +47,22 @@ export const analyzePhoto = async (
   descriptionPeople: PhotoDescriptionPerson[] = [],
   context: CaptionContext = {},
 ): Promise<PhotoAnalysis> => {
-  const anthropic = getClient();
-  const photo = await prepareImage(await getImageDetails(image), { maxEdge: MAX_EDGE, acceptedTypes: CLAUDE_IMAGE_TYPES, providerName: 'Claude' });
   const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople, context);
+  const text = await requestAnalysis([image], CAPTION_SYSTEM_INSTRUCTION, caption.userText);
+  return finishCaption('Claude', text, caption, dateContext, locationContext, language);
+};
+
+/** Describes one document from its pages, in reading order. */
+export const analyzeDocument = async (pages: string[], document: DocumentCaptionContext, language: Language): Promise<string> => {
+  const caption = buildDocumentRequest(document, language);
+  const text = await requestAnalysis(pages, DOCUMENT_SYSTEM_INSTRUCTION, caption.userText, 120_000);
+  return finishCaption('Claude', text, caption, document.date, document.location, language).description;
+};
+
+const requestAnalysis = async (sources: string[], system: string, userText: string, timeout?: number): Promise<string | undefined> => {
+  const anthropic = getClient();
+  const images = [];
+  for (const source of sources) images.push(await prepareImage(await getImageDetails(source), { maxEdge: MAX_EDGE, acceptedTypes: CLAUDE_IMAGE_TYPES, providerName: 'Claude' }));
   const response = await anthropic.beta.messages.create({
     model: CLAUDE_MODELS.analysis,
     max_tokens: 8000,
@@ -58,21 +71,21 @@ export const analyzePhoto = async (
     fallbacks: 'default',
     // Captions are a simple task: low effort keeps them fast and cheap.
     output_config: { effort: 'low', format: { type: 'json_schema', schema: CAPTION_SCHEMA } },
-    system: CAPTION_SYSTEM_INSTRUCTION,
+    system,
     messages: [{
       role: 'user',
       content: [
-        { type: 'image', source: { type: 'base64', media_type: photo.mimeType as ClaudeImageType, data: photo.data } },
-        { type: 'text', text: caption.userText },
+        ...images.map(image => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: image.mimeType as ClaudeImageType, data: image.data } })),
+        { type: 'text', text: userText },
       ],
     }],
-  });
+  }, timeout ? { timeout } : undefined);
   if (response.stop_reason === 'refusal') {
     throw Object.assign(new Error('Claude declined to describe this photo.'), { refusal: true });
   }
   if (response.stop_reason === 'max_tokens') throw new Error('Claude returned incomplete analysis. Please try again.');
   const text = response.content.find(block => block.type === 'text');
-  return finishCaption('Claude', text?.type === 'text' ? text.text : undefined, caption, dateContext, locationContext, language);
+  return text?.type === 'text' ? text.text : undefined;
 };
 
 export const getClaudeErrorMessage = (error: unknown, language: Language): string => {

@@ -9,9 +9,9 @@ import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
-import { normalizePersonName, personNameKey } from '../utils/people';
+import { personNameKey } from '../utils/people';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
-import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
+import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
@@ -47,7 +47,7 @@ interface PhotoEditorProps {
   reviewOthersLeft?: number; // Review mode: photos still waiting besides this one; undefined outside it.
 }
 
-const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
+export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
   <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
 
 // Someone working through suggestions keeps the panel open from photo to photo.
@@ -219,15 +219,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     });
   };
 
-  // The spelling the archive already uses, and the person in the tree when the name means just one.
-  const knownPerson = (choice: PersonChoice): PersonChoice => {
-    const known = directory.people.filter(person => choice.personId ? person.personId === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
-    return known.length === 1 ? { name: known[0].name, ...(known[0].personId ? { personId: known[0].personId } : {}) } : { ...choice, name: normalizePersonName(choice.name) };
-  };
   const saveFaceTag = (choice: PersonChoice, point: { x: number; y: number }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const person = knownPerson(choice);
+    const person = knownPerson(directory, choice);
     if (!person.name) return;
     const tag: FaceTag = { id: crypto.randomUUID(), name: person.name, x: point.x, y: point.y, ...(person.personId ? { personId: person.personId } : {}) };
     onUpdate({ ...addPhotoPerson(current, person), ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}), faceTags: [...(current.faceTags || []), tag] });
@@ -272,7 +267,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const addPerson = (choice: PersonChoice) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const person = knownPerson(choice);
+    const person = knownPerson(directory, choice);
     if (!person.name || directory.onPhoto(current).some(item => item.key === choiceKey(person))) return;
     onUpdate({ ...addPhotoPerson(current, person),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });

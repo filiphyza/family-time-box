@@ -7,10 +7,12 @@ interface PhotoDateFieldProps {
   value: string;
   language: Language;
   onChange: (value: string) => void;
+  label?: string;
 }
 
-export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language, onChange }) => {
+export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language, onChange, label }) => {
   const t = translations[language];
+  const title = label || t.dateTaken;
   const errorId = useId();
   const [draft, setDraft] = useState(() => partialDateDraft(value));
   const [invalid, setInvalid] = useState(false);
@@ -36,10 +38,10 @@ export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language,
   const hasDay = draft.precision === 'date';
   const inputClass = 'w-full min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none';
   const labelClass = 'block min-w-0 space-y-1 text-xs text-slate-400';
-  const dateLabel = (part: string) => `${t.dateTaken} ${part.toLowerCase()}`;
+  const dateLabel = (part: string) => `${title} ${part.toLowerCase()}`;
 
   return <fieldset className="space-y-2" aria-describedby={invalid ? errorId : undefined}>
-    <legend className="mb-2 text-xs uppercase tracking-wider text-slate-500 font-bold">{t.dateTaken}</legend>
+    <legend className="mb-2 text-xs uppercase tracking-wider text-slate-500 font-bold">{title}</legend>
     <label className={labelClass}>{t.treeDatePrecision}
       <select aria-label={dateLabel(t.treeDatePrecision)} value={draft.precision} className={inputClass}
         onChange={event => update({ ...draft, precision: event.target.value as DatePrecision })}>

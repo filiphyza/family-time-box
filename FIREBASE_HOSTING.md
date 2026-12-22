@@ -10,7 +10,8 @@ allowlist can read or change them. Everyone else sees a sign-in screen, and afte
 | App code | GitHub (public) | Anyone (contains no photos and no secrets) |
 | Photo records, family tree | Firestore `photos/*`, `archive/familyTree` | Allowlisted accounts (`firebase/firestore.rules`) |
 | Search data (face signatures, scene fingerprints) | Firestore `photoIndexes/*`, one per photo | Allowlisted accounts (`firebase/firestore.rules`) |
-| Image files | Cloud Storage `photos/<id>/…` | Allowlisted accounts (`firebase/storage.rules`) |
+| Documents (letters, IDs, magazines…) | Firestore `documents/*` | Allowlisted accounts (`firebase/firestore.rules`) |
+| Image files | Cloud Storage `photos/<id>/…`, `documents/<id>/…` | Allowlisted accounts (`firebase/storage.rules`) |
 | Allowlist | Firestore `access/allowlist` → `emails` | Edited only in the console or by the upload script |
 | Gemini key | Each person's browser (Settings > General) | Only that person |
 
@@ -104,3 +105,11 @@ To move an archive created before this change, do these steps once, in this orde
 The app, the analysis function and the connector all read search data still inside a photo record while that photo
 has no `photoIndexes` record, so nothing breaks before or during the move.
 
+## Documents section
+
+Documents need the current rules: until they are published, the Documents page says that the cloud archive does
+not allow documents yet, and everything else works as before. Publish them before (or right after) deploying the site:
+
+```powershell
+npx firebase-tools deploy --only firestore:rules,storage --project <projectId>
+```

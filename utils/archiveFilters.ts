@@ -1,0 +1,35 @@
+import type { FilterState } from '../types';
+import { locationKey } from './locations';
+import { searchMatcher } from './textSearch';
+
+/** What the search box and the filters look at, for photos and documents alike. */
+export interface Filterable { texts: unknown[]; personKeys: string[]; location?: string; date?: string }
+
+export const emptyFilters = (): FilterState => ({ searchTerm: '', people: [], locations: [], startDate: '', endDate: '' });
+
+export const filterArchive = <T>(items: T[], filters: FilterState, describe: (item: T) => Filterable): T[] => {
+  const matches = searchMatcher(filters.searchTerm);
+  const people = new Set(filters.people);
+  const places = new Set(filters.locations.map(locationKey));
+  const fromYear = /^\d{4}$/.test(filters.startDate) ? Number(filters.startDate) : null;
+  const toYear = /^\d{4}$/.test(filters.endDate) ? Number(filters.endDate) : null;
+  return items.filter(item => {
+    const { texts, personKeys, location, date } = describe(item);
+    if (!matches(...(texts as (string | undefined)[]))) return false;
+    // Several people or places: an item matches when it has any of them.
+    if (people.size && !personKeys.some(key => people.has(key))) return false;
+    if (places.size && !(location && places.has(locationKey(location)))) return false;
+    // Year range: undated items drop out once a bound is set.
+    if (fromYear === null && toYear === null) return true;
+    const year = Number(/^(\d{4})/.exec(date || '')?.[1]);
+    return !!year && (fromYear === null || year >= fromYear) && (toYear === null || year <= toYear);
+  });
+};
+
+/** "1961–1988", or one year, or nothing when no date is known. */
+export const yearSpan = (dates: (string | undefined)[]): string => {
+  const years = dates.map(date => Number(/^(\d{4})/.exec(date || '')?.[1])).filter(Boolean);
+  if (!years.length) return '';
+  const first = Math.min(...years), last = Math.max(...years);
+  return first === last ? `${first}` : `${first}–${last}`;
+};

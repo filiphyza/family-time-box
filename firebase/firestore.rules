@@ -22,6 +22,11 @@ service cloud.firestore {
       allow read, write: if isFamily();
     }
 
+    // Letters, IDs, magazines…: one record per document, with its pages in order.
+    match /documents/{documentId} {
+      allow read, write: if isFamily();
+    }
+
     match /archive/{documentId} {
       allow read, write: if isFamily();
     }

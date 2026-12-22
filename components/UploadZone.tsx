@@ -40,9 +40,12 @@ interface UploadZoneProps {
   language: Language;
   disabled?: boolean;
   progress?: UploadProgress | null;
+  title?: string;
+  description?: string;
+  progressTitle?: string;
 }
 
-export const UploadZone: React.FC<UploadZoneProps> = ({ onFileSelect, language, disabled = false, progress }) => {
+export const UploadZone: React.FC<UploadZoneProps> = ({ onFileSelect, language, disabled = false, progress, title, description, progressTitle }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const t = translations[language];
   const busy = disabled || Boolean(progress);
@@ -56,7 +59,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onFileSelect, language, 
   return (
     <div
       role={busy ? 'group' : 'button'}
-      aria-label={t.dropZoneTitle}
+      aria-label={title || t.dropZoneTitle}
       aria-disabled={busy}
       aria-busy={busy}
       tabIndex={busy ? -1 : 0}
@@ -85,13 +88,13 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onFileSelect, language, 
       <div className={`w-16 h-16 bg-slate-800 rounded-full flex items-center justify-center mb-6 shadow-lg ${busy ? '' : 'group-hover:scale-110 transition-transform group-hover:bg-slate-700'}`}>
         {busy ? <Loader2 aria-hidden="true" className="animate-spin text-sepia-400" size={32} /> : <Upload aria-hidden="true" className="text-sepia-400" size={32} />}
       </div>
-      <h3 className="text-xl font-semibold text-white mb-2">{progress ? t.uploadInProgress : busy ? t.uploadLoadingArchive : t.dropZoneTitle}</h3>
+      <h3 className="text-xl font-semibold text-white mb-2">{progress ? progressTitle || t.uploadInProgress : busy ? t.uploadLoadingArchive : title || t.dropZoneTitle}</h3>
       {progress ? (
         <>
           <p className="text-slate-400 text-sm mb-6 max-w-md">{t.uploadWait}</p>
           <UploadProgressPanel progress={progress} language={language} />
         </>
-      ) : <p className="text-slate-400 max-w-md">{busy ? t.uploadWait : t.dropZoneDesc}</p>}
+      ) : <p className="text-slate-400 max-w-md">{busy ? t.uploadWait : description || t.dropZoneDesc}</p>}
     </div>
   );
 };
