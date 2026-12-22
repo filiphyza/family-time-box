@@ -1,0 +1,92 @@
+import type { Photo } from '../types';
+
+/**
+ * One difference between two versions of a photo record. Saves write only these, so an edit made
+ * from an outdated copy never undoes what someone else saved in the meantime.
+ */
+export type PhotoChange =
+  /** `value` undefined removes the field. */
+  | { path: string[]; value: unknown }
+  /** Items of a list that came and went; other people's additions to the same list survive. */
+  | { path: string[]; added: unknown[]; removed: unknown[] };
+
+const MAP_FIELDS = new Set<string>(['aiMetadata', 'autoSuggestions', 'unconfirmed', 'taggedAt']);
+const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags']);
+const AI_FIELDS = ['dateOfPhoto', 'location', 'description'] as const;
+
+// Firestore does not keep the order of keys, so {a, b} and {b, a} are the same value.
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) =>
+  item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
+
+export const sameValue = (a: unknown, b: unknown): boolean => a === b ||
+  (typeof a === 'object' && typeof b === 'object' && a !== null && b !== null && canonical(a) === canonical(b));
+
+const listChange = (path: string[], before: unknown[], after: unknown[]): PhotoChange => {
+  const beforeKeys = new Set(before.map(canonical));
+  const afterKeys = new Set(after.map(canonical));
+  const added = after.filter(item => !beforeKeys.has(canonical(item)));
+  const removed = before.filter(item => !afterKeys.has(canonical(item)));
+  // A list with repeated items, or one that was only reordered, cannot be described item by item.
+  if (beforeKeys.size !== before.length || afterKeys.size !== after.length || (!added.length && !removed.length)) return { path, value: after };
+  return { path, added, removed };
+};
+
+/** What turns `before` into `after`. */
+export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
+  const changes: PhotoChange[] = [];
+  for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const old = (before as any)[field], next = (after as any)[field];
+    if (sameValue(old, next)) continue;
+    if (MAP_FIELDS.has(field)) {
+      for (const key of new Set([...Object.keys(old || {}), ...Object.keys(next || {})])) {
+        if (!sameValue(old?.[key], next?.[key])) changes.push({ path: [field, key], value: next?.[key] });
+      }
+    } else if (LIST_FIELDS.has(field) && Array.isArray(old) && Array.isArray(next)) changes.push(listChange([field], old, next));
+    else changes.push({ path: [field], value: next });
+  }
+  // A newly entered value is no longer the AI's, even if a suggestion for it arrived unseen.
+  for (const field of AI_FIELDS) {
+    if (!sameValue(before[field], after[field]) && !after.aiMetadata?.[field] && !changes.some(({ path }) => path[0] === 'aiMetadata' && path[1] === field)) {
+      changes.push({ path: ['aiMetadata', field], value: undefined });
+    }
+  }
+  return changes;
+}
+
+/** Applies changes to a possibly newer record. Applying the same changes twice changes nothing more. */
+export function applyPhotoChanges(photo: Photo, changes: PhotoChange[]): Photo {
+  const result: Record<string, any> = { ...photo };
+  for (const change of changes) {
+    const [field, key] = change.path;
+    if ('added' in change) {
+      const removed = new Set(change.removed.map(canonical));
+      const kept = ((result[field] || []) as unknown[]).filter(item => !removed.has(canonical(item)));
+      const present = new Set(kept.map(canonical));
+      result[field] = [...kept, ...change.added.filter(item => !present.has(canonical(item)))];
+    } else if (key === undefined) {
+      if (change.value === undefined) delete result[field]; else result[field] = change.value;
+    } else if (change.value !== undefined) result[field] = { ...result[field], [key]: change.value };
+    else if (result[field] && key in result[field]) {
+      const { [key]: _removed, ...rest } = result[field];
+      result[field] = rest;
+    }
+  }
+  return result as Photo;
+}
+
+/** `latest`, plus whatever `mine` changed since `base`. */
+export const rebasePhoto = (latest: Photo, base: Photo, mine: Photo): Photo => applyPhotoChanges(latest, photoChanges(base, mine));
+
+/** `latest`, reusing the objects of `known` for everything that did not change; `known` itself when nothing did. */
+export function adoptPhoto(known: Photo, latest: Photo): Photo {
+  const result: Record<string, any> = {};
+  let changed = false;
+  for (const field of new Set([...Object.keys(known), ...Object.keys(latest)])) {
+    const old = (known as any)[field], next = (latest as any)[field];
+    const same = sameValue(old, next);
+    if (!same) changed = true;
+    if (next !== undefined) result[field] = same ? old : next;
+  }
+  return changed ? result as Photo : known;
+}

@@ -16,6 +16,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
 import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { adoptPhoto, rebasePhoto } from './utils/photoChanges';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -489,6 +490,28 @@ const App: React.FC = () => {
     onNext: () => navigatePhoto(1),
   };
   const getCurrentPhoto = (id: string) => replacingPhotoIds.current.has(id) || deletedPhotoIds.current.has(id) ? undefined : photosRef.current.find(photo => photo.id === id);
+
+  // Show the photo at once, then pick up what was saved elsewhere since the archive was loaded.
+  const refreshPhoto = async (id: string) => {
+    const version = loadVersion.current;
+    try {
+      const latest = await storageService.refreshPhoto(id);
+      if (!latest || version !== loadVersion.current || !getCurrentPhoto(id)) return;
+      const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
+      committedPhotos.current.set(id, latest);
+      // Edits still waiting to be saved stay on top.
+      const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, rebasePhoto(latest, base, photo)) : photo;
+      if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return;
+      photosRef.current = photosRef.current.map(merge);
+      setPhotos(current => current.map(merge));
+      setSelectedPhoto(current => current && merge(current));
+    } catch (error) {
+      // Offline, for example: the loaded copy stays usable, and saving writes only what changed.
+      console.warn('Could not refresh the photo', error);
+    }
+  };
+  const openPhotoId = selectedPhoto?.id;
+  useEffect(() => { if (openPhotoId) void refreshPhoto(openPhotoId); }, [openPhotoId]);
 
   // Storage updated the photos of renamed people and of names that became shared; show the same here.
   const saveTree = async (next: FamilyTreeData, save: () => Promise<void>) => {

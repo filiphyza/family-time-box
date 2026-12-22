@@ -1,4 +1,5 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { applyPhotoChanges, photoChanges } from '../utils/photoChanges';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 
 const LEGACY_KEY = 'ancestry-lens-photos';
@@ -83,13 +84,34 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhoto(photo: Photo): Promise<void> {
+  async loadPhoto(known: Photo): Promise<Photo | null> {
+    const db = await this.ready();
+    return new Promise((resolve, reject) => {
+      const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(known.id);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async savePhoto(photo: Photo, _replaceOriginal = false, _resetIndexes = false, base?: Photo): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
-      transaction.objectStore(STORE_NAME).put(photo);
+      const store = transaction.objectStore(STORE_NAME);
+      let failure: unknown;
+      if (!base) store.put(photo);
+      else {
+        // Another tab may have saved since: write only what changed here.
+        const request = store.get(photo.id);
+        request.onsuccess = () => {
+          try {
+            if (!request.result) throw new Error('The photo is no longer in this archive.');
+            store.put(applyPhotoChanges(request.result, photoChanges(base, photo)));
+          } catch (error) { failure = error; transaction.abort(); }
+        };
+      }
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error ?? new Error('Could not save the photo.'));
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save the photo.'));
       transaction.onerror = () => {};
     });
   }
