@@ -161,6 +161,8 @@ export interface FamilyMemberChoice {
   personId?: string; // Someone already in the tree.
   createNew?: boolean; // A new person even if the name is already in the tree.
   birthDate?: string; // For a new person, to tell them apart from someone with the same name.
+  maidenName?: string; // Likewise.
+  newId?: string; // For a new person: an id chosen beforehand.
 }
 
 /** Links someone to the tree. A name alone means the person who already has it, or a new person. */
@@ -176,7 +178,9 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
   const isNew = !person;
   if (!person) {
     if (choice.birthDate && !isPartialDate(choice.birthDate)) fail('invalidDate');
-    person = { id: makeId(), name, ...getPersonNameParts({ name }), ...(choice.birthDate ? { birthDate: choice.birthDate } : {}) };
+    if (choice.newId && tree.people.some(candidate => candidate.id === choice.newId)) fail('duplicateRelation');
+    person = { id: choice.newId || makeId(), name, ...getPersonNameParts({ name }), ...(choice.birthDate ? { birthDate: choice.birthDate } : {}),
+      ...(choice.maidenName ? { maidenName: normalizePersonName(choice.maidenName) } : {}) };
     tree.people.push(person);
   }
   if (relation.type === 'self') { tree.rootId = person.id; if (isNew) assertUnique(tree, person.id); return tree; }

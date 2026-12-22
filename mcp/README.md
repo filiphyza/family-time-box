@@ -97,6 +97,15 @@ It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free pa
 - Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (allowlist, images below 60 MB) apply.
 - Difference: the connector encodes JPEGs with `jpeg-js` (no chroma subsampling), so converted TIFFs are about 1.8× larger than the same scan uploaded in the browser.
 
+People and names:
+
+- People may share a name; full name, maiden name and birth date together must be unique. `suggest_relative` refuses a
+  name that is taken when these details differ, unless `newPerson: true` says it is someone else.
+- Results carry a `label` with the years as the app shows them, "Ján Hyža (1930 - 1999)".
+- `suggest_relative` returns the new person's `personId` right away. Further suggestions can use it, so several generations
+  can be proposed without confirming each layer. The app lists such a branch together, with **Confirm all**; dismissing or
+  withdrawing a person takes everything that builds on them along.
+
 Safety rules, enforced by the connector:
 
 - A suggestion only fills an empty field or replaces another unconfirmed suggestion. Anything the family entered

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions } from '../../types';
 import { isPartialDate } from '../../utils/partialDates';
-import { normalizePersonName, personNameKey } from '../../utils/people';
+import { normalizePersonName, personLabel, personNameKey } from '../../utils/people';
 import { idKey, isUnconfirmedPerson, nameKey, setUnconfirmedPerson } from '../../utils/personDirectory';
-import { conflictingDetails, treeSuggestionProblem, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import { conflictingDetails, projectTree, suggestionBranch, treeSuggestionProblem, treeSuggestionsProblem, validateTreeSuggestions, withNeeds } from '../../utils/treeSuggestions';
 import type { ArchivePhoto } from './archive';
 import { fold, isSuggestedValue, personResolver, type SuggestableField } from './queries';
 
@@ -204,21 +204,27 @@ const treeDetails = (input: TreeDetailsInput): FamilyTreeSuggestionDetails | und
   return Object.keys(details).length ? details : undefined;
 };
 
+const samePerson = (a?: string, b?: string) => !a || !b || a === b;
 const sameRequest = (a: FamilyTreeSuggestion, b: FamilyTreeSuggestion) =>
   a.kind === b.kind && a.personId === b.personId && a.relation === b.relation && personNameKey(a.name || '') === personNameKey(b.name || '')
-  && (!a.relativeId || !b.relativeId || a.relativeId === b.relativeId);
+  && samePerson(a.relativeId || a.newPersonId, b.relativeId || b.newPersonId);
 
 export interface TreeSuggestionInput extends TreeDetailsInput {
   kind: 'relative' | 'details';
   person: string;
   relation?: 'parent' | 'spouse' | 'child';
   name?: string;
+  newPerson?: boolean; // Someone else than the person who already has this name.
   reason?: string;
   basedOnPhotoIds?: string[];
 }
 
 export const planTreeSuggestion = (tree: FamilyTreeData, current: FamilyTreeSuggestions, input: TreeSuggestionInput, knownPhotoIds: Set<string>, now = new Date()): { next: FamilyTreeSuggestions; suggestion: FamilyTreeSuggestion } => {
-  const anchor = personResolver(tree).find(input.person);
+  // People who are themselves only suggested count too, so whole branches can be proposed at once.
+  const pending = validateTreeSuggestions(current).suggestions;
+  const projected = projectTree(tree, pending);
+  const resolver = personResolver(projected);
+  const anchor = resolver.find(input.person);
   if (!anchor) throw new Error(`No person "${input.person}" in the family tree. Use list_people to find them.`);
   const details = treeDetails(input);
   const sources = [...new Set(input.basedOnPhotoIds || [])];
@@ -230,35 +236,41 @@ export const planTreeSuggestion = (tree: FamilyTreeData, current: FamilyTreeSugg
 
   let suggestion: FamilyTreeSuggestion;
   if (input.kind === 'relative') {
-    const known = personResolver(tree).find(input.name || '');
+    if (input.newPerson && resolver.byId.has((input.name || '').trim())) throw new Error('newPerson needs the new person\'s full name, not the id of someone in the tree.');
+    const known = input.newPerson ? undefined : resolver.find(input.name || '');
     const name = known?.name || normalizePersonName(input.name || '');
     if (!name) throw new Error('Give the relative\'s full name.');
     if (!input.relation) throw new Error('Give the relation: parent, spouse or child.');
-    suggestion = { ...base, kind: 'relative', relation: input.relation, name, ...(known ? { relativeId: known.id } : {}) };
+    if (!known && /\(.*\d.*\)/.test(name)) throw new Error('Give the name without years: the app adds "(YYYY - YYYY)" itself from birthDate and deathDate.');
+    suggestion = { ...base, kind: 'relative', relation: input.relation, name, ...(known ? { relativeId: known.id } : { newPersonId: randomUUID() }) };
     const existing = known;
     if (existing && details) {
-      const conflicts = conflictingDetails(tree, existing.id, details);
+      const conflicts = conflictingDetails(projected, existing.id, details);
+      if (conflicts.includes('birthDate') || conflicts.includes('maidenName')) throw new Error(`${personLabel(existing)} [id ${existing.id}] already has a different ${conflicts.join(', ')}. If you mean someone else with the same name, repeat with newPerson: true; if it is the same person, leave those details out, because suggestions never replace them.`);
       if (conflicts.length) throw new Error(`${existing.name} already has a different ${conflicts.join(', ')}; suggestions never replace it.`);
     }
   } else {
     if (!details) throw new Error('Give at least one detail: birthDate, deathDate, places, maidenName or gender.');
-    const conflicts = conflictingDetails(tree, anchor.id, details);
+    const conflicts = conflictingDetails(projected, anchor.id, details);
     if (conflicts.length) throw new Error(`${anchor.name} already has a different ${conflicts.join(', ')}; suggestions never replace it.`);
     suggestion = { ...base, kind: 'details' };
   }
 
-  const problem = treeSuggestionProblem(tree, suggestion);
-  if (problem) throw new Error(`This would not fit the family tree (${problem}). Check the people with get_person first.`);
-  const pending = validateTreeSuggestions(current).suggestions;
   if (pending.some(other => sameRequest(other, suggestion))) throw new Error('The same suggestion is already waiting for review.');
+  const problem = treeSuggestionsProblem(tree, withNeeds([suggestion], pending)) || treeSuggestionProblem(projected, suggestion);
+  if (problem === 'duplicateName') throw new Error('Someone with the same full name, maiden name and birth date is already in the tree or suggested, and that combination must be unique. If it is the same person, link them by id; if not, give a birthDate or maidenName that tells them apart.');
+  if (problem) throw new Error(`This would not fit the family tree (${problem}), counting the suggestions already waiting. Check the people with get_person and list_tree_suggestions first.`);
   if (pending.length >= MAX_PENDING_TREE_SUGGESTIONS) throw new Error('Too many tree suggestions are waiting; ask the family to review them first.');
   return { next: { suggestions: [...pending, suggestion] }, suggestion };
 };
 
+/** Suggestions that build on the withdrawn one go with it. */
 export const planWithdrawTreeSuggestion = (current: FamilyTreeSuggestions, id: string): FamilyTreeSuggestions => {
   const pending = validateTreeSuggestions(current).suggestions;
   const target = pending.find(suggestion => suggestion.id === id);
   if (!target) throw new Error('No pending tree suggestion with that id (it may have been confirmed or dismissed).');
   if (target.suggestedBy !== SUGGESTED_BY) throw new Error('That suggestion was not made by Claude; leave it to the family.');
-  return { suggestions: pending.filter(suggestion => suggestion.id !== id) };
+  const branch = new Set(suggestionBranch(target, pending));
+  if ([...branch].some(suggestion => suggestion.suggestedBy !== SUGGESTED_BY)) throw new Error('A suggestion that was not made by Claude builds on this one; leave it to the family.');
+  return { suggestions: pending.filter(suggestion => !branch.has(suggestion)) };
 };

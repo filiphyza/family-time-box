@@ -34,7 +34,7 @@ interface Props {
   onSave: (tree: FamilyTreeData) => Promise<void>;
   onPersonSave: (tree: FamilyTreeData, personId: string) => Promise<void>;
   suggestions?: FamilyTreeSuggestion[];
-  onSuggestion?: (suggestion: FamilyTreeSuggestion, confirm: boolean) => Promise<void>;
+  onSuggestion?: (suggestions: FamilyTreeSuggestion[], confirm: boolean) => Promise<void>;
 }
 const clampScale = (scale: number, minimum = 0.01) => Math.min(2, Math.max(minimum, scale));
 // Phones (portrait, or landscape with little height) get floating controls and a smaller start zoom.

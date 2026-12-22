@@ -164,6 +164,7 @@ export interface FamilyTreeSuggestion {
   relation?: 'parent' | 'spouse' | 'child'; // relative only: what `name` is to `personId`.
   name?: string; // relative only: full name of the relative, new or already in the tree.
   relativeId?: string; // relative only: which person already in the tree, when several share the name.
+  newPersonId?: string; // relative only: the id the new person gets once confirmed, so further suggestions can build on them.
   details?: FamilyTreeSuggestionDetails;
   reason?: string;
   sourcePhotoIds?: string[];

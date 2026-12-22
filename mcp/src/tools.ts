@@ -6,7 +6,7 @@ import { AuthError } from './firestoreSource';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
 import { MAX_NOTE, planAddNotes, planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
-import { describeTreeSuggestion, treeSuggestionProblem } from '../../utils/treeSuggestions';
+import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
 
 /**
  * The connector's tools, shared by the local stdio server (mcp/src/server.ts) and the hosted
@@ -17,7 +17,7 @@ export interface ToolOptions {
   localFileUploads?: boolean;
 }
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
@@ -30,6 +30,9 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
 - Two tools save at once, without review: add_photo_notes adds text to a photo's internal notes, and mark_photo_unconfirmed marks a date, place or person as a guess. Use them only when the user asked for that change, and say what you saved. Neither can remove anything: editing notes and clearing a mark is done by the family in the app.
+- People may share a full name. What must be unique is the combination of full name, maiden name and birth date. So the same name does not mean the same person: compare maiden names and birth dates, use ids when a name is shared, and give the birthDate and maidenName you know for a new person.
+- The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "(1960 - )" means no known death, and there are no years when neither date is known. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
+- To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
 - "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
@@ -306,25 +309,31 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   const treeTool = (kind: 'relative' | 'details') => async (input: any) => {
     try {
       const { source, writer } = await writerFor();
-      const [tree, photos] = await Promise.all([source.loadFamilyTree(), source.loadPhotos()]);
+      // Photos are only needed to check the evidence.
+      const [tree, photos] = await Promise.all([source.loadFamilyTree(true), input.basedOnPhotoIds?.length ? source.loadPhotos() : []]);
       const known = new Set(photos.map(photo => photo.id));
-      let suggestion: any;
+      let suggestion: any, pending: any[] = [];
       await writer.updateTreeSuggestions(current => {
         const plan = planTreeSuggestion(tree, current, { ...input, kind }, known);
         suggestion = plan.suggestion;
+        pending = plan.next.suggestions;
         return plan.next;
       });
-      return json({ saved: true, suggestionId: suggestion.id, summary: describeTreeSuggestion(tree, suggestion, 'en'), note: pendingNote });
+      return json({
+        saved: true, suggestionId: suggestion.id, personId: suggestion.newPersonId || suggestion.relativeId || suggestion.personId,
+        summary: describeTreeSuggestion(tree, suggestion, 'en', projectTree(tree, pending)), note: pendingNote,
+      });
     } catch (error) { return failure(error); }
   };
 
   server.registerTool('suggest_relative', {
     title: 'Suggest a family-tree relative',
-    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. The suggestion waits in the tree\'s Suggestions list until confirmed.',
+    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. "person" and "name" may also be people who are only suggested so far: use the personId this tool returned, and add children, grandchildren and so on without waiting for confirmation. Suggest the closest generation first. The suggestion waits in the tree\'s Suggestions list until confirmed.',
     inputSchema: {
-      person: z.string().describe('Existing person (name or id) the relative attaches to.'),
+      person: z.string().describe('Person the relative attaches to: name or id, in the tree or suggested earlier.'),
       relation: z.enum(['parent', 'spouse', 'child']).describe('What "name" is to "person".'),
-      name: z.string().describe('Full name of the relative, or the id of someone already in the tree (needed when several people share the name).'),
+      name: z.string().describe('Full name of the relative, or the id of someone already in the tree (needed when several people share the name). Without years.'),
+      newPerson: z.boolean().optional().describe('True when this is someone else than the person who already has this name. Give a birthDate or maidenName that differs: full name, maiden name and birth date together must be unique.'),
       ...detailsShape,
       ...evidenceShape,
     },
@@ -333,14 +342,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_person_details', {
     title: 'Suggest details for a person',
-    description: 'Proposes birth/death dates, places, maiden name or gender for someone in the family tree. Only fills empty details (places are added); a value that differs from an existing one is refused.',
+    description: 'Proposes birth/death dates, places, maiden name or gender for someone in the family tree, or for someone suggested earlier (by personId). Only fills empty details (places are added); a value that differs from an existing one is refused.',
     inputSchema: { person: z.string().describe('Name or id.'), ...detailsShape, ...evidenceShape },
     annotations: suggests,
   }, treeTool('details'));
 
   server.registerTool('list_tree_suggestions', {
     title: 'List pending tree suggestions',
-    description: 'Family-tree suggestions waiting for review, with ids for withdraw_suggestion. (Pending photo suggestions: search_photos with withPendingSuggestions.)',
+    description: 'Family-tree suggestions waiting for review, with ids for withdraw_suggestion. "personId" is the person each one adds, links or completes; "waitsFor" lists suggestions that have to be confirmed first. (Pending photo suggestions: search_photos with withPendingSuggestions.)',
     inputSchema: {},
     annotations: readOnly,
   }, async () => {
@@ -348,18 +357,25 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const source = await archive();
       if (!source.source.writer) return json({ suggestions: [], note: 'Tree suggestions are only kept in the hosted archive.' });
       const [tree, current] = await Promise.all([source.loadFamilyTree(), source.source.writer.loadTreeSuggestions()]);
-      return json({ suggestions: current.suggestions.map(suggestion => ({
-        id: suggestion.id, ...describeTreeSuggestion(tree, suggestion, 'en'),
+      const projected = projectTree(tree, current.suggestions);
+      return json({ suggestions: current.suggestions.map(suggestion => {
+        const problem = treeSuggestionsProblem(tree, withNeeds([suggestion], current.suggestions));
+        const waitsFor = suggestionNeeds(suggestion, current.suggestions).map(need => need.id);
+        return {
+        id: suggestion.id, ...describeTreeSuggestion(tree, suggestion, 'en', projected),
+        personId: suggestion.newPersonId || suggestion.relativeId || suggestion.personId,
+        ...(waitsFor.length ? { waitsFor } : {}),
         suggestedBy: suggestion.suggestedBy || 'unknown', createdAt: suggestion.createdAt,
         ...(suggestion.reason ? { reason: suggestion.reason } : {}),
-        ...(treeSuggestionProblem(tree, suggestion) ? { problem: `No longer fits the tree (${treeSuggestionProblem(tree, suggestion)})` } : {}),
-      })) });
+        ...(problem ? { problem: `No longer fits the tree (${problem})` } : {}),
+        };
+      }) });
     } catch (error) { return failure(error); }
   });
 
   server.registerTool('withdraw_suggestion', {
     title: 'Withdraw a suggestion',
-    description: 'Removes one of Claude\'s own pending suggestions: a photo field (date, location, description), a suggested face tag (faceTagId from get_photo), or a tree suggestion (id from list_tree_suggestions). Confirmed data and the app\'s own suggestions are never touched.',
+    description: 'Removes one of Claude\'s own pending suggestions: a photo field (date, location, description), a suggested face tag (faceTagId from get_photo), or a tree suggestion (id from list_tree_suggestions), together with any that build on it. Confirmed data and the app\'s own suggestions are never touched.',
     inputSchema: {
       photoId: z.string().optional(),
       field: z.enum(['date', 'location', 'description']).optional(),
@@ -371,8 +387,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     try {
       const { source, writer } = await writerFor();
       if (treeSuggestionId) {
-        await writer.updateTreeSuggestions(current => planWithdrawTreeSuggestion(current, treeSuggestionId));
-        return json({ withdrawn: true, treeSuggestionId });
+        let alsoWithdrawn: string[] = [];
+        await writer.updateTreeSuggestions(current => {
+          const next = planWithdrawTreeSuggestion(current, treeSuggestionId);
+          const kept = new Set(next.suggestions.map(suggestion => suggestion.id));
+          alsoWithdrawn = current.suggestions.map(suggestion => suggestion.id).filter(id => id !== treeSuggestionId && !kept.has(id));
+          return next;
+        });
+        return json({ withdrawn: true, treeSuggestionId, ...(alsoWithdrawn.length ? { alsoWithdrawn } : {}) });
       }
       if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
       await writer.updatePhoto(photoId, photo => planWithdrawFromPhoto(photo, { field, faceTagId }));

@@ -40,7 +40,7 @@ export const validateTreeSuggestions = (value: unknown): FamilyTreeSuggestions =
       ...(Array.isArray(item.sourcePhotoIds) ? { sourcePhotoIds: item.sourcePhotoIds.filter(isText) } : {}),
     };
     if (item.kind === 'relative' && RELATIONS.includes(item.relation as typeof RELATIONS[number]) && isText(item.name)) {
-      suggestions.push({ ...base, kind: 'relative', relation: item.relation, name: normalizePersonName(item.name), ...(isText(item.relativeId) ? { relativeId: item.relativeId } : {}) });
+      suggestions.push({ ...base, kind: 'relative', relation: item.relation, name: normalizePersonName(item.name), ...(isText(item.relativeId) ? { relativeId: item.relativeId } : isText(item.newPersonId) ? { newPersonId: item.newPersonId } : {}) });
     } else if (item.kind === 'details' && details) {
       suggestions.push({ ...base, kind: 'details' });
     } else continue;
@@ -84,14 +84,17 @@ const fillDetails = (tree: FamilyTreeData, personId: string, details: FamilyTree
 
 /** The person already in the tree that a suggested relative means, if any. */
 const suggestedRelative = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion) => suggestion.kind !== 'relative' ? undefined
-  : tree.people.find(person => suggestion.relativeId ? person.id === suggestion.relativeId : personNameKey(person.name) === personNameKey(suggestion.name || ''));
+  : tree.people.find(person => suggestion.relativeId || suggestion.newPersonId ? person.id === (suggestion.relativeId || suggestion.newPersonId) : personNameKey(person.name) === personNameKey(suggestion.name || ''));
 
 /** The tree after confirming a suggestion. Throws FamilyTreeError when it no longer fits the tree. */
 export const applyTreeSuggestion = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion): FamilyTreeData => {
   if (!tree.people.some(person => person.id === suggestion.personId)) throw new FamilyTreeError('invalidTarget');
   if (suggestion.kind === 'details') return fillDetails(tree, suggestion.personId, suggestion.details || {});
   if (!suggestion.name || !suggestion.relation) throw new FamilyTreeError('invalidName');
-  let next = addFamilyMember(tree, suggestion.name, { type: suggestion.relation, personId: suggestion.personId }, { personId: suggestion.relativeId });
+  let next = addFamilyMember(tree, suggestion.name, { type: suggestion.relation, personId: suggestion.personId }, suggestion.newPersonId
+    // Someone new, even if a namesake has joined the tree since.
+    ? { createNew: true, newId: suggestion.newPersonId, birthDate: suggestion.details?.birthDate, maidenName: suggestion.details?.maidenName }
+    : { personId: suggestion.relativeId });
   if (suggestion.details) {
     const added = suggestedRelative(next, suggestion);
     if (added) next = fillDetails(next, added.id, suggestion.details);
@@ -105,14 +108,48 @@ export const treeSuggestionProblem = (tree: FamilyTreeData, suggestion: FamilyTr
   catch (error) { return (error as FamilyTreeError).code || 'invalidTree'; }
 };
 
+/** Pending suggestions that have to be confirmed first, because they add someone this one refers to. */
+export const suggestionNeeds = (suggestion: FamilyTreeSuggestion, all: FamilyTreeSuggestion[]) => all.filter(other =>
+  other.id !== suggestion.id && other.newPersonId && (other.newPersonId === suggestion.personId || other.newPersonId === suggestion.relativeId));
+
+/** Follows `next` from the given suggestions; keeps the order of `all`, in which needs come first. */
+const reach = (from: FamilyTreeSuggestion[], all: FamilyTreeSuggestion[], next: (suggestion: FamilyTreeSuggestion) => FamilyTreeSuggestion[]) => {
+  const found = new Set(from.map(item => item.id));
+  const queue = [...from];
+  for (let index = 0; index < queue.length; index++) for (const item of next(queue[index])) if (!found.has(item.id)) { found.add(item.id); queue.push(item); }
+  return [...all.filter(item => found.has(item.id)), ...from.filter(item => !all.some(other => other.id === item.id))];
+};
+
+/** A suggestion with everything that builds on it. */
+export const suggestionBranch = (suggestion: FamilyTreeSuggestion, all: FamilyTreeSuggestion[]) =>
+  reach([suggestion], all, item => all.filter(other => suggestionNeeds(other, all).some(need => need.id === item.id)));
+
+/** The same suggestions with everything they need. */
+export const withNeeds = (suggestions: FamilyTreeSuggestion[], all: FamilyTreeSuggestion[]) =>
+  reach(suggestions, all, item => suggestionNeeds(item, all));
+
+export const applyTreeSuggestions = (tree: FamilyTreeData, suggestions: FamilyTreeSuggestion[]): FamilyTreeData => suggestions.reduce(applyTreeSuggestion, tree);
+
+export const treeSuggestionsProblem = (tree: FamilyTreeData, suggestions: FamilyTreeSuggestion[]): string | null => {
+  try { applyTreeSuggestions(tree, suggestions); return null; }
+  catch (error) { return (error as FamilyTreeError).code || 'invalidTree'; }
+};
+
+/** The tree as it would be with every pending suggestion that fits. */
+export const projectTree = (tree: FamilyTreeData, pending: FamilyTreeSuggestion[]): FamilyTreeData => pending.reduce((current, suggestion) => {
+  try { return applyTreeSuggestion(current, suggestion); } catch { return current; }
+}, tree);
+
 const words = {
   en: {
+    namesake: 'not the same person as',
     parent: 'parent', spouse: 'spouse', child: 'child', born: 'born', died: 'died', places: 'places', maidenName: 'maiden name',
     male: 'male', female: 'female',
     relative: (name: string, relation: string, anchor: string, existing: boolean) => `Add ${name}${existing ? ' (already in the tree)' : ''} as ${relation} of ${anchor}`,
     details: (anchor: string) => `Complete the details of ${anchor}`,
   },
   sk: {
+    namesake: 'iná osoba než',
     parent: 'rodič', spouse: 'partner / partnerka', child: 'dieťa', born: 'narodenie', died: 'úmrtie', places: 'miesta', maidenName: 'rodné priezvisko',
     male: 'muž', female: 'žena',
     relative: (name: string, relation: string, anchor: string, existing: boolean) => `Pridať: ${name}${existing ? ' (už je v rodokmeni)' : ''} – ${relation} osoby ${anchor}`,
@@ -120,16 +157,22 @@ const words = {
   },
 };
 
-export const describeTreeSuggestion = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion, language: Language) => {
+/** `projected` (see projectTree) names people who are themselves still waiting; the others appear only with what is confirmed. */
+export const describeTreeSuggestion = (tree: FamilyTreeData, suggestion: FamilyTreeSuggestion, language: Language, projected: FamilyTreeData = tree) => {
   const w = words[language];
-  const target = tree.people.find(person => person.id === suggestion.personId);
+  const confirmed = new Map(tree.people.map(person => [person.id, person]));
+  const people = projected.people.map(person => confirmed.get(person.id) || person);
+  const target = people.find(person => person.id === suggestion.personId);
   const anchor = target ? personLabel(target) : '?';
-  const existing = suggestedRelative(tree, suggestion);
-  const title = suggestion.kind === 'relative'
-    ? w.relative(existing ? personLabel(existing) : suggestion.name || '?', w[suggestion.relation || 'child'], anchor, Boolean(existing))
-    : w.details(anchor);
   const details = suggestion.details || {};
+  const existing = suggestion.newPersonId ? undefined : suggestedRelative(tree, suggestion);
+  const relative = existing || (suggestion.relativeId && suggestedRelative(projected, suggestion)) || { name: suggestion.name || '?', birthDate: details.birthDate, deathDate: details.deathDate };
+  const title = suggestion.kind === 'relative'
+    ? w.relative(personLabel(relative), w[suggestion.relation || 'child'], anchor, Boolean(existing))
+    : w.details(anchor);
+  const namesakes = suggestion.newPersonId ? people.filter(person => person.id !== suggestion.newPersonId && personNameKey(person.name) === personNameKey(suggestion.name || '')) : [];
   const facts = [
+    namesakes.length && `${w.namesake} ${namesakes.map(personLabel).join(', ')}`,
     details.birthDate && `${w.born}: ${formatPartialDate(details.birthDate, language)}`,
     details.deathDate && `${w.died}: ${formatPartialDate(details.deathDate, language)}`,
     details.maidenName && `${w.maidenName}: ${details.maidenName}`,

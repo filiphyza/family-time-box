@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FamilyTreeSuggestion, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
-import { applyTreeSuggestion } from './utils/treeSuggestions';
+import { applyTreeSuggestions } from './utils/treeSuggestions';
 import { FamilyTree } from './components/FamilyTree';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
@@ -546,13 +546,15 @@ const App: React.FC = () => {
   const handlePersonSave = (next: FamilyTreeData, personId: string) => saveTree(next, () => storageService.savePersonDetails(next, personId));
 
   // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
-  const handleTreeSuggestion = async (suggestion: FamilyTreeSuggestion, confirm: boolean) => {
+  // Several at once are saved as one change: a new person together with the relatives that build on them.
+  const handleTreeSuggestion = async (suggestions: FamilyTreeSuggestion[], confirm: boolean) => {
     if (confirm) {
       if (!familyTree) return;
-      await handleTreeSave(applyTreeSuggestion(familyTree, suggestion));
+      await handleTreeSave(applyTreeSuggestions(familyTree, suggestions));
     }
     const latest = await storageService.loadTreeSuggestions();
-    const remaining = latest.suggestions.filter(item => item.id !== suggestion.id);
+    const done = new Set(suggestions.map(item => item.id));
+    const remaining = latest.suggestions.filter(item => !done.has(item.id));
     await storageService.saveTreeSuggestions({ suggestions: remaining });
     setTreeSuggestions(remaining);
   };

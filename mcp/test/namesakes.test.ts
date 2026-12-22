@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { toArchivePhoto } from '../src/archive';
 import { listPeople, personDetail, photoDetail, searchPhotos } from '../src/queries';
 import { planFaceName, planTreeSuggestion } from '../src/suggestions';
-import { applyTreeSuggestion } from '../../utils/treeSuggestions';
+import { applyTreeSuggestion, describeTreeSuggestion } from '../../utils/treeSuggestions';
 import { validateFamilyTree } from '../../utils/familyTree';
 import type { FamilyTreeData } from '../../types';
 
@@ -33,8 +33,10 @@ describe('people with the same name', () => {
     const listed = listPeople(photos, tree);
     expect(listed.people.map(({ id, photoCount }) => [id, photoCount])).toEqual(expect.arrayContaining([['old', 2], ['young', 2], ['father', 0]]));
     expect(listed.taggedButNotInTree).toEqual([{ name: 'Jozef Hyža', photoCount: 1 }]);
-    expect(photoDetail(photos[2], tree).people).toEqual([{ name: 'Jozef Hyža', personId: 'old' }, { name: 'Jozef Hyža', personId: 'young' }]);
-    expect(photoDetail(photos[3], tree).people).toEqual([{ name: 'Jozef Hyža' }]);
+    expect(photoDetail(photos[2], tree).people).toEqual([
+      { name: 'Jozef Hyža', label: 'Jozef Hyža (1890 - 1962)', personId: 'old' }, { name: 'Jozef Hyža', label: 'Jozef Hyža (1960 - )', personId: 'young' }]);
+    expect(searchPhotos(photos, tree, { person: 'old' }).photos.find(item => item.id === 'both')?.people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - )']);
+    expect(photoDetail(photos[3], tree).people).toEqual([{ name: 'Jozef Hyža', label: 'Jozef Hyža' }]);
   });
 
   it('asks which one is meant instead of guessing', () => {
@@ -47,6 +49,20 @@ describe('people with the same name', () => {
     const { patch, tag } = planFaceName(photos[1], tree, { person: 'old', x: 50, y: 50 });
     expect(tag).toMatchObject({ name: 'Jozef Hyža', personId: 'old', aiSuggested: true });
     expect(patch).not.toHaveProperty('people'); // the name is already there
+  });
+
+  it('adds a namesake only when told it is someone else, and keeps the identity unique', () => {
+    const input = { kind: 'relative' as const, person: 'young', relation: 'child' as const, name: 'Ján Hyža', birthDate: '1990' };
+    expect(() => planTreeSuggestion(tree, { suggestions: [] }, input, new Set())).toThrow(/Ján Hyža \(1930 - \) \[id father\].*newPerson: true/);
+    const { next, suggestion } = planTreeSuggestion(tree, { suggestions: [] }, { ...input, newPerson: true }, new Set());
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Ján Hyža (1990 - ) as child of Jozef Hyža (1960 - )', facts: ['not the same person as Ján Hyža (1930 - )', 'born: 1990'] });
+    expect(applyTreeSuggestion(tree, suggestion).people.filter(person => person.name === 'Ján Hyža').map(person => person.birthDate)).toEqual(['1930', '1990']);
+    expect(() => planTreeSuggestion(tree, { suggestions: [] }, { ...input, birthDate: '1930', newPerson: true }, new Set())).toThrow(/must be unique/);
+    // The same goes for someone who is only suggested so far.
+    expect(() => planTreeSuggestion(tree, next, { ...input, newPerson: true }, new Set())).toThrow(/must be unique/);
+    // The same name and birth date with another maiden name is another person.
+    expect(planTreeSuggestion(tree, next, { ...input, maidenName: 'Iná', newPerson: true }, new Set()).next.suggestions).toHaveLength(2);
+    expect(() => planTreeSuggestion(tree, { suggestions: [] }, { ...input, name: 'Peter Hyža (1990)' }, new Set())).toThrow(/without years/);
   });
 
   it('links the relative that was meant', () => {
