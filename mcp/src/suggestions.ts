@@ -241,7 +241,7 @@ export const planTreeSuggestion = (tree: FamilyTreeData, current: FamilyTreeSugg
     const name = known?.name || normalizePersonName(input.name || '');
     if (!name) throw new Error('Give the relative\'s full name.');
     if (!input.relation) throw new Error('Give the relation: parent, spouse or child.');
-    if (!known && /\(.*\d.*\)/.test(name)) throw new Error('Give the name without years: the app adds "(YYYY - YYYY)" itself from birthDate and deathDate.');
+    if (!known && /\([^)]*[\d?][^)]*\)/.test(name)) throw new Error('Give the name without years: the app adds "(YYYY - YYYY)" itself from birthDate and deathDate.');
     suggestion = { ...base, kind: 'relative', relation: input.relation, name, ...(known ? { relativeId: known.id } : { newPersonId: randomUUID() }) };
     const existing = known;
     if (existing && details) {

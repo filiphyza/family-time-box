@@ -50,7 +50,7 @@ test.describe('on a touch phone', () => {
     await page.getByRole('button', { name: 'Select Leo Taylor', exact: true }).tap();
     const sheet = page.locator('#family-tree-details');
     await expect(sheet).toHaveClass(/ft-details-open/);
-    await expect(sheet.getByRole('heading', { name: 'Leo Taylor', exact: true })).toBeVisible();
+    await expect(sheet.getByRole('heading', { name: 'Leo Taylor (? - ?)', exact: true })).toBeVisible();
     await expect.poll(async () => {
       const leo = await page.getByRole('button', { name: 'Select Leo Taylor', exact: true }).boundingBox();
       const top = (await sheet.boundingBox()).y;

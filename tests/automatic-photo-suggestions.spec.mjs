@@ -119,7 +119,7 @@ test('manual remains the default and upload leaves suggestions for review', asyn
   const ai = details.getByRole('button', { name: /^AI suggestions/ });
   await expect(ai).toContainText(/[1-9]/);
   await ai.click();
-  await expect(details.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toHaveCount(1);
+  await expect(details.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toHaveCount(1);
   await expect(details.getByRole('button', { name: /^Use date:/ })).toBeVisible();
 });
 
@@ -151,13 +151,13 @@ for (const folder of [false, true]) {
     const details = editor(page);
     await expect(details.getByRole('button', { name: 'Confirm date', exact: true })).toBeVisible();
     await expect(details.getByRole('button', { name: 'Confirm place', exact: true })).toBeVisible();
-    await expect(details.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toBeVisible();
+    await expect(details.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await details.getByRole('button', { name: 'Confirm date', exact: true }).scrollIntoViewIfNeeded();
     await expect(details).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('automatic-suggestions-mobile.png') });
-    await details.getByRole('button', { name: 'Confirm name: Anna', exact: true }).scrollIntoViewIfNeeded();
+    await details.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath('automatic-suggestions-people-mobile.png') });
   });
 }
@@ -188,7 +188,7 @@ test('confirming or editing AI values clears their tentative markers permanently
   await expect.poll(async () => (await stored(page)).find(photo => photo.fileName === 'new-upload.png')?.aiMetadata?.location).toBeTruthy();
   const details = await openUploaded(page);
   await details.getByRole('button', { name: 'Confirm date', exact: true }).click();
-  await details.getByRole('button', { name: 'Confirm name: Anna', exact: true }).click();
+  await details.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true }).click();
   await details.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('Prague');
   await expect.poll(async () => {
     const photo = (await stored(page)).find(item => item.fileName === 'new-upload.png');
@@ -198,7 +198,7 @@ test('confirming or editing AI values clears their tentative markers permanently
   await openUploaded(page);
   await expect(editor(page).getByRole('button', { name: 'Confirm date', exact: true })).toHaveCount(0);
   await expect(editor(page).getByRole('button', { name: 'Confirm place', exact: true })).toHaveCount(0);
-  await expect(editor(page).getByRole('button', { name: 'Confirm name: Anna', exact: true })).toHaveCount(0);
+  await expect(editor(page).getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toHaveCount(0);
 });
 
 test('unconfirmed AI values never become reference evidence for a later upload', async ({ page }) => {

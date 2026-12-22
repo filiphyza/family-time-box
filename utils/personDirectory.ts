@@ -1,5 +1,5 @@
 import type { FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
-import { getFamilyMaidenNames, getPhotoDescriptionPeople, isUnconfirmedPerson, lifeYears, normalizePersonName, personLabel, personNameKey } from './people';
+import { getFamilyMaidenNames, getPhotoDescriptionPeople, hasKnownYear, isUnconfirmedPerson, normalizePersonName, personLabel, personNameKey } from './people';
 export { isUnconfirmedPerson } from './people';
 import { getFamilyRelationshipLabels } from './familyRelationships';
 
@@ -106,7 +106,7 @@ export const relinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[])
     } else if (after.byName.has(personNameKey(person.name))) {
       // Someone else keeps this name: without a mark the removed person's photos would become theirs.
       const taken = (name: string) => after.byName.has(personNameKey(name)) || [...renamed.values()].some(value => personNameKey(value) === personNameKey(name));
-      let name = lifeYears(person) ? personLabel(person) : `${person.name} (2)`;
+      let name = hasKnownYear(person) ? personLabel(person) : `${person.name} (2)`;
       for (let number = 2; taken(name); number++) name = `${person.name} (${number})`;
       renamed.set(person.id, name);
     }

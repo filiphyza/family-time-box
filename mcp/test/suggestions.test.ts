@@ -111,7 +111,7 @@ describe('family tree suggestions', () => {
     }, known, new Date('2026-12-12T10:00:00Z'));
     expect(next.suggestions).toHaveLength(1);
     expect(suggestion).toMatchObject({ kind: 'relative', personId: 'palo', relation: 'parent', name: 'Emília Hyžová', suggestedBy: 'Claude', createdAt: '2026-12-12T10:00:00.000Z' });
-    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová (1905 - ) as parent of Pavol Hyža (1931 - 2004)', facts: ['born: 1905', 'places: Senica', 'female'] });
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová (1905 - ?) as parent of Pavol Hyža (1931 - 2004)', facts: ['born: 1905', 'places: Senica', 'female'] });
 
     const applied = applyTreeSuggestion(tree, suggestion);
     const emilia = applied.people.find(person => person.name === 'Emília Hyžová')!;
@@ -127,6 +127,19 @@ describe('family tree suggestions', () => {
     expect(() => planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'palo', birthDate: '1930' }, known)).toThrow(/already has a different birthDate/);
     const places = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'details', person: 'palo', places: ['Bratislava'] }, known).suggestion;
     expect(applyTreeSuggestion(tree, places).people.find(person => person.id === 'palo')?.locations).toEqual(['Senica', 'Bratislava']);
+  });
+
+  it('keeps someone the family confirmed as living', () => {
+    const living = { ...tree, people: tree.people.map(person => person.id === 'filip' ? { ...person, living: true as const } : person) };
+    const input = { kind: 'details' as const, person: 'filip' };
+    expect(() => planTreeSuggestion(living, emptyTreeSuggestions(), { ...input, deathDate: '2020' }, known)).toThrow(/still lives/);
+    const { suggestion } = planTreeSuggestion(living, emptyTreeSuggestions(), { ...input, places: ['Senica'] }, known);
+    expect(describeTreeSuggestion(living, suggestion, 'en').title).toBe('Complete the details of Filip Hyža (1989)');
+    expect(applyTreeSuggestion(living, suggestion).people.find(person => person.id === 'filip')).toMatchObject({ living: true, locations: ['Senica'] });
+    // A date of death that was suggested before the mark does not undo it.
+    const late = applyTreeSuggestion(living, { ...suggestion, details: { deathDate: '2020' } }).people.find(person => person.id === 'filip')!;
+    expect(late.living).toBe(true);
+    expect(late.deathDate).toBeUndefined();
   });
 
   it('refuses impossible, duplicate and unknown requests', () => {
@@ -157,7 +170,7 @@ describe('family tree suggestions', () => {
     const grandson = add(son.next, { person: son.suggestion.newPersonId, name: 'Adam Hyža', birthDate: '2015' });
     const dates = add(grandson.next, { kind: 'details', person: wife.suggestion.newPersonId, birthDate: '1964' });
     const all = dates.next.suggestions;
-    expect(describeTreeSuggestion(tree, grandson.suggestion, 'en', projectTree(tree, all)).title).toBe('Add Adam Hyža (2015 - ) as child of Peter Hyža (1990 - )');
+    expect(describeTreeSuggestion(tree, grandson.suggestion, 'en', projectTree(tree, all)).title).toBe('Add Adam Hyža (2015 - ?) as child of Peter Hyža (1990 - ?)');
     // Alone, a later generation has nobody to attach to.
     expect(treeSuggestionProblem(tree, grandson.suggestion)).toBe('invalidTarget');
     expect(withNeeds([grandson.suggestion], all).map(item => item.name)).toEqual(['Michal Hyža', 'Peter Hyža', 'Adam Hyža']);

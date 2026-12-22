@@ -112,7 +112,7 @@ test('cards and drawer show relationships to me even after selecting another per
   await granddad.click();
   await expect(page.locator('.ft-detail-top .ft-node-role')).toHaveText('Grandfather');
   await expect(cousin.locator('.ft-node-role')).toHaveText('Cousin');
-  await expect(granddad).toHaveAttribute('aria-description', 'Grandfather');
+  await expect(granddad).toHaveAttribute('aria-description', 'Grandfather · (? - ?)');
   const longCard = page.getByRole('button', { name: 'Select Katarína Alexandra Nováková', exact: true });
   await expect(longCard.locator('.ft-node-role')).toHaveAttribute('title', 'Cousin once removed');
   const bounds = await longCard.boundingBox();

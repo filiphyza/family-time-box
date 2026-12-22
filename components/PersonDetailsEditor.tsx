@@ -29,6 +29,7 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
   const [relationshipGender, setRelationshipGender] = useState<FamilyTreePerson['relationshipGender'] | ''>(person.relationshipGender || '');
   const [birth, setBirth] = useState(() => partialDateDraft(person.birthDate));
   const [death, setDeath] = useState(() => partialDateDraft(person.deathDate));
+  const [living, setLiving] = useState(Boolean(person.living));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
@@ -47,14 +48,15 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
     setDescriptionName(person.descriptionName || '');
     setLocations(savedLocations.length ? savedLocations : ['']);
     setMaidenName(person.maidenName || ''); setInheritMaidenName(person.maidenName === undefined);
-    setBirth(partialDateDraft(person.birthDate)); setDeath(partialDateDraft(person.deathDate)); setError(null); setEditing(true);
+    setBirth(partialDateDraft(person.birthDate)); setDeath(partialDateDraft(person.deathDate)); setLiving(Boolean(person.living)); setError(null); setEditing(true);
   };
   if (!editing) return <div className="ft-person-edit-section">
-    {(person.birthDate || person.deathDate || person.descriptionName || savedLocations.length > 0) && <dl className="ft-life-dates">
+    {(person.birthDate || person.deathDate || person.living || person.descriptionName || savedLocations.length > 0) && <dl className="ft-life-dates">
       {person.descriptionName && <div><dt>{t.treeDescriptionName}</dt><dd>{person.descriptionName}</dd></div>}
       {savedLocations.length > 0 && <div><dt>{t.treeLocations}</dt><dd><ul className="ft-location-list">{savedLocations.map(location => <li key={location}>{location}</li>)}</ul></dd></div>}
       {person.birthDate && <div><dt>{t.treeBirthDate}</dt><dd>{formatPartialDate(person.birthDate, language)}</dd></div>}
       {person.deathDate && <div><dt>{t.treeDeathDate}</dt><dd>{formatPartialDate(person.deathDate, language)}</dd></div>}
+      {person.living && <div><dt>{t.treeDeathDate}</dt><dd>{t.treeLiving}</dd></div>}
     </dl>}
     <button ref={editButton} type="button" className="ft-action" onClick={open} disabled={disabled}><Pencil size={15} />{t.treeEditPerson}</button>
   </div>;
@@ -66,7 +68,7 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
     if (lock.current) return;
     lock.current = true; setSaving(true); setError(null);
     try {
-      await onSave({ firstName, lastName, descriptionName, locations, maidenName: inheritMaidenName ? undefined : maidenName, relationshipGender: relationshipGender || undefined, birthDate: serializePartialDate(birth), deathDate: serializePartialDate(death) });
+      await onSave({ firstName, lastName, descriptionName, locations, maidenName: inheritMaidenName ? undefined : maidenName, relationshipGender: relationshipGender || undefined, birthDate: serializePartialDate(birth), ...(living ? { living } : { deathDate: serializePartialDate(death) }) });
       setEditing(false);
     } catch (cause) { setError(personError(cause, language)); }
     finally { lock.current = false; setSaving(false); }
@@ -91,7 +93,8 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
 
       <h3 className="ft-form-heading">{t.treeSectionLife}</h3>
       <PartialDateField label={t.treeBirthDate} value={birth} onChange={setBirth} language={language} />
-      <PartialDateField label={t.treeDeathDate} value={death} onChange={setDeath} language={language} />
+      <label className="ft-living"><input type="checkbox" checked={living} onChange={event => setLiving(event.target.checked)} />{t.treeLiving}</label>
+      {!living && <PartialDateField label={t.treeDeathDate} value={death} onChange={setDeath} language={language} />}
       <fieldset className="ft-locations">
         <legend>{t.treeLocations} <span>({t.treeOptional})</span></legend>
         {locations.map((location, index) => <div className="ft-location-row" key={index}>

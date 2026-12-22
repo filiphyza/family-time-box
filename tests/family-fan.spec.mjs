@@ -98,7 +98,7 @@ test('the toolbar switches between tree and fan; the fan hides everyone but dire
 
   // Selecting a cell opens the same details as the tree.
   await canvas.getByRole('button', { name: 'Select George Taylor', exact: true }).click();
-  await expect(page.locator('#family-tree-details h2')).toHaveText('George Taylor');
+  await expect(page.locator('#family-tree-details h2')).toHaveText('George Taylor (? - ?)');
   await expect(canvas.getByRole('button', { name: 'Select George Taylor', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   // A "?" slot adds a parent to the person it belongs to.

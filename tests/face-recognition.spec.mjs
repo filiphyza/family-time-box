@@ -102,7 +102,7 @@ const targetRecord = async page => (await stored(page)).find(photo => photo.id =
 const region = editor => editor.getByRole('region', { name: 'Face recognition', exact: true });
 async function scan(editor) {
   const panel = region(editor);
-  await expect(panel.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Suggest names', exact: true })).toHaveCount(0);
   return panel;
 }
@@ -116,7 +116,7 @@ for (const folder of [false, true]) {
     expect(before.faceTags).toEqual([]);
     expect(before.people).toEqual([]);
     expect(before.faceRecognition.faces).toHaveLength(2);
-    await panel.getByRole('button', { name: 'Confirm name: Anna', exact: true }).click();
+    await panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true }).click();
     await expect.poll(async () => (await targetRecord(page)).faceTags.length).toBe(1);
     expect((await targetRecord(page)).faceTags[0]).toMatchObject({ name: 'Anna', personId: 'anna-id', x: 20, y: 35 });
     expect((await targetRecord(page)).people).toEqual(['Anna']);
@@ -128,7 +128,7 @@ for (const folder of [false, true]) {
     await fakeRecognition(page);
     const { editor } = await seed(page, folder);
     const panel = await scan(editor);
-    await panel.getByRole('button', { name: 'Confirm name: Anna', exact: true }).click();
+    await panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true }).click();
     await expect.poll(async () => (await targetRecord(page)).faceTags.length).toBe(1);
     const tags = (await stored(page)).map(photo => ({ id: photo.id, faceTags: photo.faceTags, people: photo.people }));
     await panel.getByRole('button', { name: 'Clear saved face signatures from this archive', exact: true }).click();
@@ -158,14 +158,14 @@ test('a suggested name can be corrected and unknown faces can be named manually'
   await fakeRecognition(page);
   const { editor } = await seed(page);
   const panel = await scan(editor);
-  await panel.getByRole('button', { name: 'Detected face 1 · Anna', exact: true }).click();
+  await panel.getByRole('button', { name: 'Detected face 1 · Anna (? - ?)', exact: true }).click();
   const picker = editor.getByRole('combobox', { name: 'Who is this?', exact: true });
   await picker.fill('Peter');
   await editor.getByRole('button', { name: 'Tag person', exact: true }).click();
   await expect.poll(async () => (await targetRecord(page)).faceTags.length).toBe(1);
   expect((await targetRecord(page)).faceTags[0]).toMatchObject({ name: 'Peter' });
   expect((await targetRecord(page)).faceTags[0].personId).toBeUndefined();
-  await expect(panel.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toHaveCount(0);
   await panel.getByRole('button', { name: 'Detected face 1 · Unknown', exact: true }).click();
   await picker.fill('Mária');
   await editor.getByRole('button', { name: 'Tag person', exact: true }).click();
@@ -209,9 +209,9 @@ test('a dismissed recognition box stays dismissed without changing human labels'
   await fakeRecognition(page);
   const { editor } = await seed(page);
   const panel = await scan(editor);
-  await panel.getByRole('button', { name: 'Detected face 1 · Anna', exact: true }).click();
+  await panel.getByRole('button', { name: 'Detected face 1 · Anna (? - ?)', exact: true }).click();
   await editor.getByRole('button', { name: 'Dismiss this box', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Detected face 1 · Unknown', exact: true })).toBeVisible();
   expect((await targetRecord(page)).faceTags).toEqual([]);
   expect((await targetRecord(page)).people).toEqual([]);
@@ -267,7 +267,7 @@ test('recognition suggestions remain usable on desktop and mobile', async ({ pag
   await page.screenshot({ path: testInfo.outputPath('recognition-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await panel.scrollIntoViewIfNeeded();
-  await expect(panel.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true })).toBeVisible();
   const width = await editor.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
   await page.screenshot({ path: testInfo.outputPath('recognition-mobile.png') });

@@ -34,8 +34,8 @@ describe('people with the same name', () => {
     expect(listed.people.map(({ id, photoCount }) => [id, photoCount])).toEqual(expect.arrayContaining([['old', 2], ['young', 2], ['father', 0]]));
     expect(listed.taggedButNotInTree).toEqual([{ name: 'Jozef Hyža', photoCount: 1 }]);
     expect(photoDetail(photos[2], tree).people).toEqual([
-      { name: 'Jozef Hyža', label: 'Jozef Hyža (1890 - 1962)', personId: 'old' }, { name: 'Jozef Hyža', label: 'Jozef Hyža (1960 - )', personId: 'young' }]);
-    expect(searchPhotos(photos, tree, { person: 'old' }).photos.find(item => item.id === 'both')?.people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - )']);
+      { name: 'Jozef Hyža', label: 'Jozef Hyža (1890 - 1962)', personId: 'old' }, { name: 'Jozef Hyža', label: 'Jozef Hyža (1960 - ?)', personId: 'young' }]);
+    expect(searchPhotos(photos, tree, { person: 'old' }).photos.find(item => item.id === 'both')?.people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - ?)']);
     expect(photoDetail(photos[3], tree).people).toEqual([{ name: 'Jozef Hyža', label: 'Jozef Hyža' }]);
   });
 
@@ -53,9 +53,9 @@ describe('people with the same name', () => {
 
   it('adds a namesake only when told it is someone else, and keeps the identity unique', () => {
     const input = { kind: 'relative' as const, person: 'young', relation: 'child' as const, name: 'Ján Hyža', birthDate: '1990' };
-    expect(() => planTreeSuggestion(tree, { suggestions: [] }, input, new Set())).toThrow(/Ján Hyža \(1930 - \) \[id father\].*newPerson: true/);
+    expect(() => planTreeSuggestion(tree, { suggestions: [] }, input, new Set())).toThrow(/Ján Hyža \(1930 - \?\) \[id father\].*newPerson: true/);
     const { next, suggestion } = planTreeSuggestion(tree, { suggestions: [] }, { ...input, newPerson: true }, new Set());
-    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Ján Hyža (1990 - ) as child of Jozef Hyža (1960 - )', facts: ['not the same person as Ján Hyža (1930 - )', 'born: 1990'] });
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Ján Hyža (1990 - ?) as child of Jozef Hyža (1960 - ?)', facts: ['not the same person as Ján Hyža (1930 - ?)', 'born: 1990'] });
     expect(applyTreeSuggestion(tree, suggestion).people.filter(person => person.name === 'Ján Hyža').map(person => person.birthDate)).toEqual(['1930', '1990']);
     expect(() => planTreeSuggestion(tree, { suggestions: [] }, { ...input, birthDate: '1930', newPerson: true }, new Set())).toThrow(/must be unique/);
     // The same goes for someone who is only suggested so far.

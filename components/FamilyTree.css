@@ -146,6 +146,8 @@
 .ft-person-form fieldset { min-width:0; border:0; margin:0; padding:0; }
 .ft-edit-label { display:flex; min-width:0; flex-direction:column; gap:6px; color:var(--ink-soft); font-size:12px; }
 .ft-edit-label input,.ft-edit-label select { width:100%; min-width:0; min-height:38px; padding:8px; color:var(--ink); background:var(--paper); border:1px solid var(--edge); border-radius:3px; font-size:12px; }
+.ft-living { display:flex; align-items:center; gap:8px; min-height:38px; color:var(--ink); font-size:14px; cursor:pointer; }
+.ft-living input { width:18px; height:18px; accent-color:var(--oxblood); }
 .ft-edit-label input:focus,.ft-edit-label select:focus { outline:2px solid var(--oxblood); outline-offset:1px; }
 .ft-edit-help { margin-top:8px; color:var(--ink-soft); font-size:11px; line-height:1.6; }
 .ft-person-form .ft-partial-date { margin-top:20px; }

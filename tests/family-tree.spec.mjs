@@ -67,8 +67,8 @@ test('photo tags can start the tree and new tree names are available when taggin
   await page.getByRole('img', { name: 'Family tree test memory', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
   await editor.getByRole('combobox', { name: 'Person name', exact: true }).fill('Pet');
-  await editor.getByRole('option', { name: 'Peter', exact: true }).click();
-  await expect(editor.getByRole('button', { name: 'Remove person: Peter', exact: true })).toBeVisible();
+  await editor.getByRole('option', { name: 'Peter (? - ?)', exact: true }).click();
+  await expect(editor.getByRole('button', { name: 'Remove person: Peter (? - ?)', exact: true })).toBeVisible();
   const photo = await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
     return (await storageService.loadPhotos()).find(photo => photo.id === 'tree-photo');
