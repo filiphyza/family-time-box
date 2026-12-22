@@ -6,6 +6,7 @@ import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
+import { trackWork } from '../utils/unsavedWork';
 import { aiKeySource, getAiKey, getEnteredAiKey, getSharedAiSettings, setBrowserAiKey, type AiKeyName, type SharedAiSettings } from '../services/aiKeys';
 import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
@@ -105,7 +106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
     const shared = getSharedAiSettings();
     if (!shared) return false;
     setSavingAi(true); setAiSaveFailed(false);
-    try { await storageService.saveSharedAiSettings({ ...shared, ...change }); return true; }
+    try { await trackWork(() => storageService.saveSharedAiSettings({ ...shared, ...change })); return true; }
     catch (error) { console.error('Could not save the shared AI settings', error); setAiSaveFailed(true); return false; }
     finally { setSavingAi(false); }
   };

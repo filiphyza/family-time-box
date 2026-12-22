@@ -1,22 +1,26 @@
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { CLAUDE_MODELS } from './claudeModels.mjs';
 import { prepareImage } from './imagePrep';
 import { CAPTION_SYSTEM_INSTRUCTION, DOCUMENT_SYSTEM_INSTRUCTION, buildCaptionRequest, buildDocumentRequest, finishCaption, getImageDetails, type CaptionContext, type DocumentCaptionContext, type PhotoAnalysis } from './captionPrompt';
 import { getAiKey } from './aiKeys';
+import { loadOnDemand } from '../utils/lazyLoad';
 
 const getApiKey = (): string => getAiKey('claude');
 export const isClaudeConfigured = (): boolean => Boolean(getApiKey());
 
+// The SDK is loaded with the first request; until then only its types are used.
+const loadSdk = loadOnDemand(async () => { const { default: Anthropic } = await import('@anthropic-ai/sdk'); return Anthropic; });
 let client: Anthropic | undefined;
 let clientKey = '';
-const getClient = (): Anthropic => {
+const getClient = async (): Promise<Anthropic> => {
   const apiKey = getApiKey();
   if (!apiKey) throw new Error('Add your Claude API key in Settings > General.');
+  const Client = await loadSdk();
   if (!client || clientKey !== apiKey) {
     // The key belongs to the archive's own people (same model as the Gemini key), so a direct
     // browser call exposes it to nobody else.
-    client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, timeout: 60_000, maxRetries: 1 });
+    client = new Client({ apiKey, dangerouslyAllowBrowser: true, timeout: 60_000, maxRetries: 1 });
     clientKey = apiKey;
   }
   return client;
@@ -60,7 +64,7 @@ export const analyzeDocument = async (pages: string[], document: DocumentCaption
 };
 
 const requestAnalysis = async (sources: string[], system: string, userText: string, timeout?: number): Promise<string | undefined> => {
-  const anthropic = getClient();
+  const anthropic = await getClient();
   const images = [];
   for (const source of sources) images.push(await prepareImage(await getImageDetails(source), { maxEdge: MAX_EDGE, acceptedTypes: CLAUDE_IMAGE_TYPES, providerName: 'Claude' }));
   const response = await anthropic.beta.messages.create({
@@ -95,16 +99,18 @@ export const getClaudeErrorMessage = (error: unknown, language: Language): strin
   if ((error as { refusal?: boolean } | null)?.refusal) return language === 'sk'
     ? 'Claude odmietol popísať túto fotografiu. Skúste Gemini alebo popis napíšte ručne.'
     : 'Claude declined to describe this photo. Try Gemini, or write the caption by hand.';
-  if (error instanceof Anthropic.RateLimitError) return language === 'sk'
+  // The SDK's errors carry the HTTP status.
+  const { status, message = '' } = (error || {}) as { status?: number; message?: string };
+  if (status === 429) return language === 'sk'
     ? 'Limit Claude API bol prekročený. Skúste to o chvíľu alebo skontrolujte limity v Claude Console.'
     : 'Claude rate limit reached. Try again shortly, or check your limits in the Claude Console.';
-  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return language === 'sk'
+  if (status === 401 || status === 403) return language === 'sk'
     ? 'Claude odmietol prístup. Skontrolujte API kľúč v Claude Console.'
     : 'Claude denied access. Check the API key in the Claude Console.';
-  if (error instanceof Anthropic.APIError && (error.status === 529 || (error.status ?? 0) >= 500)) return language === 'sk'
+  if (status && status >= 500) return language === 'sk'
     ? 'Claude je dočasne nedostupný alebo preťažený. Skúste to neskôr.'
     : 'Claude is temporarily unavailable or overloaded. Please try again later.';
-  if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) return language === 'sk'
+  if (status === 400 && /credit balance/i.test(message)) return language === 'sk'
     ? 'Na účte Claude Console chýba kredit. Doplňte ho v Plans & Billing.'
     : 'Your Claude Console account is out of credit. Top up under Plans & Billing.';
   return language === 'sk'

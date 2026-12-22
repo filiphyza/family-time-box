@@ -6,7 +6,9 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
+import { alertAiError } from '../utils/lazyLoad';
 import { useEscapeKey } from '../hooks/useOverlay';
+import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { EditorSection } from './PhotoEditor';
@@ -44,6 +46,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
   // Instructions belong to one page; they never carry over to the next one.
   const [instructions, setInstructions] = useState<{ pageId: string; notes: string; rotation: AiService.QuarterTurns }>({ pageId, notes: '', rotation: 0 });
   const { notes: restoreNotes, rotation: restoreRotation } = instructions.pageId === pageId ? instructions : { notes: '', rotation: 0 as const };
+  useUnsavedInput(Boolean(instructions.notes.trim() || instructions.rotation));
   const page = document.pages.find(item => item.id === pageId) || document.pages[0];
   const pageRestoring = restoringIds.has(page.id);
   const working = isAnalyzing || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
@@ -91,7 +94,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
       if (description) update(current => current.description === document.description ? { ...current, description } : current);
     } catch (reason) {
       console.error('Document analysis failed', reason);
-      alert(AiService.getCaptionErrorMessage(reason, language));
+      alertAiError(reason, AiService.getCaptionErrorMessage(reason, language), language);
     } finally { setIsAnalyzing(false); }
   };
 

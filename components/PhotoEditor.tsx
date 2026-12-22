@@ -4,6 +4,8 @@ import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
+import { alertAiError, AppPartError } from '../utils/lazyLoad';
+import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
@@ -23,6 +25,7 @@ import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
 import { reviewItems, type ReviewItem } from '../utils/photoReview';
 import { useEscapeKey } from '../hooks/useOverlay';
+import { useUnsavedInput } from '../hooks/useUnsavedInput';
 
 interface PhotoEditorProps {
   photo: Photo;
@@ -76,6 +79,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
   const [restoreNotes, setRestoreNotes] = useState('');
   const [restoreRotation, setRestoreRotation] = useState<AiService.QuarterTurns>(0);
+  useUnsavedInput(Boolean(restoreNotes.trim() || restoreRotation));
   // Notes describe one photo; never carry them over to the next one.
   useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); }, [photo.id]);
 
@@ -121,7 +125,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       onUpdate({ ...current, isRestoring: false });
-      alert(AiService.getRestorationErrorMessage(err, language));
+      alertAiError(err, AiService.getRestorationErrorMessage(err, language), language);
     }
   };
 
@@ -155,13 +159,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
          
      } catch (err) {
          console.error("Analysis failed", err);
-         alert(AiService.getCaptionErrorMessage(err, language));
+         alertAiError(err, AiService.getCaptionErrorMessage(err, language), language);
      } finally {
          setIsAnalyzing(false);
      }
   };
 
-  const handleReplaceOriginal = async (file?: File) => {
+  const handleReplaceOriginal = (file?: File) => trackWork(async () => {
     if (!file || replacingRef.current || deletingRef.current || photo.isRestoring || isAnalyzing) return;
     if (!window.confirm(t.replaceOriginalConfirm.replace('{fileName}', photo.fileName))) return;
     replacingRef.current = true;
@@ -181,12 +185,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       setReplaceSuccess(true);
     } catch (error) {
       console.error('Could not replace the original photo.', error);
-      setReplaceError(t.replaceOriginalFailed);
+      setReplaceError(error instanceof AppPartError ? `${t.partFailed} ${t.partFailedHelp}` : t.replaceOriginalFailed);
     } finally {
       replacingRef.current = false;
       setIsReplacing(false);
     }
-  };
+  });
 
   const handleDelete = async () => {
     if (deletingRef.current || photo.isRestoring || isAnalyzing) return;

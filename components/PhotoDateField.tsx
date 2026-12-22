@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import type { Language } from '../types';
 import { isPartialDate, partialDateDraft, serializePartialDate, type DatePrecision, type PartialDateDraft } from '../utils/partialDates';
 import { translations } from '../utils/translations';
+import { useUnsavedInput } from '../hooks/useUnsavedInput';
 
 interface PhotoDateFieldProps {
   value: string;
@@ -16,6 +17,7 @@ export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language,
   const errorId = useId();
   const [draft, setDraft] = useState(() => partialDateDraft(value));
   const [invalid, setInvalid] = useState(false);
+  useUnsavedInput(invalid);
   const savedValue = useRef(value);
   useEffect(() => {
     // An autosave echo should preserve hidden fields when precision is reduced.

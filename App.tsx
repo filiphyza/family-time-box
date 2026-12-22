@@ -2,14 +2,13 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FamilyTreeSuggestion, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
 import { applyTreeSuggestions } from './utils/treeSuggestions';
-import { FamilyTree } from './components/FamilyTree';
+import { DocumentsView, FamilyTree } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
 import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
-import { DocumentsView } from './components/DocumentsView';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
 import { SettingsModal } from './components/SettingsModal';
@@ -37,6 +36,9 @@ import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
 import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
+import { AppPartError } from './utils/lazyLoad';
+import { trackWork } from './utils/unsavedWork';
+import { useUnsavedInput } from './hooks/useUnsavedInput';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -131,6 +133,7 @@ const App: React.FC = () => {
     photosRef.current = [];
     committedPhotos.current.clear();
     setPhotos([]);
+    setPhotoSaveErrors({}); // the edits they stood for are gone from the page, whether or not the load succeeds
     setSelectedPhoto(null);
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();
@@ -255,7 +258,7 @@ const App: React.FC = () => {
       setLanguage(storageService.getSettings().language);
   };
 
-  const handleFileUpload = async (files: FileList) => {
+  const handleFileUpload = (files: FileList) => trackWork(async () => {
     if (uploadingRef.current || isLoading || files.length === 0) return;
     const selectedFiles = Array.from(files);
     const automatic = storageService.getSettings().suggestionMode === 'automatic';
@@ -286,7 +289,7 @@ const App: React.FC = () => {
         } catch (error) {
           console.error('Photo import failed', file.name, error);
           const name = (error as { name?: string })?.name;
-          const reason = stage === 'conversion' ? t.uploadConvertFailed
+          const reason = error instanceof AppPartError ? `${t.partFailed} ${t.partFailedHelp}` : stage === 'conversion' ? t.uploadConvertFailed
             : name === 'QuotaExceededError' ? t.uploadStorageFull
             : name === 'NotAllowedError' || name === 'SecurityError' ? t.uploadPermissionDenied : t.uploadFailed;
           failures.push(`${file.name}: ${reason}`);
@@ -305,7 +308,7 @@ const App: React.FC = () => {
       setIsLoading(false);
       uploadingRef.current = false;
     }
-  };
+  });
 
   const handlePhotoUpdate = async (updated: Photo) => {
     if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
@@ -338,7 +341,7 @@ const App: React.FC = () => {
     setPhotos(prev => prev.map(p => p.id === updated.id ? updated : p));
     setSelectedPhoto(current => current?.id === updated.id ? updated : current);
     try {
-        const saved = await storageService.savePhoto(updated, previous, committedBaseline);
+        const saved = await trackWork(() => storageService.savePhoto(updated, previous, committedBaseline));
         const sourceIsCurrent = archiveVersion === loadVersion.current && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl;
         // A later optimistic edit may already be queued. Keep the last committed
         // baseline current without discarding any unsaved fields from that edit.
@@ -427,7 +430,7 @@ const App: React.FC = () => {
     deletedPhotoIds.current.add(id);
     setPhotoMutations(count => count + 1);
     try {
-      await storageService.deletePhoto(id);
+      await trackWork(() => storageService.deletePhoto(id));
       photoSaveVersions.current.delete(id);
       if (archiveVersion === loadVersion.current) committedPhotos.current.delete(id);
       setPhotoSaveErrors(current => ({ ...current, [id]: false }));
@@ -518,7 +521,7 @@ const App: React.FC = () => {
     const previous = familyTree?.people || [];
     setTreeSaving(true);
     try {
-      await save();
+      await trackWork(save);
       const relink = relinker(previous, next.people);
       if (relink.needed) {
         photosRef.current = photosRef.current.map(relink);
@@ -541,7 +544,7 @@ const App: React.FC = () => {
 
   // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
   // Several at once are saved as one change: a new person together with the relatives that build on them.
-  const handleTreeSuggestion = async (suggestions: FamilyTreeSuggestion[], confirm: boolean) => {
+  const handleTreeSuggestion = (suggestions: FamilyTreeSuggestion[], confirm: boolean) => trackWork(async () => {
     if (confirm) {
       if (!familyTree) return;
       await handleTreeSave(applyTreeSuggestions(familyTree, suggestions));
@@ -551,7 +554,7 @@ const App: React.FC = () => {
     const remaining = latest.suggestions.filter(item => !done.has(item.id));
     await storageService.saveTreeSuggestions({ suggestions: remaining });
     setTreeSuggestions(remaining);
-  };
+  });
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
   const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
@@ -629,6 +632,20 @@ const App: React.FC = () => {
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
+
+  // Edits that failed to save exist only on this page.
+  useUnsavedInput(Object.values(photoSaveErrors).some(Boolean));
+
+  // The other pages' code comes once the gallery is up, so opening them does not wait for it.
+  const archiveShown = !isLoading && !archiveBlocked;
+  useEffect(() => {
+    if (!archiveShown) return;
+    const timer = setTimeout(() => {
+      const preload = () => { FamilyTree.preload(); DocumentsView.preload(); };
+      if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [archiveShown]);
 
   // Facts under the gallery title: how many photos the filters show, the years they span, and how many people the archive knows.
   // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
