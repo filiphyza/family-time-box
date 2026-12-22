@@ -1,3 +1,4 @@
+import './sameOriginOnly';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { DetectedFace } from '../services/faceDetection';
 
