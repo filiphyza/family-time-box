@@ -5,6 +5,8 @@ import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
 import { correspondentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
+import { trackWork } from '../utils/unsavedWork';
+import { useUnsavedInput } from './useUnsavedInput';
 import type { UploadProgress } from '../components/UploadZone';
 
 export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' | 'app' }
@@ -57,7 +59,7 @@ export const useDocuments = () => {
       }
       saving.current.delete(id);
     };
-    saving.current.set(id, run());
+    saving.current.set(id, trackWork(run));
   };
 
   const update = useCallback((id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
@@ -103,7 +105,7 @@ export const useDocuments = () => {
   };
 
   /** One new document from the files; `id` is null when none of them could be used. */
-  const create = async (files: File[]): Promise<{ id: string | null; failures: ImportFailure[] }> => {
+  const create = (files: File[]): Promise<{ id: string | null; failures: ImportFailure[] }> => trackWork(async () => {
     if (importing.current || !files.length) return { id: null, failures: [] };
     importing.current = true;
     const archive = version.current;
@@ -122,26 +124,27 @@ export const useDocuments = () => {
       show([document, ...latest.current]);
       return { id, failures };
     } finally { importing.current = false; setProgress(null); }
-  };
+  });
 
-  const addPages = async (id: string, files: File[]): Promise<ImportFailure[]> => {
+  const addPages = (id: string, files: File[]): Promise<ImportFailure[]> => trackWork(async () => {
     if (importing.current || !files.length) return [];
     importing.current = true;
     try { return await storePages(id, files, page => update(id, document => ({ ...document, pages: [...document.pages, page] }))); }
     finally { importing.current = false; setProgress(null); }
-  };
+  });
 
-  const setRestored = async (id: string, pageId: string, dataUrl: string): Promise<void> => {
+  const setRestored = (id: string, pageId: string, dataUrl: string): Promise<void> => trackWork(async () => {
     const restored = await storageService.storeRestoredPage(id, pageId, dataUrl);
     update(id, document => ({ ...document, pages: document.pages.map(page => page.id === pageId ? { ...page, ...restored } : page) }));
-  };
+  });
 
-  const remove = async (id: string): Promise<void> => {
+  const remove = (id: string): Promise<void> => trackWork(async () => {
     dirty.current.delete(id);
     await saving.current.get(id);
     await storageService.deleteDocument(id);
     show(latest.current.filter(document => document.id !== id));
-  };
+    setSaveErrors(current => ({ ...current, [id]: false }));
+  });
 
   /** Storage already updated the senders and recipients after a family tree change; show the same. */
   const relink = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
@@ -149,9 +152,10 @@ export const useDocuments = () => {
     show(latest.current.map(document => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) })));
   };
 
-  const hasUnsavedWork = () => Boolean(importing.current || dirty.current.size || saving.current.size) || Object.values(saveErrors).some(Boolean);
+  // Edits that failed to save exist only on this page.
+  useUnsavedInput(Object.values(saveErrors).some(Boolean));
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, setRestored, remove, relink, hasUnsavedWork };
+  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, setRestored, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;

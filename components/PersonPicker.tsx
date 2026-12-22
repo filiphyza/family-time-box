@@ -5,6 +5,7 @@ import { translations } from '../utils/translations';
 import { normalizePersonName, personNameKey } from '../utils/people';
 import type { PersonChoice, PersonRef } from '../utils/personDirectory';
 import { searchMatcher } from '../utils/textSearch';
+import { useUnsavedInput } from '../hooks/useUnsavedInput';
 
 /** `createNew`: a new person even though the name is already in the family tree. */
 export type PickedPerson = PersonChoice & { createNew?: boolean };
@@ -33,6 +34,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
   const [activeIndex, setActiveIndex] = useState(0);
   const name = normalizePersonName(query);
   const key = personNameKey(name);
+  useUnsavedInput(Boolean(name));
   // A bare name shared by people in the tree is no choice: one of those people has to be picked.
   const treeNames = new Set(people.filter(person => person.personId).map(person => personNameKey(person.name)));
   const known = people.filter(person => person.personId || !treeNames.has(personNameKey(person.name)));

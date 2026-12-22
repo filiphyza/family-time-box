@@ -36,7 +36,9 @@ import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
 import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
-import { AppPartError, setUnsavedWorkCheck } from './utils/lazyLoad';
+import { AppPartError } from './utils/lazyLoad';
+import { trackWork } from './utils/unsavedWork';
+import { useUnsavedInput } from './hooks/useUnsavedInput';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -84,7 +86,6 @@ const App: React.FC = () => {
   const uploadingRef = useRef(false);
   const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean>>({});
   const photoSaveVersions = useRef(new Map<string, number>());
-  const photoSavesRunning = useRef(0);
   const committedPhotos = useRef(new Map<string, Photo>());
   const deletedPhotoIds = useRef(new Set<string>());
   const replacingPhotoIds = useRef(new Set<string>());
@@ -256,7 +257,7 @@ const App: React.FC = () => {
       setLanguage(storageService.getSettings().language);
   };
 
-  const handleFileUpload = async (files: FileList) => {
+  const handleFileUpload = (files: FileList) => trackWork(async () => {
     if (uploadingRef.current || isLoading || files.length === 0) return;
     const selectedFiles = Array.from(files);
     const automatic = storageService.getSettings().suggestionMode === 'automatic';
@@ -306,7 +307,7 @@ const App: React.FC = () => {
       setIsLoading(false);
       uploadingRef.current = false;
     }
-  };
+  });
 
   const handlePhotoUpdate = async (updated: Photo) => {
     if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
@@ -338,9 +339,8 @@ const App: React.FC = () => {
     photosRef.current = photosRef.current.map(p => p.id === updated.id ? updated : p);
     setPhotos(prev => prev.map(p => p.id === updated.id ? updated : p));
     setSelectedPhoto(current => current?.id === updated.id ? updated : current);
-    photoSavesRunning.current++;
     try {
-        const saved = await storageService.savePhoto(updated, previous, committedBaseline);
+        const saved = await trackWork(() => storageService.savePhoto(updated, previous, committedBaseline));
         const sourceIsCurrent = archiveVersion === loadVersion.current && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl;
         // A later optimistic edit may already be queued. Keep the last committed
         // baseline current without discarding any unsaved fields from that edit.
@@ -358,7 +358,7 @@ const App: React.FC = () => {
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: true }));
         }
-    } finally { photoSavesRunning.current--; }
+    }
   };
 
   const handleFaceIndexSave = async (source: Photo, index: FaceRecognitionIndex | null) => {
@@ -429,7 +429,7 @@ const App: React.FC = () => {
     deletedPhotoIds.current.add(id);
     setPhotoMutations(count => count + 1);
     try {
-      await storageService.deletePhoto(id);
+      await trackWork(() => storageService.deletePhoto(id));
       photoSaveVersions.current.delete(id);
       if (archiveVersion === loadVersion.current) committedPhotos.current.delete(id);
       setPhotoSaveErrors(current => ({ ...current, [id]: false }));
@@ -520,7 +520,7 @@ const App: React.FC = () => {
     const previous = familyTree?.people || [];
     setTreeSaving(true);
     try {
-      await save();
+      await trackWork(save);
       const relink = relinker(previous, next.people);
       if (relink.needed) {
         photosRef.current = photosRef.current.map(relink);
@@ -543,7 +543,7 @@ const App: React.FC = () => {
 
   // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
   // Several at once are saved as one change: a new person together with the relatives that build on them.
-  const handleTreeSuggestion = async (suggestions: FamilyTreeSuggestion[], confirm: boolean) => {
+  const handleTreeSuggestion = (suggestions: FamilyTreeSuggestion[], confirm: boolean) => trackWork(async () => {
     if (confirm) {
       if (!familyTree) return;
       await handleTreeSave(applyTreeSuggestions(familyTree, suggestions));
@@ -553,7 +553,7 @@ const App: React.FC = () => {
     const remaining = latest.suggestions.filter(item => !done.has(item.id));
     await storageService.saveTreeSuggestions({ suggestions: remaining });
     setTreeSuggestions(remaining);
-  };
+  });
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
   const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
@@ -632,9 +632,8 @@ const App: React.FC = () => {
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
-  // What a reload would lose: work in progress, and edits that failed to save (they exist only on this page).
-  setUnsavedWorkCheck(() => Boolean(uploadProgress || treeSaving || photoMutations || photoSavesRunning.current
-    || Object.values(photoSaveErrors).some(Boolean) || photos.some(photo => photo.isRestoring) || documents.hasUnsavedWork()));
+  // Edits that failed to save exist only on this page.
+  useUnsavedInput(Object.values(photoSaveErrors).some(Boolean));
 
   // The other pages' code comes once the gallery is up, so opening them does not wait for it.
   const archiveShown = !isLoading && !archiveBlocked;

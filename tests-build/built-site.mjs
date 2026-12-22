@@ -38,7 +38,7 @@ export const test = base.extend({
   }, { auto: true }],
 });
 
-const drawing = page => page.evaluate(() => {
+export const drawing = page => page.evaluate(() => {
   const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 480;
   const context = canvas.getContext('2d');
   context.fillStyle = '#8ab0ce'; context.fillRect(0, 0, 640, 300);

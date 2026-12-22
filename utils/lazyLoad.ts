@@ -1,5 +1,6 @@
 import type { Language } from '../types';
 import { translations } from './translations';
+import { hasUnsavedWork, settleWork } from './unsavedWork';
 
 /**
  * A script file of the app could not be loaded: the connection failed, or a deploy after this page
@@ -16,16 +17,12 @@ export const loadOnDemand = <T>(load: () => Promise<T>): (() => Promise<T>) => {
   });
 };
 
-let hasUnsavedWork = () => false;
-/** App says here whether a reload would lose something. */
-export const setUnsavedWorkCheck = (check: () => boolean): void => { hasUnsavedWork = check; };
-
+let reloading: Promise<void> | undefined;
 /** Only ever at the user's request. Lets running saves finish, and asks when something would still be lost. */
-export const reloadApp = async (language: Language): Promise<void> => {
-  for (let wait = 0; wait < 20 && hasUnsavedWork(); wait++) await new Promise(resolve => setTimeout(resolve, 100));
-  if (hasUnsavedWork() && !window.confirm(translations[language].reloadUnsaved)) return;
-  window.location.reload();
-};
+export const reloadApp = (language: Language): Promise<void> => reloading ??= (async () => {
+  await settleWork();
+  if (!hasUnsavedWork() || window.confirm(translations[language].reloadUnsaved)) window.location.reload();
+})().finally(() => { reloading = undefined; });
 
 /** Shows why an AI request failed. When its code could not be loaded, offers a reload instead. */
 export const alertAiError = (error: unknown, message: string, language: Language): void => {

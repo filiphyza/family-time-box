@@ -10,10 +10,10 @@ import './FamilyTree.css';
 import './Documents.css';
 
 // The pages behind the other two tabs. Their loading states match what each page shows while its data loads.
-export const FamilyTree = lazyView(async () => (await import('./FamilyTree')).FamilyTree, ({ language }) =>
+export const FamilyTree = lazyView(async () => (await import('./FamilyTree')).FamilyTree, language => translations[language].familyTree, ({ language }) =>
   <p role="status" className="py-20 text-center text-slate-400">{translations[language].uploadLoadingArchive}</p>);
 
-export const DocumentsView = lazyView(async () => (await import('./DocumentsView')).DocumentsView, ({ filters, onFiltersChange, directory, familyGroups, isEditing, onEditingChange, language }) => {
+export const DocumentsView = lazyView(async () => (await import('./DocumentsView')).DocumentsView, language => documentTranslations[language].title, ({ filters, onFiltersChange, directory, familyGroups, isEditing, onEditingChange, language }) => {
   const d = documentTranslations[language];
   const toolbar = { filters, onFiltersChange, directory, familyGroups, isEditing, onEditingChange, language };
   return (

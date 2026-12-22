@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useState } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { Language } from '../types';
 import { loadOnDemand, reloadApp } from '../utils/lazyLoad';
@@ -6,6 +6,8 @@ import { translations } from '../utils/translations';
 
 const ViewFailed: React.FC<{ language: Language; retrying?: boolean; onRetry: () => void }> = ({ language, retrying = false, onRetry }) => {
   const t = translations[language];
+  const [reloading, setReloading] = useState(false);
+  const reload = () => { setReloading(true); void reloadApp(language).finally(() => setReloading(false)); };
   const button = 'flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft';
   return (
     <div role="alert" className="m-4 space-y-4 border border-oxblood bg-vellum p-6 text-ink">
@@ -14,21 +16,33 @@ const ViewFailed: React.FC<{ language: Language; retrying?: boolean; onRetry: ()
         <button type="button" onClick={onRetry} aria-busy={retrying} className={button}>
           <RefreshCw size={16} strokeWidth={1.5} className={retrying ? 'animate-spin' : ''} aria-hidden="true" />{t.treeRetry}
         </button>
-        <button type="button" onClick={() => void reloadApp(language)} className={button}>{t.reloadApp}</button>
+        <button type="button" onClick={reload} aria-busy={reloading} className={button}>
+          {reloading && <RefreshCw size={16} strokeWidth={1.5} className="animate-spin" aria-hidden="true" />}{t.reloadApp}
+        </button>
       </div>
     </div>
   );
 };
 
+/** After "Try again" the pressed button is gone: focus moves here, at the start of the view, and its name is read out. */
+const ViewOpened: React.FC<{ title: string }> = ({ title }) => {
+  const start = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (document.activeElement === document.body) start.current?.focus(); }, []);
+  return <p ref={start} tabIndex={-1} className="sr-only">{title}</p>;
+};
+
+interface BoundaryProps { language: Language; title: string; retried: boolean; children: React.ReactNode }
 /** Keeps an error inside one view from taking down the whole app. */
-class ViewBoundary extends React.Component<{ language: Language; children: React.ReactNode }, { failed: boolean }> {
+class ViewBoundary extends React.Component<BoundaryProps, { failed: boolean; retried: boolean }> {
   // The project has no React type package.
-  declare props: { language: Language; children: React.ReactNode };
-  declare setState: (state: { failed: boolean }) => void;
-  state = { failed: false };
+  declare props: BoundaryProps;
+  declare setState: (state: { failed: boolean; retried: boolean }) => void;
+  state = { failed: false, retried: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    return this.state.failed ? <ViewFailed language={this.props.language} onRetry={() => this.setState({ failed: false })} /> : this.props.children;
+    const { language, title, children } = this.props;
+    if (this.state.failed) return <ViewFailed language={language} onRetry={() => this.setState({ failed: false, retried: true })} />;
+    return <>{(this.props.retried || this.state.retried) && <ViewOpened title={title} />}{children}</>;
   }
 }
 
@@ -36,7 +50,7 @@ class ViewBoundary extends React.Component<{ language: Language; children: React
  * A view whose code is loaded when it is first shown, or earlier with preload().
  * Unlike React.lazy, a loaded view renders at once without its fallback, and a failed load can be tried again.
  */
-export const lazyView = <P extends { language: Language }>(load: () => Promise<React.ComponentType<P>>, Fallback: React.FC<P>) => {
+export const lazyView = <P extends { language: Language }>(load: () => Promise<React.ComponentType<P>>, title: (language: Language) => string, Fallback: React.FC<P>) => {
   let View: React.ComponentType<P> | undefined;
   const loadView = loadOnDemand(async () => { View = await load(); });
   const LazyView: React.FC<P> = props => {
@@ -46,7 +60,7 @@ export const lazyView = <P extends { language: Language }>(load: () => Promise<R
       loadView().then(loaded, error => { console.error('Could not load a view', error); setStatus('failed'); });
     };
     useEffect(() => { if (!View) start(); }, []);
-    if (View) return <ViewBoundary language={props.language}><View {...props} /></ViewBoundary>;
+    if (View) return <ViewBoundary language={props.language} title={title(props.language)} retried={status === 'retrying'}><View {...props} /></ViewBoundary>;
     return status === 'loading' ? <Fallback {...props} />
       : <ViewFailed language={props.language} retrying={status === 'retrying'} onRetry={() => { setStatus('retrying'); start(); }} />;
   };
