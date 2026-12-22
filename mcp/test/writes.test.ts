@@ -221,7 +221,7 @@ describe('suggestion tools against Firestore', () => {
   it('queues tree suggestions in their own document and leaves the tree alone', async () => {
     const treeBefore = firestore.get('archive/familyTree');
     const first = (await call('suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová', birthDate: '1993-06-12', reason: 'Wedding photo' })).data;
-    expect(first).toMatchObject({ saved: true, summary: { title: 'Add Veronika Hyžová as spouse of Filip Hyža (1989 - )' } });
+    expect(first).toMatchObject({ saved: true, summary: { title: 'Add Veronika Hyžová (1993 - ) as spouse of Filip Hyža (1989 - )' } });
     const creation = firestore.requests.find(request => request.method === 'PATCH')!;
     expect(new URL(creation.url).searchParams.get('currentDocument.exists')).toBe('false');
 
@@ -238,7 +238,12 @@ describe('suggestion tools against Firestore', () => {
     expect(listed[0]).toMatchObject({ id: first.suggestionId, suggestedBy: 'Claude', reason: 'Wedding photo' });
 
     expect((await call('suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' })).text).toContain('already waiting');
-    await call('withdraw_suggestion', { treeSuggestionId: first.suggestionId });
+    // The next generation builds on her before anyone confirms, and leaves with her.
+    const child = (await call('suggest_relative', { person: first.personId, relation: 'child', name: 'Nina Hyžová', birthDate: '2020' })).data;
+    expect(child.summary.title).toBe('Add Nina Hyžová (2020 - ) as child of Veronika Hyžová (1993 - )');
+    expect((await call('list_tree_suggestions')).data.suggestions[2]).toMatchObject({ id: child.suggestionId, personId: child.personId, waitsFor: [first.suggestionId] });
+    expect((await call('list_tree_suggestions')).data.suggestions[2]).not.toHaveProperty('problem');
+    expect((await call('withdraw_suggestion', { treeSuggestionId: first.suggestionId })).data).toEqual({ withdrawn: true, treeSuggestionId: first.suggestionId, alsoWithdrawn: [child.suggestionId] });
     expect(validateTreeSuggestions(firestore.get('archive/treeSuggestions')).suggestions.map(item => item.kind)).toEqual(['details']);
   });
 });

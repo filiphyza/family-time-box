@@ -68,13 +68,13 @@ describe('searchPhotos', () => {
 describe('photoDetail', () => {
   it('separates unconfirmed AI suggestions from confirmed data', () => {
     const detail = photoDetail(byId('p2'), tree);
-    expect(detail.people).toEqual([{ name: 'Pavol Hyža', personId: 'palo' }]);
+    expect(detail.people).toEqual([{ name: 'Pavol Hyža', label: 'Pavol Hyža (1931 - 2004)', personId: 'palo' }]);
     expect(detail.faceTags.map(tag => tag.name)).toEqual(['Pavol Hyža']);
     // The stored location suggestion "Senica" was replaced by the family's "Bratislava", so, as in the
     // app, it no longer counts; only the face is still pending.
     expect(detail.location).toBe('Bratislava');
     expect(detail.unconfirmedAiSuggestions).toEqual({
-      faces: [{ faceTagId: 't4', name: 'Ján Hyža', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
+      faces: [{ faceTagId: 't4', name: 'Ján Hyža', label: 'Ján Hyža (1960 - )', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
     });
     expect(detail.images).toMatchObject({ restored: true, thumbnail: false, original: true });
   });
@@ -89,7 +89,7 @@ describe('people', () => {
     const result = listPeople(photos, tree);
     expect(result.archiveOwner).toEqual({ id: 'filip', name: 'Filip Hyža' });
     const palo = result.people.find(person => person.id === 'palo')!;
-    expect(palo).toMatchObject({ relationshipToArchiveOwner: 'Grandfather', photoCount: 1, born: '1931', died: '2004' });
+    expect(palo).toMatchObject({ relationshipToArchiveOwner: 'Grandfather', photoCount: 1, label: 'Pavol Hyža (1931 - 2004)', born: '1931', died: '2004' });
     expect(result.taggedButNotInTree).toEqual([{ name: 'Teta Mária', photoCount: 1 }]);
   });
 
@@ -119,7 +119,7 @@ describe('family tree and overview', () => {
   it('narrows the tree around a person', () => {
     const view = familyTreeView(photos, tree, { focus: 'filip', steps: 1 });
     expect(view.people.map(person => person.id).sort()).toEqual(['eva', 'filip', 'jan']);
-    expect(view.families).toContainEqual({ parents: ['Ján Hyža', 'Eva Hyžová'], children: ['Filip Hyža'] });
+    expect(view.families).toContainEqual({ parents: ['Ján Hyža (1960 - )', 'Eva Hyžová'], children: ['Filip Hyža (1989 - )'] });
     expect(familyTreeView(photos, tree).peopleCount).toBe(6);
   });
 

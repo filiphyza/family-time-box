@@ -75,6 +75,8 @@ export interface PersonResolver {
   /** Everyone on the photo with their tree ids; people who share a name stay apart. */
   peopleOn(photo: ArchivePhoto, includeSuggested?: boolean): PhotoPerson[];
   faceOf(tag: FaceTag, photo: ArchivePhoto): PhotoPerson;
+  /** The name as the app writes it, with the years of birth and death: "Ján Hyža (1930 - 1999)". */
+  label(person: PhotoPerson): string;
 }
 
 export const personResolver = (tree: FamilyTreeData): PersonResolver => {
@@ -98,6 +100,7 @@ export const personResolver = (tree: FamilyTreeData): PersonResolver => {
   return {
     tree, byId, peopleOn,
     faceOf: (tag, photo) => resolveFaceTag(tag, photo, index),
+    label: ({ name, personId }) => personId ? personLabel(byId.get(personId)!) : name,
     find(reference) {
       const value = reference.trim();
       return byId.get(value) || only(index.byName.get(personNameKey(value)) || [], value)
@@ -134,8 +137,9 @@ const familyUnsureAbout = (photo: ArchivePhoto): string[] => [
   ...(photo.unconfirmed?.people || []).filter(({ name }) => photo.people.some(person => personNameKey(person) === personNameKey(name))).map(({ name }) => `person: ${name}`),
 ];
 
-export const summarizePhoto = (photo: ArchivePhoto): PhotoSummary => {
-  const suggested = suggestedPeople(photo);
+export const summarizePhoto = (photo: ArchivePhoto, resolver: PersonResolver): PhotoSummary => {
+  const people = resolver.peopleOn(photo);
+  const suggested = resolver.peopleOn(photo, true).filter(person => !people.some(other => other.key === person.key));
   const location = confirmedValue(photo, 'location');
   const description = confirmedValue(photo, 'description');
   const unsure = familyUnsureAbout(photo);
@@ -147,8 +151,8 @@ export const summarizePhoto = (photo: ArchivePhoto): PhotoSummary => {
     ...(description ? { description: truncate(description, 240) } : {}),
     ...(photo.notes?.trim() ? { notes: truncate(photo.notes.trim(), 240) } : {}),
     ...(unsure.length ? { familyUnsureAbout: unsure } : {}),
-    people: confirmedPeople(photo),
-    ...(suggested.length ? { suggestedPeople: suggested } : {}),
+    people: people.map(resolver.label),
+    ...(suggested.length ? { suggestedPeople: suggested.map(resolver.label) } : {}),
     ...(photo.tags.length ? { tags: photo.tags } : {}),
     fileName: photo.fileName,
     hasRestoredVersion: !!photo.restoredUrl,
@@ -217,15 +221,15 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
     returned: page.length,
     ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
     ...(person && !('id' in person) ? { note: `"${search.person}" is not in the family tree; matched photo tags by name only.` } : {}),
-    photos: page.map(summarizePhoto),
+    photos: page.map(photo => summarizePhoto(photo, resolver)),
   };
 };
 
 export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
   const resolver = personResolver(tree);
   const faceTag = (tag: FaceTag) => {
-    const { personId } = resolver.faceOf(tag, photo);
-    return { name: tag.name, ...(personId ? { personId } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
+    const person = resolver.faceOf(tag, photo), { personId } = person;
+    return { name: tag.name, label: resolver.label(person), ...(personId ? { personId } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
   };
   const suggestedField = (field: SuggestableField) => {
     if (!isSuggestedValue(photo, field)) return undefined;
@@ -251,7 +255,7 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     description: confirmedValue(photo, 'description') || null,
     notes: photo.notes?.trim() || null,
     ...(familyUnsureAbout(photo).length ? { familyUnsureAbout: familyUnsureAbout(photo) } : {}),
-    people: resolver.peopleOn(photo).map(({ name, personId }) => personId ? { name, personId } : { name }),
+    people: resolver.peopleOn(photo).map(person => ({ name: person.name, label: resolver.label(person), ...(person.personId ? { personId: person.personId } : {}) })),
     faceTags: named.map(faceTag),
     ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),
     ...(unnamedFaces.length ? { facesWithoutTag: unnamedFaces } : {}),
@@ -287,6 +291,7 @@ export const relationshipLabels = (tree: FamilyTreeData, viewerId?: string) =>
   getFamilyRelationshipLabels(viewerId ? { ...tree, rootId: viewerId } : tree, 'en');
 
 const lifeSpan = (person: FamilyTreePerson) => ({
+  label: personLabel(person),
   ...(person.birthDate ? { born: person.birthDate } : {}),
   ...(person.deathDate ? { died: person.deathDate } : {}),
 });
@@ -378,7 +383,7 @@ export const personDetail = (photos: ArchivePhoto[], tree: FamilyTreeData, refer
       undated: theirPhotos.length - years.length,
       ...(suggestedOnly.length ? { unconfirmedSuggestedCount: suggestedOnly.length } : {}),
       ...(person.avatarPhotoId ? { portraitPhotoId: person.avatarPhotoId } : {}),
-      earliestFirst: theirPhotos.slice(0, limit).map(summarizePhoto),
+      earliestFirst: theirPhotos.slice(0, limit).map(photo => summarizePhoto(photo, resolver)),
     },
   };
 };
@@ -408,7 +413,7 @@ export const familyTreeView = (photos: ArchivePhoto[], tree: FamilyTreeData, opt
   }
   const labels = relationshipLabels(tree);
   const counts = photoCounts(photos, tree);
-  const name = (id: string) => resolver.byId.get(id)?.name || id;
+  const name = (id: string) => { const person = resolver.byId.get(id); return person ? personLabel(person) : id; };
   return {
     archiveOwner: tree.rootId ? name(tree.rootId) : null,
     ...(focus ? { focus: focus.name, steps: Math.min(Math.max(options.steps ?? 2, 1), 10) } : {}),

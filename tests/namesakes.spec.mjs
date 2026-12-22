@@ -106,6 +106,17 @@ test('the photo picker offers both, stores the chosen one, and removes only that
   await expect.poll(async () => (await stored(page)).photos['empty-photo']).toMatchObject({ people: [], personIds: [] });
 });
 
+test('name tags on faces and in the people list carry the years', async ({ page }) => {
+  await seed(page);
+  const editor = await openPhoto(page, 'both-photo');
+  for (const label of ['Jozef Hyža (1890 - 1962)', 'Jozef Hyža (1960 - )']) {
+    const tag = editor.getByRole('button', { name: `Remove face tag: ${label}`, exact: true });
+    await expect(tag).toHaveCount(1);
+    await expect(tag.locator('..')).toContainText(label);
+    await expect(editor.getByRole('button', { name: `Remove person: ${label}`, exact: true })).toBeVisible();
+  }
+});
+
 test('typing a shared name and pressing Add does not guess', async ({ page }) => {
   await seed(page);
   const editor = await openPhoto(page, 'empty-photo');

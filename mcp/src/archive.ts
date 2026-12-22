@@ -126,8 +126,9 @@ export class CachedArchive {
     return this.photos!.value;
   }
 
-  loadFamilyTree(): Promise<FamilyTreeData> {
-    if (!this.fresh(this.tree)) {
+  /** `latest` skips the cache: a person confirmed a moment ago has to be there when planning a change. */
+  loadFamilyTree(latest = false): Promise<FamilyTreeData> {
+    if (latest || !this.fresh(this.tree)) {
       const value = this.source.loadFamilyTree();
       this.tree = { at: this.now(), value };
       value.catch(() => { if (this.tree?.value === value) this.tree = undefined; });

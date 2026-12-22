@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { toArchivePhoto, type ArchivePhoto } from '../src/archive';
 import { confirmedValue, photoDetail, searchPhotos } from '../src/queries';
-import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY } from '../src/suggestions';
-import { applyTreeSuggestion, describeTreeSuggestion, treeSuggestionProblem, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY, type TreeSuggestionInput } from '../src/suggestions';
+import type { FamilyTreeSuggestions } from '../../types';
+import { applyTreeSuggestion, applyTreeSuggestions, describeTreeSuggestion, projectTree, suggestionBranch, treeSuggestionProblem, validateTreeSuggestions, withNeeds } from '../../utils/treeSuggestions';
 import { emptyTreeSuggestions } from '../../utils/treeSuggestions';
 import { rawPhotos, tree } from './fixtures';
 
@@ -110,7 +111,7 @@ describe('family tree suggestions', () => {
     }, known, new Date('2026-12-12T10:00:00Z'));
     expect(next.suggestions).toHaveLength(1);
     expect(suggestion).toMatchObject({ kind: 'relative', personId: 'palo', relation: 'parent', name: 'Emília Hyžová', suggestedBy: 'Claude', createdAt: '2026-12-12T10:00:00.000Z' });
-    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová as parent of Pavol Hyža (1931 - 2004)', facts: ['born: 1905', 'places: Senica', 'female'] });
+    expect(describeTreeSuggestion(tree, suggestion, 'en')).toEqual({ title: 'Add Emília Hyžová (1905 - ) as parent of Pavol Hyža (1931 - 2004)', facts: ['born: 1905', 'places: Senica', 'female'] });
 
     const applied = applyTreeSuggestion(tree, suggestion);
     const emilia = applied.people.find(person => person.name === 'Emília Hyžová')!;
@@ -142,10 +143,41 @@ describe('family tree suggestions', () => {
   it('reports suggestions that stopped fitting, and withdraws only Claude\'s', () => {
     const { next, suggestion } = planTreeSuggestion(tree, emptyTreeSuggestions(), { kind: 'relative', person: 'filip', relation: 'spouse', name: 'Veronika Hyžová' }, known);
     const married = applyTreeSuggestion(tree, suggestion);
-    const rival = { ...suggestion, id: 'other', name: 'Someone Else' };
+    const rival = { ...suggestion, id: 'other', newPersonId: 'other-person', name: 'Someone Else' };
     expect(treeSuggestionProblem(married, rival)).toBe('spouseLimit');
     expect(planWithdrawTreeSuggestion(next, suggestion.id).suggestions).toEqual([]);
     expect(() => planWithdrawTreeSuggestion({ suggestions: [{ ...suggestion, suggestedBy: undefined }] }, suggestion.id)).toThrow(/not made by Claude/);
+  });
+
+  it('builds several generations before anything is confirmed', () => {
+    const add = (current: FamilyTreeSuggestions, input: Partial<TreeSuggestionInput>) => planTreeSuggestion(tree, current, { kind: 'relative', person: '', relation: 'child', ...input } as TreeSuggestionInput, known);
+    const brother = add(emptyTreeSuggestions(), { person: 'palo', name: 'Michal Hyža', birthDate: '1962' });
+    const wife = add(brother.next, { person: brother.suggestion.newPersonId, relation: 'spouse', name: 'Jana Hyžová' });
+    const son = add(wife.next, { person: 'Michal Hyža', name: 'Peter Hyža', birthDate: '1990' });
+    const grandson = add(son.next, { person: son.suggestion.newPersonId, name: 'Adam Hyža', birthDate: '2015' });
+    const dates = add(grandson.next, { kind: 'details', person: wife.suggestion.newPersonId, birthDate: '1964' });
+    const all = dates.next.suggestions;
+    expect(describeTreeSuggestion(tree, grandson.suggestion, 'en', projectTree(tree, all)).title).toBe('Add Adam Hyža (2015 - ) as child of Peter Hyža (1990 - )');
+    // Alone, a later generation has nobody to attach to.
+    expect(treeSuggestionProblem(tree, grandson.suggestion)).toBe('invalidTarget');
+    expect(withNeeds([grandson.suggestion], all).map(item => item.name)).toEqual(['Michal Hyža', 'Peter Hyža', 'Adam Hyža']);
+    expect(suggestionBranch(brother.suggestion, all)).toHaveLength(5);
+
+    const applied = applyTreeSuggestions(tree, all);
+    const id = (name: string) => applied.people.find(person => person.name === name)!.id;
+    expect(id('Adam Hyža')).toBe(grandson.suggestion.newPersonId);
+    expect(applied.families.find(family => family.childIds.includes(id('Peter Hyža')))?.parentIds.sort()).toEqual([id('Michal Hyža'), id('Jana Hyžová')].sort());
+    expect(applied.families.find(family => family.childIds.includes(id('Adam Hyža')))?.parentIds).toEqual([id('Peter Hyža')]);
+    expect(applied.people.find(person => person.name === 'Jana Hyžová')?.birthDate).toBe('1964');
+    // Confirmed one at a time, the rest still fits, and the ids Claude holds stay valid.
+    const first = applyTreeSuggestion(tree, brother.suggestion);
+    expect(planTreeSuggestion(first, { suggestions: all.slice(1) }, { kind: 'relative', person: brother.suggestion.newPersonId!, relation: 'child', name: 'Eva Malá' }, known).suggestion.personId).toBe(brother.suggestion.newPersonId);
+
+    expect(() => add(dates.next, { person: 'Michal Hyža', name: 'Peter Hyža' })).toThrow(/already waiting/);
+    expect(() => add(dates.next, { person: 'Michal Hyža', relation: 'spouse', name: 'Iná Žena' })).toThrow(/spouseLimit/);
+    // Withdrawing someone takes along what builds on them.
+    expect(planWithdrawTreeSuggestion(dates.next, son.suggestion.id).suggestions.map(item => item.id)).toEqual([brother, wife, dates].map(item => item.suggestion.id));
+    expect(() => planWithdrawTreeSuggestion({ suggestions: all.map(item => item.id === grandson.suggestion.id ? { ...item, suggestedBy: 'x' } : item) }, son.suggestion.id)).toThrow(/builds on/);
   });
 
   it('drops malformed stored entries instead of failing', () => {
