@@ -160,6 +160,54 @@ describe('suggestion tools against Firestore', () => {
     expect(firestore.requests.some(request => request.method === 'PATCH')).toBe(false);
   });
 
+  it('adds to internal notes and never replaces them', async () => {
+    const before = firestore.get('photos/p1')!;
+    expect((await call('add_photo_notes', { photoId: 'p1', text: '  Album 3, strana 2 ' })).data).toEqual({ saved: true, photoId: 'p1', notes: 'Album 3, strana 2' });
+    const patch = firestore.requests.find(request => request.method === 'PATCH')!;
+    expect(new URL(patch.url).searchParams.getAll('updateMask.fieldPaths')).toEqual(['notes']);
+    // Someone writes in the app between the connector's read and write: both texts are kept.
+    let raced = false;
+    firestore.beforePatch = path => { if (!raced) { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: 'Album 3, strana 2\n\nPísala babka' }); } };
+    await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' });
+    expect(firestore.get('photos/p1')).toEqual({ ...before, notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo' });
+    const writes = firestore.requests.filter(request => request.method === 'PATCH').length;
+    expect((await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' })).text).toContain('already contain');
+    expect((await call('add_photo_notes', { photoId: 'p1', text: '   ' })).text).toContain('empty');
+    expect(firestore.requests.filter(request => request.method === 'PATCH')).toHaveLength(writes);
+    expect((await call('search_photos', { text: 'fotil dedo' })).data.photos).toMatchObject([{ id: 'p1' }]);
+  });
+
+  it('marks details as unconfirmed, keeping values and earlier marks', async () => {
+    const before = firestore.get('photos/p4')!;
+    expect((await call('mark_photo_unconfirmed', { photoId: 'p4', date: true, people: ['jan'] })).data).toEqual({ saved: true, photoId: 'p4', marked: ['date', 'Ján Hyža'] });
+    expect((await call('mark_photo_unconfirmed', { photoId: 'p4', date: true, location: true, people: ['teta maria', 'Ján Hyža'] })).data)
+      .toMatchObject({ marked: ['place', 'Teta Mária'], alreadyMarked: ['date', 'Ján Hyža'] });
+    expect(firestore.get('photos/p4')).toEqual({ ...before, unconfirmed: { date: true, location: true, people: [{ name: 'Ján Hyža', personId: 'jan' }, { name: 'Teta Mária' }] } });
+    expect((await call('get_photo', { photoId: 'p4' })).data.familyUnsureAbout).toEqual(['date', 'location', 'person: Ján Hyža', 'person: Teta Mária']);
+  });
+
+  it('refuses marks that make no sense and has no way to clear one', async () => {
+    const refused = async (args: Record<string, unknown>) => (await call('mark_photo_unconfirmed', args)).text;
+    expect(await refused({ photoId: 'p3', date: true })).toContain('no date to mark');
+    expect(await refused({ photoId: 'p1', people: ['Pavol Hyža'] })).toContain('not a confirmed person on this photo');
+    expect(await refused({ photoId: 'p2', people: ['Ján Hyža'] })).toContain('not a confirmed person'); // Only suggested by AI.
+    expect(await refused({ photoId: 'p1' })).toContain('at least one');
+    await call('suggest_photo_details', { photoId: 'p3', date: '1975' });
+    expect(await refused({ photoId: 'p3', date: true })).toContain('still an AI suggestion');
+    await call('mark_photo_unconfirmed', { photoId: 'p1', date: true });
+    const cleared = await client.callTool({ name: 'mark_photo_unconfirmed', arguments: { photoId: 'p1', date: false } }).catch(error => ({ isError: true, error })) as { isError?: boolean };
+    expect(cleared.isError).toBe(true);
+    expect(firestore.get('photos/p1')!.unconfirmed).toEqual({ date: true });
+  });
+
+  it('marks the right one of two people with the same name', async () => {
+    firestore.put('archive/familyTree', { ...structuredClone(tree), people: [...structuredClone(tree.people), { id: 'jan2', name: 'Ján Hyža', birthDate: '1900' }] } as any);
+    firestore.put('photos/p4', { ...firestore.get('photos/p4')!, people: ['Ján Hyža'], personIds: ['jan', 'jan2'], faceTags: [] });
+    expect((await call('mark_photo_unconfirmed', { photoId: 'p4', people: ['Ján Hyža'] })).text).toContain('Several people match');
+    await call('mark_photo_unconfirmed', { photoId: 'p4', people: ['jan2'] });
+    expect(firestore.get('photos/p4')!.unconfirmed).toEqual({ people: [{ name: 'Ján Hyža', personId: 'jan2' }] });
+  });
+
   it('suggests and withdraws a face name', async () => {
     const saved = (await call('suggest_face_name', { photoId: 'p3', person: 'Pavol Hyža', faceId: 'd' })).data;
     const photo = firestore.get('photos/p3')!;

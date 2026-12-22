@@ -74,6 +74,16 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `suggest_person_details` | Birth/death dates, places, maiden name, gender | Family tree: **Suggestions** button → Confirm / Dismiss |
 | `withdraw_suggestion` | Takes back one of Claude's own pending suggestions | — |
 
+### Editing directly
+
+| Tool | What it does |
+|---|---|
+| `add_photo_notes` | Adds a paragraph to a photo's internal notes |
+| `mark_photo_unconfirmed` | Marks a photo's date, place or people as something the family is not sure about |
+
+These save at once, without a review step, so they can only add: notes are never rewritten or shortened, and a mark can be set but
+not cleared. The family edits notes and clears marks in the app.
+
 ### Uploading
 
 | Tool | What it does |
@@ -99,7 +109,7 @@ Safety rules, enforced by the connector:
 - Every write changes only its own fields, and only if the record has not changed since it was read; otherwise it reads again and
   re-checks. Before each write, the record as it was is appended to `%USERPROFILE%\.family-time-box-mcp\backups\<date>.jsonl`.
 - `withdraw_suggestion` only removes Claude's own pending suggestions.
-- Suggestions can only be saved to the hosted archive. With `--folder`, the suggestion tools refuse.
+- Suggestions and direct edits can only be saved to the hosted archive. With `--folder`, those tools refuse.
 
 The app loads data when it opens, so reload it to see new suggestions. A tab that was opened before a photo
 suggestion arrived still has the old copy of that photo. Editing the same photo there saves that copy and drops
