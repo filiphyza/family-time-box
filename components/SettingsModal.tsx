@@ -279,6 +279,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     <p className="text-xs leading-relaxed text-slate-400">{t.slideSecondsHelp}</p>
                 </div>
 
+                <label className="flex min-h-[44px] cursor-pointer items-start gap-3">
+                    <input type="checkbox" checked={settings.showPlaces !== false} aria-describedby="show-places-help"
+                      onChange={event => { const showPlaces = event.target.checked; setSettings(current => ({ ...current, showPlaces })); }}
+                      className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[rgb(var(--rk-action))]" />
+                    <span className="min-w-0 space-y-1">
+                      <span className="block font-medium text-slate-300">{t.showPlacesLabel}</span>
+                      <span id="show-places-help" className="block text-xs leading-relaxed text-slate-400">{t.showPlacesHelp}</span>
+                    </span>
+                </label>
+
                 <fieldset className="space-y-3">
                     <legend className="mb-3 flex items-center gap-2 font-medium text-slate-300">
                         <SunMoon size={18} strokeWidth={1.5} className="text-ink-soft" aria-hidden="true" />

@@ -864,6 +864,7 @@ const App: React.FC = () => {
                   onPhotoClick={handlePhotoClick}
                   language={language}
                   peopleLabels={photo => directory.onPhoto(photo).map(directory.label)}
+                  showPlaces={storageService.getSettings().showPlaces !== false}
                 />
             )}
             </div>

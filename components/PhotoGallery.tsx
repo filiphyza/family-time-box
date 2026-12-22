@@ -33,9 +33,10 @@ interface PhotoGalleryProps {
   onPhotoClick: (photo: Photo) => void;
   language: Language;
   peopleLabels: (photo: Photo) => string[];
+  showPlaces: boolean;
 }
 
-export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language, peopleLabels }) => {
+export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language, peopleLabels, showPlaces }) => {
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
   const [, setAspectVersion] = useState(0);
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -81,7 +82,7 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
         {photos.slice(0, shownCount).map(photo => (
-          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} people={peopleLabels(photo)} aspect={aspectOf(photo)} onAspect={handleAspect} />
+          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">

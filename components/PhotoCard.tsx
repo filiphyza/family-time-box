@@ -11,16 +11,19 @@ interface PhotoCardProps {
   onClick: (photo: Photo) => void;
   language: Language;
   people: string[]; // as shown: with years
+  showPlace: boolean;
   /** Width / height of the print; the grid sizes the tile from it. */
   aspect: number;
   onAspect?: (photoId: string, aspect: number) => void;
 }
 
 /** One print in the justified PhotoGrid (Rieky v2): uncropped, captioned only when there is something to say. */
-export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, aspect, onAspect }) => {
+export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, showPlace, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const label = photo.description || [photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date), people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
+  const date = photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date);
+  const place = showPlace && markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
   return (
     <button
       type="button"
@@ -62,10 +65,17 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, 
           )}
         </span>
       </span>
-      {photo.dateOfPhoto && (
+      {(date || place) && (
         <span className="rk-tile-meta">
-          {markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date)}
-          {isAiMetadata(photo, 'dateOfPhoto') && <AiSuggestionBadge language={language} compact />}
+          {date && (
+            <span className="rk-tile-date">
+              {date}
+              {isAiMetadata(photo, 'dateOfPhoto') && <AiSuggestionBadge language={language} compact />}
+              {place && <span aria-hidden="true">·</span>}
+            </span>
+          )}
+          {place && <span className="rk-tile-place" title={place}>{place}</span>}
+          {place && isAiMetadata(photo, 'location') && <AiSuggestionBadge language={language} compact />}
         </span>
       )}
       {photo.description && <span className="rk-tile-caption">{photo.description}</span>}
