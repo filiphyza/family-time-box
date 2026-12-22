@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
     "check:gemini": "node scripts/check-gemini.mjs",
     "test:gemini": "node scripts/test-gemini.mjs",
     "smoke:gemini": "node scripts/smoke-gemini.mjs",

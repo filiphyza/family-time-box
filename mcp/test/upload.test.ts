@@ -19,7 +19,7 @@ const PNG_1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUl
 /** A 3×2 TIFF: red, green, blue / white, black, half-transparent black. */
 const tiff = (metadata: Record<string, unknown> = {}) => {
   const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 128]);
-  return Buffer.from(UTIF.encodeImage(rgba, 3, 2, metadata));
+  return Buffer.from(UTIF.encodeImage(rgba, 3, 2, metadata as UTIF.IFD));
 };
 
 let dir: string;
