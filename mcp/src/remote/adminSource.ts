@@ -1,7 +1,8 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
-import type { FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
+import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
+import { toArchiveDocument } from '../documents';
 import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS } from '../firestoreSource';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../../utils/photoIndexes';
 
@@ -34,6 +35,10 @@ export class AdminSource implements ArchiveSource {
     return snapshot.docs.map(doc => toArchivePhoto(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id))));
   }
 
+  async loadDocuments(): Promise<ArchiveDocument[]> {
+    return (await this.db.collection('documents').get()).docs.map(doc => toArchiveDocument({ id: doc.id, ...doc.data() }));
+  }
+
   async loadFamilyTree(): Promise<FamilyTreeData> {
     const doc = await this.db.doc('archive/familyTree').get();
     return toFamilyTree(doc.exists ? doc.data() : undefined);
@@ -57,6 +62,16 @@ export class AdminSource implements ArchiveSource {
       tx.update(ref, toUpdate(patch));
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`photos/${id}`, Object.keys(patch), before, patch));
       return { before: photo, patch };
+    }),
+
+    updateDocument: (id, plan) => this.db.runTransaction(async tx => {
+      const ref = this.db.collection('documents').doc(id);
+      const doc = await tx.get(ref);
+      if (!doc.exists) throw new Error(`No document with id "${id}".`);
+      const before = toArchiveDocument({ id, ...doc.data() });
+      const patch = plan(before);
+      tx.update(ref, toUpdate(patch));
+      tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`documents/${id}`, Object.keys(patch), before, patch));
     }),
 
     loadTreeSuggestions: async () => {

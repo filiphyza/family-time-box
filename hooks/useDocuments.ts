@@ -111,7 +111,7 @@ export const useDocuments = () => {
       const pages: DocumentPage[] = [];
       const failures = await storePages(id, files, page => pages.push(page));
       if (!pages.length) return { id: null, failures };
-      const document: ArchiveDocument = { id, pages, uploadDate: Date.now(), senders: [], recipients: [], date: '', location: '', description: '', notes: '' };
+      const document: ArchiveDocument = { id, name: '', pages, uploadDate: Date.now(), senders: [], recipients: [], date: '', location: '', description: '', notes: '' };
       try { await storageService.saveDocument(document); }
       catch (error) {
         console.error('Could not save the new document', error);

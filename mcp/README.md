@@ -3,6 +3,7 @@
 A local [MCP](https://modelcontextprotocol.io) server that lets Claude read the family archive
 (search photos, look at them, explore people and the family tree) and **suggest** additions.
 Suggestions never change family data. They wait for a person to confirm or dismiss them in the app.
+Documents (letters, IDs, magazines…) can be read, created and edited directly.
 
 It comes in two forms with the same tools: this local server for Claude Code and Claude Desktop on one computer, and a
 [hosted connector](#hosted-connector-claudeai-web-and-phone) in the app's Firebase backend for claude.ai on any device.
@@ -63,6 +64,9 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |
 | `get_family_tree` | The tree as people and families, optionally only near one person |
 | `list_tree_suggestions` | Family-tree suggestions waiting for review |
+| `search_documents` | Documents by words, author or recipient, place, date range, or missing name; paged |
+| `get_document` | Name, date, place, authors, recipients, description, notes and the list of pages |
+| `view_document` | Pages as thumbnails (up to 8), or original or restored scans (up to 2). The local server shrinks scans over 3.75 MB to 2000 px; the hosted one falls back to the thumbnail |
 
 ### Suggesting
 
@@ -97,6 +101,19 @@ It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free pa
 - Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (allowlist, images below 60 MB) apply.
 - Difference: the connector encodes JPEGs with `jpeg-js` (no chroma subsampling), so converted TIFFs are about 1.8× larger than the same scan uploaded in the browser.
 
+### Documents
+
+| Tool | What it does | Where |
+|---|---|---|
+| `update_document` | Sets the name, date, place, authors, recipients, description, notes and unconfirmed marks | Local and hosted |
+| `create_document` | Makes one document from local scans (up to 20 files per call, in the given order), optionally with its details | Local only |
+| `add_document_pages` | Adds local scans to the end of a document | Local only |
+
+- These save at once, without a review step. `update_document` refuses to replace or clear a value, or to drop a person, unless called with `replace: true`.
+- Every page of a TIFF becomes a page. If any file cannot be read, nothing is saved.
+- Previews are made for JPEG and TIFF scans. Other formats use the scan itself as the preview.
+- Removing or reordering pages, restoring them and deleting documents is done in the app.
+
 People and names:
 
 - People may share a name; full name, maiden name and birth date together must be unique. `suggest_relative` refuses a
@@ -130,7 +147,7 @@ button need an app build that includes them. The older live site shows a suggest
 
 The same tools also run in the app's Firebase backend as the Cloud Function `mcp`. Add it in claude.ai as a
 custom connector. Everyone on the family allowlist can then connect with their own Google account, from any
-device. Uploading local files is not offered there (the server cannot see your disk).
+device. Uploading photos and adding document scans is not offered there (the server cannot see your disk).
 
 How sign-in works:
 

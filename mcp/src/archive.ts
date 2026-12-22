@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { FamilyTreeData, FamilyTreeSuggestions, Photo } from '../../types';
+import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions, Photo } from '../../types';
 import { emptyFamilyTree, validateFamilyTree } from '../../utils/familyTree';
 
 /**
@@ -23,32 +23,35 @@ export interface ArchiveImage { data: Buffer; mimeType: string }
 export type FieldPatch = Record<string, unknown>;
 
 /**
- * Writes suggestions. Each update reads the current record, lets `plan` decide the change, and
+ * Writes suggestions and document details. Each update reads the current record, lets `plan` decide the change, and
  * writes only those fields, and only if nobody changed the record in between (else it retries).
  */
 export interface SuggestionWriter {
   updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch): Promise<{ before: ArchivePhoto; patch: FieldPatch }>;
+  updateDocument(id: string, plan: (document: ArchiveDocument) => FieldPatch): Promise<void>;
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
   updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
 }
 
 /**
- * Adds new photos, as the app's Upload button does: the image goes to storage first, then the
- * photo record is created (only if no record with that id exists).
+ * Adds new photos and documents, as the app does: the images go to storage first, then the
+ * record is created (only if no record with that id exists).
  */
-export interface PhotoUploader {
+export interface ArchiveUploader {
   uploadImage(objectPath: string, bytes: Buffer, contentType: string): Promise<string>;
   createPhoto(record: Record<string, unknown>): Promise<void>;
+  createDocument(record: ArchiveDocument): Promise<void>;
 }
 
-/** Where the archive comes from. Only sources with a `writer` accept suggestions, only those with an `uploader` new photos. */
+/** Where the archive comes from. Only sources with a `writer` accept changes, only those with an `uploader` new photos and documents. */
 export interface ArchiveSource {
   readonly description: string;
   loadPhotos(): Promise<ArchivePhoto[]>;
+  loadDocuments(): Promise<ArchiveDocument[]>;
   loadFamilyTree(): Promise<FamilyTreeData>;
   loadImage(reference: string): Promise<ArchiveImage>;
   readonly writer?: SuggestionWriter;
-  readonly uploader?: PhotoUploader;
+  readonly uploader?: ArchiveUploader;
 }
 
 export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {
@@ -109,6 +112,7 @@ export const loadImageReference = async (reference: string, folderRoot?: string)
 /** Keeps the archive in memory for a short while so a burst of tool calls reads it once. */
 export class CachedArchive {
   private photos?: { at: number; value: Promise<ArchivePhoto[]> };
+  private documents?: { at: number; value: Promise<ArchiveDocument[]> };
   private tree?: { at: number; value: Promise<FamilyTreeData> };
 
   constructor(readonly source: ArchiveSource, private readonly ttlMs = 60_000, private readonly now = () => Date.now()) {}
@@ -126,6 +130,15 @@ export class CachedArchive {
     return this.photos!.value;
   }
 
+  loadDocuments(): Promise<ArchiveDocument[]> {
+    if (!this.fresh(this.documents)) {
+      const value = this.source.loadDocuments();
+      this.documents = { at: this.now(), value };
+      value.catch(() => { if (this.documents?.value === value) this.documents = undefined; });
+    }
+    return this.documents!.value;
+  }
+
   /** `latest` skips the cache: a person confirmed a moment ago has to be there when planning a change. */
   loadFamilyTree(latest = false): Promise<FamilyTreeData> {
     if (latest || !this.fresh(this.tree)) {
@@ -139,5 +152,5 @@ export class CachedArchive {
   loadImage(reference: string) { return this.source.loadImage(reference); }
 
   /** Forget cached data, e.g. before planning a write or after one. */
-  invalidate() { this.photos = undefined; this.tree = undefined; }
+  invalidate() { this.photos = undefined; this.documents = undefined; this.tree = undefined; }
 }

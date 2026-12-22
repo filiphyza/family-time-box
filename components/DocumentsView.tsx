@@ -37,7 +37,8 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
   const [loaded, setLoaded] = useState(false);
   const cover = document.pages[0];
   const date = document.date && markUnconfirmed(formatPartialDate(document.date, language), document.unconfirmed?.date);
-  const label = [document.description || correspondence || cover.fileName, date].filter(Boolean).join(' · ');
+  const name = document.name?.trim();
+  const label = [name || document.description || correspondence || cover.fileName, date].filter(Boolean).join(' · ');
   return (
     <button type="button" onClick={onOpen} title={label} className="rk-tile doc-tile group" style={{ '--ar': Math.min(Math.max(cover.aspect || 0.7, 0.4), 3) } as React.CSSProperties}>
       <span className="rk-frame">
@@ -50,6 +51,7 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
           {document.pages.length > 1 && <span aria-label={`${d.pages}: ${document.pages.length}`} className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold leading-none tabular-nums text-ink"><Files size={12} aria-hidden="true" />{document.pages.length}</span>}
         </span>
       </span>
+      {name && <span className="break-words font-serif text-base font-semibold leading-5 text-ink">{name}</span>}
       {date && <span className="rk-tile-meta">{date}</span>}
       {correspondence && <span className="text-sm leading-5 text-ink">{correspondence}</span>}
       {document.description && <span className="rk-tile-caption">{document.description}</span>}
@@ -77,7 +79,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   };
   const shown: ArchiveDocument[] = useMemo(() => filterArchive<ArchiveDocument>(api.documents, filters, document => {
     const people = [...document.senders, ...document.recipients].map(entry => resolveCorrespondent(entry, directory.index));
-    return { texts: [document.description, document.notes, document.location, ...people.map(directory.label)], personKeys: people.map(person => person.key), location: document.location, date: document.date };
+    return { texts: [document.name, document.description, document.notes, document.location, ...people.map(directory.label)], personKeys: people.map(person => person.key), location: document.location, date: document.date };
   }).sort((a, b) => comparePhotoDates({ dateOfPhoto: a.date, uploadDate: a.uploadDate }, { dateOfPhoto: b.date, uploadDate: b.uploadDate })), [api.documents, filters, directory]);
   const documentLocations = useMemo(() => collectArchiveLocations(api.documents), [api.documents]);
   const meta = [d.count(shown.length), yearSpan(shown.map(document => document.date))].filter(Boolean).join(' · ');
