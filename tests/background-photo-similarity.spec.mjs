@@ -125,7 +125,6 @@ async function openJobs(page) {
 async function openEditor(page, index = 1) {
   if (await jobs(page).isVisible()) await jobs(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('img', { name: `Similarity photo ${index}`, exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 

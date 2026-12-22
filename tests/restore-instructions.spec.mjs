@@ -17,7 +17,6 @@ async function seed(page) {
   }, metadata);
   await page.reload();
   await page.getByRole('img', { name: metadata.description, exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 

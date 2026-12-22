@@ -38,7 +38,6 @@ async function seed(page, { folder = false, language = 'en', references = true }
   }, { folder, language, references });
   await page.reload();
   await page.getByRole('img', { name: 'Uncatalogued garden photo', exact: true }).click();
-  await page.getByRole('button', { name: language === 'sk' ? 'Vylepšiť / Upraviť' : 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: language === 'sk' ? 'Detaily fotky' : 'Photo Details', exact: true });
 }
 

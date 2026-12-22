@@ -273,6 +273,34 @@
   .ft-subheader .ft-view-controls { border-left:0; padding-left:0; border-top:1px solid var(--hairline); padding-top:2px; }
 }
 
+/* Person search: beside the toolbar on wide screens, floating at the top of the canvas on phones. */
+.ft-search { position:relative; flex:0 1 240px; min-width:180px; color:var(--ink-soft); }
+.ft-search>svg { position:absolute; left:10px; top:11px; pointer-events:none; }
+.ft-search input { width:100%; height:38px; padding:0 10px 0 34px; border:1px solid var(--edge); border-radius:3px; background:var(--paper); color:var(--ink); font-size:14px; }
+.ft-search input:focus { outline:none; border-color:var(--oxblood); }
+.ft-search input::placeholder { color:var(--ink-soft); }
+.ft-search-results { position:absolute; z-index:10; top:calc(100% + 4px); left:0; right:0; min-width:280px; max-height:min(24rem,55vh); overflow-y:auto; border:1px solid var(--hairline); border-radius:3px; background:var(--paper); box-shadow:var(--shadow-float); }
+.ft-search-results ul { margin:0; padding:4px 0; list-style:none; }
+.ft-search-results li { display:flex; flex-direction:column; gap:1px; padding:8px 12px; cursor:pointer; color:var(--ink); font-size:14px; overflow-wrap:anywhere; }
+.ft-search-results li[aria-selected="true"] { background:var(--vellum); }
+.ft-search-results li strong { font-weight:600; }
+.ft-search-results li span { font-size:12px; color:var(--ink-soft); }
+.ft-search-results p { padding:10px 12px; font-size:13px; }
+@media (max-width:639px), (orientation:landscape) and (max-height:500px) and (pointer:coarse) {
+  .ft-search { position:absolute; top:10px; left:12px; right:12px; pointer-events:auto; }
+  .ft-search>svg { top:14px; }
+  .ft-search input { height:44px; font-size:16px; box-shadow:var(--shadow-float); } /* 16px keeps iOS from zooming in */
+}
+@media (orientation:landscape) and (max-height:500px) and (pointer:coarse) { .ft-search { left:64px; right:auto; width:260px; } }
+/* Wide screens: the details column can be closed (button or Escape) and comes back with the next person chosen. */
+.ft-column-closed .ft-toolbar .ft-details-toggle { display:flex; }
+@media (min-width:851px) and (min-height:501px), (min-width:851px) and (pointer:fine), (min-width:851px) and (orientation:portrait) {
+  .ft-details-close { position:absolute; top:16px; right:16px; display:flex; align-items:center; justify-content:center; width:34px; height:34px; border:1px solid var(--ft-border); border-radius:3px; color:var(--ink-soft); background:var(--paper); }
+  .ft-details-close:hover { color:var(--ink); border-color:var(--ink-soft); }
+  .ft-column-closed { grid-template-columns:minmax(0,1fr); }
+  .ft-column-closed .ft-details { display:none; }
+}
+
 /* Rieky v3: the canvas is the ground, cards are paper lifted off it, each topped with the colour of
    its side of the family (father's and mother's lines meet at the starting person). The title row
    shares the cover painting with the header. */

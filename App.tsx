@@ -29,6 +29,8 @@ import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestio
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
+import { searchMatcher } from './utils/textSearch';
+import { usePageScrollLock } from './hooks/useOverlay';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -49,8 +51,11 @@ const App: React.FC = () => {
   const [slideshowIds, setSlideshowIds] = useState<string[] | null>(null);
   const photosRef = useRef(photos);
   photosRef.current = photos;
-  const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [isEditing, setIsEditing] = useState<boolean>(true);
+  // Kept here so the choice stays while moving between photos.
+  const [showFaceTags, setShowFaceTags] = useState(true);
   const navigationEdge = useViewportEdge();
+  usePageScrollLock(Boolean(selectedPhoto || slideshowIds));
   const [viewMode, setViewMode] = useState<ViewMode>('gallery');
   const [showSettings, setShowSettings] = useState(false);
   const [showJobs, setShowJobs] = useState(false);
@@ -439,13 +444,9 @@ const App: React.FC = () => {
   const filteredPhotos = useMemo(() => {
     let result = photos;
 
-    if (filters.searchTerm) {
-      const term = filters.searchTerm.toLowerCase();
-      result = result.filter(p => 
-        p.description.toLowerCase().includes(term) ||
-        collectArchivePeople([p]).some(person => person.toLowerCase().includes(term)) ||
-        (p.location && p.location.toLowerCase().includes(term))
-      );
+    if (filters.searchTerm.trim()) {
+      const matches = searchMatcher(filters.searchTerm);
+      result = result.filter(p => matches(p.description, p.location, ...collectArchivePeople([p])));
     }
 
     // Several people or places: a photo matches when it has any of them.
@@ -634,9 +635,10 @@ const App: React.FC = () => {
     <>
       <MultiFilter label={t.allPeople} icon={Users} options={uniquePeople} selected={filters.people}
         onChange={people => setFilters(prev => ({ ...prev, people }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
-        groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} />
+        groups={familyGroups} groupsLabel={t.familyGroups} optionsLabel={t.peopleList} searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
       <MultiFilter label={t.allPlaces} icon={MapPin} options={uniqueLocations} selected={filters.locations}
-        onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet} />
+        onChange={locations => setFilters(prev => ({ ...prev, locations }))} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
+        searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
       <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
         {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
           {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
@@ -899,6 +901,8 @@ const App: React.FC = () => {
                     saveError={photoSaveErrors[selectedPhoto.id] ? t.photoSaveFailed : null}
                     navigation={navigation}
                     onView={() => setIsEditing(false)}
+                    showFaceTags={showFaceTags}
+                    onShowFaceTagsChange={setShowFaceTags}
                     getCurrentPhoto={getCurrentPhoto}
                 />
             ) : (

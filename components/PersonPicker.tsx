@@ -3,6 +3,7 @@ import { UserPlus } from 'lucide-react';
 import type { Language } from '../types';
 import { translations } from '../utils/translations';
 import { canonicalPersonName, normalizePersonName, personNameKey } from '../utils/people';
+import { searchMatcher } from '../utils/textSearch';
 
 interface PersonPickerProps {
   knownPeople: string[];
@@ -25,7 +26,8 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ knownPeople, exclude
   const name = normalizePersonName(query);
   const key = personNameKey(name);
   const alreadySelected = Boolean(name) && excludedPeople.some(person => personNameKey(person) === key);
-  const existing = knownPeople.filter(person => !excludedPeople.some(excluded => personNameKey(excluded) === personNameKey(person)) && personNameKey(person).includes(key));
+  const matches = searchMatcher(name);
+  const existing = knownPeople.filter(person => !excludedPeople.some(excluded => personNameKey(excluded) === personNameKey(person)) && matches(person));
   const options = existing.map(person => ({ name: person, create: false }));
   if (name && !alreadySelected && !knownPeople.some(person => personNameKey(person) === key)) options.push({ name, create: true });
   const highlightedIndex = Math.min(activeIndex, options.length - 1);

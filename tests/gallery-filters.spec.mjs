@@ -56,7 +56,6 @@ test('tags are hidden: not filterable or searchable', async ({ page }) => {
 
 test('the location field suggests places already used in the archive', async ({ page }) => {
   await seed(page);
-  await page.getByRole('switch', { name: 'Edit mode', exact: true }).click();
   await page.getByRole('img', { name: 'Filter undated', exact: true }).click();
   const location = page.getByRole('combobox', { name: 'Location', exact: true });
   const listId = await location.getAttribute('list');

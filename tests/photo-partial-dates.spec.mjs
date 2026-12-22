@@ -19,7 +19,6 @@ async function seed(page, { date = '1976-08-14', folder = false, language = 'en'
   }, { date, folder, language });
   await page.reload();
   await page.getByRole('img', { name: 'A dated family photo', exact: true }).click();
-  await page.getByRole('button', { name: language === 'en' ? 'Enhance / Edit' : 'Vylepšiť / Upraviť', exact: true }).click();
   return page.getByRole('dialog', { name: language === 'en' ? 'Photo Details' : 'Detaily fotky', exact: true });
 }
 
@@ -43,6 +42,7 @@ for (const folder of [false, true]) {
     await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1984');
     await expect.poll(() => savedDate(page)).toBe('1984');
     await page.reload();
+    await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'A dated family photo', exact: true }).click();
     await expect(page.getByRole('heading', { name: '1984', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();

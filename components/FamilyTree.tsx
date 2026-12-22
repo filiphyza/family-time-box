@@ -13,6 +13,8 @@ import { FamilyFan, fanLineageClass } from './FamilyFan';
 import { layoutFamilyFan, type FanLineage } from '../utils/familyFan';
 import { TreeSuggestionsDialog } from './TreeSuggestions';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
+import { TreeSearch } from './TreeSearch';
+import { fanNeighbour, treeNeighbour, type Direction } from '../utils/familyNavigation';
 import './FamilyTree.css';
 
 type Relation = { type: 'self' | 'parent' | 'spouse' | 'child'; personId?: string; familyId?: string };
@@ -52,6 +54,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [selectedId, setSelectedId] = useState(tree.rootId);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // On wide screens the details are a column beside the tree: shown at first, hidden once closed.
+  const [columnClosed, setColumnClosed] = useState(false);
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(0);
   const [relation, setRelation] = useState<Relation | null>(null);
@@ -173,10 +177,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   // The part of the canvas not covered by open details (a bottom sheet on portrait phones, a drawer
   // from the right on tablets and landscape phones) or by the floating phone controls.
   const visibleCanvas = (viewport: { width: number; height: number }) => {
-    const area = { left: matches(LANDSCAPE_QUERY) ? 64 : 0, top: 0, right: viewport.width, bottom: viewport.height - (matches(SHEET_QUERY) ? 64 : 0) };
+    const area = { left: matches(LANDSCAPE_QUERY) ? 64 : 0, top: matches(SHEET_QUERY) ? 60 : 0, right: viewport.width, bottom: viewport.height - (matches(SHEET_QUERY) ? 64 : 0) };
     const panel = details.current;
     if (detailsOpenRef.current && panel && matches(DRAWER_QUERY)) {
-      if (matches(SHEET_QUERY)) area.bottom = Math.max(TREE_NODE_HEIGHT * 0.5, viewport.height - panel.offsetHeight - 64);
+      if (matches(SHEET_QUERY)) area.bottom = Math.max(area.top + TREE_NODE_HEIGHT * 0.5, viewport.height - panel.offsetHeight - 64);
       else area.right = Math.max(area.left + TREE_NODE_WIDTH * 0.5, viewport.width - panel.offsetWidth);
     }
     return area;
@@ -340,8 +344,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
     if (!pointers.current.size) setDragging(false);
   };
   // Closing with the close button or Escape returns focus to the person's card.
+  const openDetails = (id: string) => { setSelectedId(id); setDetailsOpen(true); setColumnClosed(false); revealSelected(id); };
+  const detailsShown = matches(DRAWER_QUERY) ? detailsOpen : !columnClosed;
   const closeDetails = () => {
-    setDetailsOpen(false);
+    setDetailsOpen(false); setColumnClosed(true);
     if (selected) canvas.current?.querySelector<HTMLElement>(`[data-person-id="${CSS.escape(selected.id)}"]`)?.focus({ preventScroll: true });
   };
   // Bottom sheet handle: tap to expand or shrink, swipe down to put the sheet away.
@@ -377,6 +383,48 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
   };
   // On phones, jumping to a relative zooms back in to a readable size if the tree was zoomed far out.
   const goTo = (id: string) => { setSelectedId(id); centerPerson(id, matches(COMPACT_QUERY) ? Math.max(viewRef.current.scale, homeScale()) : viewRef.current.scale); };
+  // Search shows the person in the chart; the fan has only direct ancestors, so others are shown in the tree.
+  const findPerson = (id: string) => {
+    if (chartViewRef.current === 'fan' && !fanCenters.has(id)) switchChartView('tree');
+    openDetails(id);
+    centerPerson(id, chartViewRef.current === 'fan' ? viewRef.current.scale : Math.max(viewRef.current.scale, homeScale()));
+    canvas.current?.focus({ preventScroll: true });
+  };
+  // Arrow keys walk through the family; going back the way you came returns to the same person.
+  const trail = useRef(new Map<string, string>());
+  const walk = (direction: Direction) => {
+    if (!selected || !tree.rootId) return;
+    const from = selected.id;
+    const known = trail.current.get(`${direction}:${from}`);
+    const next = known && people.has(known) ? known
+      : chartViewRef.current === 'fan' ? fanNeighbour(fanLayout, tree.rootId, from, direction) : treeNeighbour(tree, layout, from, direction);
+    if (!next) return;
+    if (direction === 'up' || direction === 'down') trail.current.set(`${direction === 'up' ? 'down' : 'up'}:${next}`, from);
+    goTo(next);
+    canvas.current?.querySelector<HTMLElement>(`[data-person-id="${CSS.escape(next)}"]`)?.focus({ preventScroll: true });
+  };
+  useEffect(() => { trail.current.clear(); }, [tree, chartView]);
+  const handleKey = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (event.key === 'Escape') { if (detailsShown) { event.preventDefault(); closeDetails(); } return; }
+    const direction = ({ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as Record<string, Direction>)[event.key];
+    if (!direction || !tree.rootId || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+    // An open form keeps its unsaved text: arrows would leave the person.
+    if (saving || details.current?.querySelector('.ft-person-form')) return;
+    event.preventDefault();
+    if (event.shiftKey) {
+      const [x, y] = { up: [0, 60], down: [0, -60], left: [60, 0], right: [-60, 0] }[direction];
+      setView(current => ({ ...current, x: current.x + x, y: current.y + y }));
+    } else walk(direction);
+  };
+  const handleKeyRef = useRef(handleKey);
+  handleKeyRef.current = handleKey;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleKeyRef.current(event);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const personLink = (id: string) => <button key={id} type="button" className="ft-person-link" aria-label={`${language === 'sk' ? 'Prejsť na' : 'Go to'} ${people.get(id)?.name}`} onClick={() => goTo(id)}>{people.get(id)?.name}</button>;
 
   const heading = (
@@ -404,11 +452,12 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
           {saving && <p role="status">{t.treeSaving}</p>}
         </div>
       ) : (
-        <div className={`ft-workspace ${sheetExpanded ? 'ft-sheet-expanded' : ''}`} style={{ '--ft-sheet-offset': `${sheetHeight}px` } as React.CSSProperties}
+        <div className={`ft-workspace ${sheetExpanded ? 'ft-sheet-expanded' : ''} ${columnClosed ? 'ft-column-closed' : ''}`} style={{ '--ft-sheet-offset': `${sheetHeight}px` } as React.CSSProperties}
           // Fallback for browsers without overflow:clip (iOS before 16): never let the workspace scroll.
           onScroll={event => { if (event.target === event.currentTarget) event.currentTarget.scrollTo(0, 0); }}>
           <div className="ft-subheader">
             {heading}
+            <TreeSearch people={tree.people} maidenNames={maidenNames} relationshipLabels={relationshipLabels} language={language} onSelect={findPerson} />
             <div className="ft-toolbar" role="toolbar" aria-label={t.familyTree}>
               <div className="ft-zoom-controls">
                 <button type="button" aria-label={t.treeZoomOut} title={t.treeZoomOut} disabled={view.scale <= 0.01} onClick={() => zoom(1 / 1.2)}><Minus size={17} /></button>
@@ -423,7 +472,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                 {onSuggestion && suggestions.length > 0 && <button type="button" className="ft-suggestions-toggle" onClick={() => setSuggestionsOpen(true)} title={ai.treeSuggestionsTitle} aria-label={`${ai.treeSuggestions}: ${suggestions.length}`}><Sparkles size={16} /><span>{ai.treeSuggestions}</span><span className="ft-suggestions-count">{suggestions.length}</span></button>}
                 <button type="button" onClick={fitTree} title={t.treeFit} aria-label={t.treeFit}><Maximize size={16} /><span>{t.treeFit}</span></button>
                 <button type="button" onClick={centerRoot} title={t.treeCenter} aria-label={t.treeCenter}><Target size={16} /><span>{t.treeCenter}</span></button>
-                <button type="button" className="ft-details-toggle" onClick={() => { if (!detailsOpen && selected) revealSelected(selected.id); setDetailsOpen(!detailsOpen); }} aria-label={t.treeDetails} title={t.treeDetails} aria-expanded={detailsOpen} aria-controls="family-tree-details"><UserRound size={16} /></button>
+                <button type="button" className="ft-details-toggle" onClick={() => { if (detailsShown) { setDetailsOpen(false); setColumnClosed(true); } else if (selected) openDetails(selected.id); }} aria-label={t.treeDetails} title={t.treeDetails} aria-expanded={detailsShown} aria-controls="family-tree-details"><UserRound size={16} /></button>
               </div>
             </div>
           </div>
@@ -479,20 +528,15 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
               // A card losing its implicit touch capture to the canvas (pan from a card) is not the end of the gesture.
               onLostPointerCapture={event => { if (event.target === event.currentTarget) endPointer(event); }}
               onKeyDown={event => {
-                // Escape from the canvas or a card puts away details that cover the tree.
-                if (event.key === 'Escape' && detailsOpenRef.current && matches(DRAWER_QUERY)) { event.preventDefault(); setDetailsOpen(false); return; }
                 if (event.target !== event.currentTarget) return;
-                const offsets: Record<string, [number, number]> = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] };
-                const offset = offsets[event.key];
-                if (offset) { event.preventDefault(); setView(current => ({ ...current, x: current.x + offset[0], y: current.y + offset[1] })); }
-                else if (event.key === '+' || event.key === '=') { event.preventDefault(); zoom(1.2); }
+                if (event.key === '+' || event.key === '=') { event.preventDefault(); zoom(1.2); }
                 else if (event.key === '-') { event.preventDefault(); zoom(1 / 1.2); }
                 else if (event.key === '0' || event.key === 'Home') { event.preventDefault(); centerRoot(); }
               }}>
               <div className="ft-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
                 {chartView === 'fan' ? <FamilyFan tree={tree} layout={fanLayout} selectedId={selected?.id} language={language} disabled={saving} relationshipLabels={relationshipLabels}
                   selectLabel={t.treeSelect} addParentLabel={t.treeFanAddParent}
-                  onSelect={id => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(id); setDetailsOpen(true); revealSelected(id); }}
+                  onSelect={id => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; openDetails(id); }}
                   onAddParent={childId => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(childId); openRelation({ type: 'parent', personId: childId }); }}
                   onFocusPerson={id => centerPerson(id)} /> : <>
                 <svg className="ft-connections" width="1" height="1" aria-hidden="true">
@@ -512,7 +556,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
                   const accessibleDescription = [relationshipLabels.get(node.id), maidenName ? `${t.treeMaidenName}: ${maidenName}` : ''].filter(Boolean).join(' · ');
                   const count = photoCounts.get(personNameKey(person.name)) || 0;
                   return <button key={node.id} type="button" className={`ft-node ft-branch-${branches.get(node.id) ?? 'none'} ${selected?.id === node.id ? 'ft-node-selected' : ''} ${isRoot ? 'ft-node-root' : ''}`} aria-label={`${t.treeSelect} ${person.name}`} aria-pressed={selected?.id === node.id} aria-description={accessibleDescription} disabled={saving} data-person-id={node.id}
-                    onClick={event => { const dragged = cardDragged.current && event.detail > 0; cardDragged.current = false; if (dragged) return; setSelectedId(node.id); setDetailsOpen(true); revealSelected(node.id); }} onFocus={() => { if (document.activeElement?.matches(':focus-visible')) centerPerson(node.id); }}
+                    onClick={event => { const dragged = cardDragged.current && event.detail > 0; cardDragged.current = false; if (dragged) return; openDetails(node.id); }} onFocus={() => { if (document.activeElement?.matches(':focus-visible')) centerPerson(node.id); }}
                     style={{ left: node.x, top: node.y, width: TREE_NODE_WIDTH, height: TREE_NODE_HEIGHT }}>
                     <span className="ft-avatar"><PersonAvatar person={person} photo={avatarPhotoFor(person)} /></span>
                     <span className="ft-node-content"><span className="ft-node-role" title={relationshipLabels.get(node.id)}>{relationshipLabels.get(node.id)}</span><strong>{person.name}</strong>{maidenName && <span className="ft-maiden-name" aria-label={`${t.treeMaidenName}: ${maidenName}`} title={`${t.treeMaidenName}: ${maidenName}`}>({maidenName})</span>}<span className="ft-photo-count">{count} {t.treePhotos}</span></span>
@@ -528,7 +572,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, knownPeople, photos, languag
               {branchLegend.map(([branch, label]) => <li key={branch} className={`ft-branch-${branch}`}><span aria-hidden="true" />{label}</li>)}
             </ul>}
           </div>
-          {selected && <aside ref={details} id="family-tree-details" className={`ft-details ${detailsOpen ? 'ft-details-open' : ''}`} aria-label={selected.name} aria-busy={saving} onKeyDown={event => { if (event.key === 'Escape') closeDetails(); }}>
+          {selected && <aside ref={details} id="family-tree-details" className={`ft-details ${detailsOpen ? 'ft-details-open' : ''}`} aria-label={selected.name} aria-busy={saving}>
             <div className="ft-detail-header">
               <button type="button" className="ft-sheet-handle" aria-label={sheetExpanded ? t.treeShrinkDetails : t.treeExpandDetails} aria-expanded={sheetExpanded} aria-controls="family-tree-details"
                 onPointerDown={event => { handleDragged.current = false; handleStart.current = event.clientY; event.currentTarget.setPointerCapture(event.pointerId); }}

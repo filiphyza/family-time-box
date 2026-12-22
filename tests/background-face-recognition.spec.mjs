@@ -115,7 +115,6 @@ async function stored(page) {
 async function openEditor(page, index = 1) {
   if (await jobs(page).isVisible()) await jobs(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('img', { name: `Background photo ${index}`, exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 async function release(page, starts) {
@@ -196,7 +195,6 @@ test('newly confirmed references update other photo suggestions without another 
   await panel.getByRole('button', { name: 'Detected face 1 · Unknown', exact: true }).click();
   await editor.getByRole('option', { name: 'Anna', exact: true }).click();
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'background-0').faceTags.length).toBe(1);
-  await page.keyboard.press('Escape');
   await editor.getByRole('heading', { name: 'Photo Details', exact: true }).click();
   await page.keyboard.press('ArrowRight');
   await expect(editor.locator('textarea')).toHaveValue('Background photo 2');

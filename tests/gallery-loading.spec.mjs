@@ -47,6 +47,7 @@ test('manual loading works without IntersectionObserver and filtering resets the
 
 test('photo navigation includes photos beyond the rendered batch', async ({ page }) => {
   await seed(page, { automatic: false });
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
   await page.getByRole('img', { name: 'Memory 024', exact: true }).click();
   await expect(page.getByLabel('Photo position', { exact: true })).toHaveText('24 / 75');
   await page.keyboard.press('ArrowRight');

@@ -57,9 +57,7 @@ async function stored(page, index) {
 
 test('central edit mode applies to every photo until switched back to viewing', async ({ page }) => {
   await seed(page);
-  await expect(mode(page)).not.toBeChecked();
-  await mode(page).click();
-  await expect(mode(page)).toBeChecked();
+  await expect(mode(page)).toBeChecked(); // editing is the default
   await open(page, 3);
   await expect(editor(page)).toBeVisible();
   await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 3');
@@ -84,6 +82,7 @@ test('central edit mode applies to every photo until switched back to viewing', 
 
 test('viewing supports buttons and arrow keys in gallery order with clear boundaries', async ({ page }) => {
   await seed(page);
+  await mode(page).setChecked(false);
   await open(page, 3);
   await expect(position(page)).toHaveText('1 / 3');
   await expect(previous(page)).toBeDisabled();
@@ -105,7 +104,6 @@ test('viewing supports buttons and arrow keys in gallery order with clear bounda
 
 test('editor navigation keeps saved metadata and clears unsubmitted drafts between photos', async ({ page }) => {
   await seed(page);
-  await mode(page).click();
   await open(page, 3);
   await editor(page).locator('textarea').fill('Edited while browsing');
   await editor(page).getByRole('combobox', { name: 'Person name', exact: true }).fill('Unsubmitted person');
@@ -130,7 +128,6 @@ test('editor navigation keeps saved metadata and clears unsubmitted drafts betwe
 
 test('arrow keys edit fields without navigating and still navigate outside fields', async ({ page }) => {
   await seed(page);
-  await mode(page).click();
   await open(page, 2);
   const description = editor(page).locator('textarea');
   await description.focus();
@@ -156,6 +153,7 @@ test('arrow keys edit fields without navigating and still navigate outside field
 
 test('both modes navigate only the filtered gallery and keep the current position when switching modes', async ({ page }) => {
   await seed(page);
+  await mode(page).setChecked(false);
   await page.getByRole('button', { name: 'All places', exact: true }).click();
   await page.getByRole('group', { name: 'All places', exact: true }).getByRole('checkbox', { name: 'Selected place', exact: true }).check();
   await page.keyboard.press('Escape');
@@ -179,7 +177,6 @@ test('both modes navigate only the filtered gallery and keep the current positio
 test('edits do not reorder the open photo sequence or remove the current photo mid-edit', async ({ page }) => {
   await seed(page);
   await page.getByPlaceholder('Search memories, people, places...').fill('Navigation memory');
-  await mode(page).click();
   await open(page, 3);
   await editor(page).getByRole('combobox', { name: 'Date Taken precision', exact: true }).selectOption('date');
   await editor(page).getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1900');
@@ -205,7 +202,6 @@ test('edits do not reorder the open photo sequence or remove the current photo m
 
 test('a delayed save failure belongs to the edited photo when navigating away and back', async ({ page }) => {
   await seed(page);
-  await mode(page).click();
   await open(page, 3);
   await page.evaluate(async () => {
     // Reuse Vite's loaded module, including its HMR query, to patch the app's singleton.
@@ -229,7 +225,6 @@ test('a delayed save failure belongs to the edited photo when navigating away an
 
 test('pending deletion disables navigation and keeps central edit mode after completion', async ({ page }) => {
   await seed(page);
-  await mode(page).click();
   await open(page, 2);
   await page.evaluate(async () => {
     const moduleUrl = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/services/storageService.ts')?.name;
@@ -260,7 +255,7 @@ for (const editing of [false, true]) {
   test(`${editing ? 'editing' : 'viewing'} reveals only the arrow near the matching viewport edge`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
-    if (editing) await mode(page).click();
+    await mode(page).setChecked(editing);
     await open(page, 2);
     await page.mouse.move(720, 450);
     await expectHiddenArrows(page);
@@ -307,6 +302,7 @@ test('touch users can discover and tap the edge arrows', async ({ browser }) => 
   const page = await context.newPage();
   try {
     await seed(page);
+    await mode(page).setChecked(false);
     await open(page, 2);
     await expect.poll(() => next(page).evaluate(element => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
     await next(page).tap();
