@@ -10,7 +10,7 @@ import type { Plugin } from 'vite';
  *
  * What it does not do:
  * - It does not stop data going to an allowed host (anyone can own a Firebase project).
- * - A <meta> policy does not cover our workers in Chrome and Firefox: a worker takes its policy from
+ * - A <meta> policy does not cover our workers in Chromium: a worker takes its policy from
  *   the headers of its own file, and there are none. workers/sameOriginOnly.ts narrows the analysis workers.
  * - frame-ancestors and report-uri are ignored in a <meta> tag.
  */

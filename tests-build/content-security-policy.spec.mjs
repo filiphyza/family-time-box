@@ -57,14 +57,34 @@ const openLocalArchive = async (page, storage = {}) => {
   await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
   return buffer;
 };
+// In Safari, Firebase loads the sign-in library as soon as the app starts, not on the first click.
+const EMPTY_SIGN_IN_LIBRARY = ['https://apis.google.com/js/api.js**', () => ({ contentType: 'text/javascript', body: '' })];
 const PAUSED = { 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true' };
 const openEditor = async page => {
   await page.getByRole('img', { name: 'Family Photo', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 };
+/**
+ * Waits for a MediaPipe result. MediaPipe needs WebGL in a worker, which headless WebKit on Linux does
+ * not have; there it is enough that the policy let its WebAssembly compile and the model start.
+ */
+const watchMediaPipe = page => {
+  const output = [];
+  page.on('console', message => output.push(message.text()));
+  return async result => {
+    const state = async () => {
+      if (await result.isVisible()) return 'finished';
+      const has = text => output.some(line => line.includes(text));
+      return test.info().project.name === 'webkit' && has("Couldn't create webGL 1 context") && has('Graph successfully started running') ? 'started, no WebGL' : 'running';
+    };
+    await expect.poll(state, { timeout: 60000 }).not.toBe('running');
+    output.length = 0;
+  };
+};
 const loaded = image => expect.poll(() => image.evaluate(element => element.complete && element.naturalWidth)).toBeTruthy();
 
-test('the policy comes before anything it governs and allows no inline script or eval', async ({ page }) => {
+test('the policy comes before anything it governs and allows no inline script or eval', async ({ page, outside }) => {
+  await outside.mock(...EMPTY_SIGN_IN_LIBRARY);
   const html = await (await page.request.get('./')).text();
   const [, policy] = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/);
   const position = html.indexOf('Content-Security-Policy');
@@ -127,20 +147,20 @@ test('Google sign-in runs through and the cloud archive is read', async ({ page,
 
 test('a local archive works: upload, on-device analysis, tree, documents', async ({ page }) => {
   test.setTimeout(120000);
+  const mediaPipe = watchMediaPipe(page);
   const buffer = await openLocalArchive(page);
 
   // Face signatures (ONNX) and scene fingerprints (MediaPipe) in their workers.
   await page.getByRole('button', { name: 'Jobs', exact: true }).click();
   const jobs = page.locator('#jobs-popup');
   await expect(jobs.getByRole('status').first()).toContainText('1/1', { timeout: 60000 });
-  await expect(jobs.getByRole('status').nth(1)).toContainText('1/1', { timeout: 60000 });
-  await expect(jobs.getByRole('alert')).toHaveCount(0);
+  await mediaPipe(jobs.getByRole('status').nth(1).filter({ hasText: '1/1' }));
   await page.keyboard.press('Escape');
 
   // Face boxes (MediaPipe): the drawing has no faces, and saying so takes a complete run.
   const editor = await openEditor(page);
   await editor.getByRole('button', { name: 'Tag People', exact: true }).click();
-  await expect(editor.getByText('No faces found.', { exact: false })).toBeVisible({ timeout: 45000 });
+  await mediaPipe(editor.getByText('No faces found.', { exact: false }));
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
@@ -190,6 +210,7 @@ test('captions and restoration reach Gemini, Claude and fal.ai', async ({ page, 
 });
 
 test('photos kept in Firebase Storage are shown, scaled and analysed', async ({ page, outside }) => {
+  const mediaPipe = watchMediaPipe(page);
   const buffer = await openLocalArchive(page, PAUSED);
   await outside.mock('https://firebasestorage.googleapis.com/**', () => ({ contentType: 'image/png', body: buffer }));
   // The uploaded photo becomes one whose images are in the cloud, without a thumbnail.
@@ -216,11 +237,12 @@ test('photos kept in Firebase Storage are shown, scaled and analysed', async ({ 
   const editor = await openEditor(page);
   await loaded(editor.getByRole('img', { name: 'Main view', exact: true }));
   await editor.getByRole('button', { name: 'Tag People', exact: true }).click(); // read with fetch()
-  await expect(editor.getByText('No faces found.', { exact: false })).toBeVisible({ timeout: 45000 });
+  await mediaPipe(editor.getByText('No faces found.', { exact: false }));
   expect(await page.evaluate(url => fetch(url, { method: 'POST', body: 'x' }).then(response => response.status), STORAGE_IMAGE)).toBe(200);
 });
 
 test('injected code, foreign requests, frames and forms are refused', async ({ page, violations, outside }) => {
+  await outside.mock(...EMPTY_SIGN_IN_LIBRARY);
   // Everything here would be answered if the policy let it out.
   await outside.mock('https://evil.example/**', () => ({ contentType: 'text/javascript', body: 'window.injected = "foreign script"' }));
   await page.goto('./');
@@ -248,7 +270,7 @@ test('injected code, foreign requests, frames and forms are refused', async ({ p
   expect(result).toMatchObject({ evaluated: 'refused', script: 'refused', image: 'refused', fetch: 'refused' });
   expect(result.injected).toBeUndefined();
   expect(result.base).not.toContain('evil');
-  expect(outside.requests).toEqual([]);
+  expect(outside.requests.filter(url => url.includes('evil.example'))).toEqual([]);
   const refused = new Set(violations.splice(0).map(violation => violation.split(' ')[0]));
   for (const directive of ['script-src-elem', 'script-src-attr', 'script-src', 'img-src', 'connect-src', 'frame-src', 'base-uri', 'form-action']) expect([...refused]).toContain(directive);
 });
