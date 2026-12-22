@@ -14,7 +14,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { Search, LayoutGrid, PlusCircle, Play, Users, Filter, MapPin, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { Search, LayoutGrid, PlusCircle, Play, ListChecks, Users, Filter, MapPin, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -30,6 +30,7 @@ import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestio
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
+import { needsReview } from './utils/photoReview';
 import { searchMatcher } from './utils/textSearch';
 import { usePageScrollLock } from './hooks/useOverlay';
 
@@ -48,6 +49,8 @@ const App: React.FC = () => {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
   const [photoSequence, setPhotoSequence] = useState<string[]>([]);
+  // Review mode: the open photo belongs to a looping queue of photos with something to confirm.
+  const [reviewing, setReviewing] = useState(false);
   // Slideshow: the filtered gallery's photo ids when Play was pressed, or null when closed.
   const [slideshowIds, setSlideshowIds] = useState<string[] | null>(null);
   const photosRef = useRef(photos);
@@ -441,6 +444,7 @@ const App: React.FC = () => {
       // Keep the visible gallery order stable while dates or filtered metadata are edited.
       const sequence = filteredPhotos.map(item => item.id);
       setPhotoSequence(sequence.includes(photo.id) ? sequence : photos.map(item => item.id));
+      setReviewing(false);
       setSelectedPhoto(photo);
   };
 
@@ -484,13 +488,24 @@ const App: React.FC = () => {
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
     .map(id => photosById.get(id))
-    .filter((photo): photo is Photo => Boolean(photo));
+    .filter((photo): photo is Photo => Boolean(photo))
+    // Reviewed photos leave the queue once you move on from them.
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
-    const next = navigationPhotos[selectedIndex + direction];
+    const total = navigationPhotos.length;
+    const next = navigationPhotos[reviewing ? (selectedIndex + direction + total) % total : selectedIndex + direction];
     if (selectedIndex >= 0 && next) setSelectedPhoto(next);
   };
+  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index)), [filteredPhotos, directory]);
+  const startReview = () => {
+    if (!reviewQueue.length) return;
+    setPhotoSequence(reviewQueue.map(photo => photo.id));
+    setReviewing(true);
+    setSelectedPhoto(reviewQueue[0]);
+  };
   const navigation: PhotoNavigationProps = {
+    loop: reviewing,
     activeEdge: navigationEdge,
     index: selectedIndex,
     total: navigationPhotos.length,
@@ -777,6 +792,12 @@ const App: React.FC = () => {
                   {galleryMeta && !galleryLoading && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
               </div>
+              {/* Review: like Play, it goes through the photos the filters show */}
+              {!galleryLoading && !archiveBlocked && <button type="button" onClick={startReview} aria-disabled={reviewQueue.length === 0}
+                title={reviewQueue.length ? t.reviewStart : t.reviewNothing}
+                className="ml-auto flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft aria-disabled:cursor-not-allowed aria-disabled:text-ink-soft aria-disabled:hover:border-edge lg:h-9">
+                <ListChecks size={16} strokeWidth={1.5} aria-hidden="true" />{t.review}{reviewQueue.length > 0 && <span className="tabular-nums text-oxblood">({reviewQueue.length})</span>}
+              </button>}
             </div>
 
             {/* Toolbar (Rieky v2): thin, sticky under the header */}
@@ -886,7 +907,7 @@ const App: React.FC = () => {
       {/* Viewing / Editing Modals */}
       {selectedPhoto && (
           <>
-            {isEditing ? (
+            {isEditing || reviewing ? (
                 <PhotoEditor
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
@@ -908,6 +929,7 @@ const App: React.FC = () => {
                     showFaceTags={showFaceTags}
                     onShowFaceTagsChange={setShowFaceTags}
                     getCurrentPhoto={getCurrentPhoto}
+                    reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
                 />
             ) : (
                 <PhotoPresentation

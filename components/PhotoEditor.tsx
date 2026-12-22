@@ -20,6 +20,8 @@ import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
+import { ReviewPanel } from './ReviewPanel';
+import { reviewItems, type ReviewItem } from '../utils/photoReview';
 import { useEscapeKey } from '../hooks/useOverlay';
 
 interface PhotoEditorProps {
@@ -42,6 +44,7 @@ interface PhotoEditorProps {
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
+  reviewOthersLeft?: number; // Review mode: photos still waiting besides this one; undefined outside it.
 }
 
 const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
@@ -50,7 +53,7 @@ const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft }) => {
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -311,6 +314,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
+  const confirmReviewItem = (item: ReviewItem) => {
+    if (item.source === 'ai') {
+      if (item.field === 'person') confirmAiName(item.person); else confirmAiMetadata(item.field);
+    } else if (item.field === 'person') togglePersonUnconfirmed(item.person);
+    else if (item.field !== 'description') setUnconfirmed(item.field === 'dateOfPhoto' ? 'date' : 'location', false);
+  };
+
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
@@ -491,7 +501,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 <h2 className="text-xl font-semibold text-white">{t.photoDetails}</h2>
                 <div className="flex items-center gap-1">
                   <JobsButton language={language} onClick={onShowJobs} expanded={jobsOpen} />
-                  <button onClick={onView} type="button" className="rounded-lg px-3 py-2 text-sm text-sepia-300 hover:bg-slate-700">{t.viewMode}</button>
+                  {reviewOthersLeft === undefined && <button onClick={onView} type="button" className="rounded-lg px-3 py-2 text-sm text-sepia-300 hover:bg-slate-700">{t.viewMode}</button>}
                   <button onClick={onClose} aria-label={t.close} type="button" className="p-2 hover:bg-slate-700 rounded-full text-slate-400 hover:text-white transition-colors">
                     <X size={24} />
                   </button>
@@ -507,7 +517,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
 
-            {hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
+            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={reviewItems(photo, directory.index)} directory={directory} language={language}
+              othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onNext={navigation.onNext} onDone={onClose} />}
+
+            {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
 
             <EditorSection title={t.sectionWhenWhere}>
             {/* Date */}
