@@ -12,18 +12,76 @@ export const isFalConfigured = (): boolean => Boolean(getApiKey());
 
 // The SDK is loaded with the first request; until then only its types are used.
 const loadSdk = loadOnDemand(async () => { const { createFalClient } = await import('@fal-ai/client'); return createFalClient; });
-let client: FalClient | undefined;
-let clientKey = '';
-const getClient = async (): Promise<FalClient> => {
+
+const SUBMIT_TIMEOUT = 3 * 60_000; // includes the upload of the scan
+const READ_TIMEOUT = 60_000;
+const JOB_TIMEOUT = 10 * 60_000;
+const POLL_INTERVAL = 1000;
+const READ_ATTEMPTS = 5;
+
+const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+/** fal.ai may have done, and charged for, a job whose result we do not have. (Not `cause`: the SDK reads that to decide on a retry.) */
+const unknownOutcome = (cause?: unknown) => Object.assign(new Error('fal.ai may have accepted and charged this restoration, but its result did not arrive.'), { unknownOutcome: true, reason: cause });
+
+/** fetch with a time limit that also covers reading the body. */
+const fetchWithin = async (ms: number, input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+  const limit = new AbortController();
+  const stop = () => limit.abort();
+  const timer = setTimeout(stop, ms);
+  init.signal?.addEventListener('abort', stop);
+  if (init.signal?.aborted) stop();
+  try {
+    const response = await fetch(input, { ...init, signal: limit.signal });
+    return new Response(await response.blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', stop);
+  }
+};
+
+/**
+ * The network access of one restoration. Every submitted job is billed, and the SDK repeats a failed
+ * submission on its own, also on a second host and whatever its `retry` setting says. So the limit is here,
+ * below the SDK: only one request that is not a GET ever leaves. Its failure is thrown as an error that the
+ * SDK does not take for a network problem.
+ */
+const submitOnlyOnce = (): typeof fetch => {
+  let submitted = false;
+  return async (input, init) => {
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (method.toUpperCase() === 'GET') return fetchWithin(READ_TIMEOUT, input, init);
+    if (submitted) throw unknownOutcome();
+    submitted = true;
+    let response: Response;
+    try {
+      response = await fetchWithin(SUBMIT_TIMEOUT, input, init);
+      // Without its number an accepted job cannot be found again.
+      if (response.ok && !(await response.clone().json()).request_id) throw new Error('No request_id');
+    } catch (error) { throw unknownOutcome(error); }
+    if (response.ok) return response;
+    if (response.status === 408 || response.status >= 500) throw unknownOutcome(response.status);
+    throw Object.assign(new Error(`fal.ai refused the restoration (${response.status}).`), { status: response.status });
+  };
+};
+
+const createClient = async (): Promise<FalClient> => {
   const credentials = getApiKey();
   if (!credentials) throw new Error('Add your fal.ai API key in Settings > General.');
-  const createClient = await loadSdk();
-  if (!client || clientKey !== credentials) {
-    // No automatic retries: a repeated request could bill a second generation.
-    client = createClient({ credentials, retry: { maxRetries: 0 } });
-    clientKey = credentials;
+  return (await loadSdk())({ credentials, fetch: submitOnlyOnce() });
+};
+
+/** Reads about an accepted job. That is free, and giving up loses a paid result: a failure is tried again. */
+const readPatiently = async <T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+  for (let attempt = 1; ; attempt++) {
+    try { return await read(); }
+    catch (error) {
+      const { status = 0 } = error as { status?: number };
+      if (status === 422) throw error; // the model's own answer: it cannot use this photo
+      const refused = status >= 400 && status < 500 && ![404, 408, 429].includes(status);
+      if (refused || signal.aborted || attempt === READ_ATTEMPTS) throw unknownOutcome(error);
+      await sleep(1000 * 2 ** attempt);
+    }
   }
-  return client;
 };
 
 // Kontext only offers fixed aspect ratios; pick the closest so the scan's framing changes least.
@@ -43,8 +101,8 @@ export const closestAspectRatio = (width: number, height: number): AspectRatio =
 
 const toDataUrl = async (url: string, contentType?: string): Promise<string> => {
   if (url.startsWith('data:')) return url;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Could not download the restored photo.');
+  const response = await fetchWithin(READ_TIMEOUT, url);
+  if (!response.ok) throw Object.assign(new Error('Could not download the restored photo.'), { status: response.status });
   const blob = await response.blob();
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
@@ -55,12 +113,12 @@ const toDataUrl = async (url: string, contentType?: string): Promise<string> => 
 };
 
 export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
-  const fal = await getClient();
+  const fal = await createClient();
   const scan = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
   const photo = await prepareImage(scan, {
     maxEdge: 2048, acceptedTypes: ['image/jpeg', 'image/png', 'image/webp'], providerName: 'FLUX Kontext',
   });
-  const result = await fal.subscribe(FLUX_MODELS.restoration, {
+  const { request_id: requestId } = await fal.queue.submit(FLUX_MODELS.restoration, {
     input: {
       prompt: buildRestorationPrompt(options.notes, options.kind),
       image_url: `data:${photo.mimeType};base64,${photo.data}`,
@@ -71,13 +129,21 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
       sync_mode: true,
     },
   });
-  const output = result.data;
-  if (output.has_nsfw_concepts?.[0]) {
-    throw Object.assign(new Error('FLUX Kontext blocked this photo with its safety filter.'), { blocked: true });
-  }
-  const restored = output.images?.[0];
-  if (!restored?.url) throw new Error('FLUX Kontext returned no restored image. Please try again.');
-  return toDataUrl(restored.url, restored.content_type);
+  // From here on the job exists: whatever fails, it is asked for again and never submitted again.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), JOB_TIMEOUT);
+  const { signal } = deadline;
+  const job = { requestId, abortSignal: signal };
+  try {
+    while ((await readPatiently(() => fal.queue.status(FLUX_MODELS.restoration, job), signal)).status !== 'COMPLETED') await sleep(POLL_INTERVAL);
+    const { data: output } = await readPatiently(() => fal.queue.result(FLUX_MODELS.restoration, job), signal);
+    if (output.has_nsfw_concepts?.[0]) {
+      throw Object.assign(new Error('FLUX Kontext blocked this photo with its safety filter.'), { blocked: true });
+    }
+    const restored = output.images?.[0];
+    if (!restored?.url) throw new Error('FLUX Kontext returned no restored image. Please try again.');
+    return await readPatiently(() => toDataUrl(restored.url, restored.content_type), signal);
+  } finally { clearTimeout(timer); }
 };
 
 export const getFluxErrorMessage = (error: unknown, language: Language): string => {
@@ -87,6 +153,9 @@ export const getFluxErrorMessage = (error: unknown, language: Language): string 
   if ((error as { blocked?: boolean } | null)?.blocked) return language === 'sk'
     ? 'Bezpečnostný filter FLUX Kontext túto fotografiu zablokoval. Skúste Gemini.'
     : 'FLUX Kontext\'s safety filter blocked this photo. Try Gemini instead.';
+  if ((error as { unknownOutcome?: boolean } | null)?.unknownOutcome) return language === 'sk'
+    ? 'fal.ai nevrátilo výsledok. Obnova však mohla byť prijatá a účtovaná. Skôr než to skúsite znova, skontrolujte spotrebu (Usage) na fal.ai.'
+    : 'fal.ai did not return a result. The restoration may still have been accepted and charged. Check your usage on fal.ai before trying again.';
   const status = (error as { status?: number } | null)?.status;
   if (status === 401 || status === 403) return language === 'sk'
     ? 'fal.ai odmietlo prístup. Skontrolujte API kľúč na fal.ai.'
