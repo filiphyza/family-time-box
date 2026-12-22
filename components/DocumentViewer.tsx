@@ -63,7 +63,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
                 {document.unconfirmed?.location && <UnconfirmedBadge language={language} />}</p>}
             </div>
             {(document.senders.length > 0 || document.recipients.length > 0) && <div className="space-y-3 border-t border-hairline pt-4">
-              {people(d.from, document.senders)}{people(d.to, document.recipients)}
+              {people(d.from(document.senders.length), document.senders)}{people(d.to, document.recipients)}
             </div>}
             <p className={`border-t border-hairline pt-4 ${document.description ? 'whitespace-pre-line font-serif text-lg leading-relaxed text-ink' : 'text-sm italic text-ink-soft'}`}>{document.description || d.noDescription}</p>
           </aside>

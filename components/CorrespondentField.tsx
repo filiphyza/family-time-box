@@ -15,7 +15,7 @@ interface CorrespondentFieldProps {
   language: Language;
 }
 
-/** Senders or recipients: any number of people from the archive's list, or new names. */
+/** Authors or recipients: any number of people from the archive's list, or new names. */
 export const CorrespondentField: React.FC<CorrespondentFieldProps> = ({ label, value, onChange, directory, language }) => {
   const t = translations[language];
   const d = documentTranslations[language];

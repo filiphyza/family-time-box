@@ -101,6 +101,7 @@ export interface ArchiveDocument {
   id: string;
   pages: DocumentPage[];
   uploadDate: number;
+  /** Shown as authors; the stored name stays. */
   senders: Correspondent[];
   recipients: Correspondent[];
   date: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
