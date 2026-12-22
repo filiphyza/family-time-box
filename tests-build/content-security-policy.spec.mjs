@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { contentSecurityPolicy } from '../vite.csp';
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
 const STORAGE_IMAGE = 'https://firebasestorage.googleapis.com/v0/b/demo-ftb.firebasestorage.app/o/photos%2Fone%2Foriginal.png?alt=media&token=t';
@@ -146,6 +147,18 @@ test('Google sign-in runs through and the cloud archive is read', async ({ page,
 
   // An hour later the session is renewed elsewhere.
   await page.evaluate(() => fetch('https://securetoken.googleapis.com/v1/token?key=demo-key', { method: 'POST' }));
+  // Google's real library reports its loading times; the stand-in does not.
+  await outside.mock('https://apis.google.com/js/gen_204**', () => ({ status: 204 }));
+  await page.evaluate(() => fetch('https://apis.google.com/js/gen_204?c=1', { method: 'POST' }));
+});
+
+test('the sign-in frame of the built-in project is allowed, also on a domain of its own', () => {
+  const frames = authDomain => contentSecurityPolicy(JSON.stringify({ authDomain })).transformIndexHtml
+    .handler('<head><meta charset="UTF-8" /></head>').match(/frame-src ([^;]*)/)[1].split(' ');
+  const defaults = ['https://*.firebaseapp.com', 'https://*.web.app'];
+  expect(frames('demo-ftb.firebaseapp.com')).toEqual(defaults);
+  expect(frames('login.example.com')).toEqual([...defaults, 'https://login.example.com']);
+  expect(frames('login.example.com; script-src *')).toEqual(defaults);
 });
 
 test('a local archive works: upload, on-device analysis, tree, documents', async ({ page }) => {
@@ -166,6 +179,8 @@ test('a local archive works: upload, on-device analysis, tree, documents', async
   await mediaPipe(editor.getByText('No faces found.', { exact: false }));
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+  // An archive in a folder has blob: images, and the analysis and captions read them with fetch().
+  expect(await page.evaluate(() => fetch(URL.createObjectURL(new Blob(['image']))).then(response => response.text()))).toBe('image');
 
   await page.getByRole('button', { name: 'Family tree', exact: true }).click();
   await page.getByRole('combobox', { name: 'Your name', exact: true }).fill('Anna');
