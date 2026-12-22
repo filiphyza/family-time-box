@@ -52,30 +52,38 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
   }, []);
 
   // Scroll position when the last batch was added. Rows settle as prints load and learn their shape,
-  // which can pull the end of the grid into range without any scrolling; only a downward scroll asks
-  // for more (when the page shrinks at the bottom the browser moves the scroll up, which is ignored).
+  // which can pull the end of the grid into range without any scrolling; below the screen only a
+  // downward scroll asks for more (when the page shrinks at the bottom the browser moves the scroll
+  // up, which is ignored). An end that is on the screen always does, so a large screen is filled.
   const lastBatchScroll = useRef(0);
   const endInRange = useRef(false);
 
   useEffect(() => {
     if (!hasMore || !loadMoreRef.current || typeof IntersectionObserver === 'undefined') return;
-    const tryLoad = () => {
-      if (!endInRange.current) return;
-      // A page too short to scroll still fills itself.
-      const canScroll = document.documentElement.scrollHeight > window.innerHeight + 1;
-      if (canScroll && window.scrollY <= lastBatchScroll.current + 1) return;
+    let requested = false; // one batch per run of this effect; the new count starts the next run
+    const loadBatch = () => {
+      if (requested) return;
+      requested = true;
       endInRange.current = false;
       lastBatchScroll.current = window.scrollY;
       setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length));
+    };
+    const tryLoad = () => {
+      if (endInRange.current && window.scrollY > lastBatchScroll.current + 1) loadBatch();
     };
     // Start the next batch before the reader reaches the end of the current one.
     const observer = new IntersectionObserver(entries => {
       endInRange.current = entries.some(entry => entry.isIntersecting);
       tryLoad();
     }, { rootMargin: '600px 0px' });
+    // Fill the screen: also reacts when rows settle shorter or the window grows.
+    const fillObserver = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadBatch();
+    });
     window.addEventListener('scroll', tryLoad, { passive: true });
     observer.observe(loadMoreRef.current);
-    return () => { observer.disconnect(); window.removeEventListener('scroll', tryLoad); };
+    fillObserver.observe(loadMoreRef.current);
+    return () => { observer.disconnect(); fillObserver.disconnect(); window.removeEventListener('scroll', tryLoad); };
   }, [hasMore, visibleCount, photos.length]);
 
   return (

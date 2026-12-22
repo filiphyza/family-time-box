@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-async function seed(page, { automatic = true } = {}) {
-  await page.setViewportSize({ width: 1280, height: 800 });
+async function seed(page, { automatic = true, viewport = { width: 1280, height: 800 }, firstCount = 24 } = {}) {
+  await page.setViewportSize(viewport);
   await page.addInitScript(({ automatic }) => {
     if (!automatic) window.IntersectionObserver = undefined;
     localStorage.setItem('ancestry-lens-settings', JSON.stringify({ language: 'en', storageType: 'local' }));
@@ -12,7 +12,7 @@ async function seed(page, { automatic = true } = {}) {
     }))));
   }, { automatic });
   await page.goto('/');
-  await expect(page.locator('main img')).toHaveCount(24);
+  await expect(page.locator('main img')).toHaveCount(firstCount);
 }
 
 test('gallery appends batches near the bottom and stops at the end', async ({ page }) => {
@@ -54,4 +54,19 @@ test('photo navigation includes photos beyond the rendered batch', async ({ page
   await expect(page.getByLabel('Photo position', { exact: true })).toHaveText('25 / 75');
   await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true }).getByRole('img', { name: 'Memory 025', exact: true })).toBeVisible();
   await expect(page.locator('main img')).toHaveCount(24);
+});
+
+test('a large screen is filled without scrolling, also after the window grows', async ({ page }) => {
+  const images = page.locator('main img');
+  const progress = page.getByLabel('Photos shown', { exact: true });
+  const endBelowScreen = () => progress.evaluate(element => element.getBoundingClientRect().top >= window.innerHeight);
+  await seed(page, { viewport: { width: 2560, height: 1440 }, firstCount: 72 });
+  await expect.poll(endBelowScreen).toBe(true);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  // The last batch was needed: without it the screen would end in empty space. The rest waits for scrolling.
+  expect(await images.nth(48).evaluate(element => element.getBoundingClientRect().top < window.innerHeight)).toBe(true);
+  await expect(images).toHaveCount(72);
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await expect(progress).toHaveText('Photos shown: 75 / 75');
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
