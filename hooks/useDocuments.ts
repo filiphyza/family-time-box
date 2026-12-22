@@ -4,9 +4,10 @@ import { storageService } from '../services/storageService';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
 import { correspondentRelinker } from '../utils/personDirectory';
+import { AppPartError } from '../utils/lazyLoad';
 import type { UploadProgress } from '../components/UploadZone';
 
-export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' }
+export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' | 'app' }
 
 const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -93,7 +94,7 @@ export const useDocuments = () => {
       } catch (error) {
         console.error('Could not add a document page', file.name, error);
         const name = (error as { name?: string })?.name;
-        failures.push({ fileName: file.name, reason: stage === 'reading' ? 'unreadable' : name === 'QuotaExceededError' ? 'full'
+        failures.push({ fileName: file.name, reason: error instanceof AppPartError ? 'app' : stage === 'reading' ? 'unreadable' : name === 'QuotaExceededError' ? 'full'
           : name === 'NotAllowedError' || name === 'SecurityError' || isPermissionDenied(error) ? 'denied' : 'storage' });
       }
       report('saving', index + 1);
@@ -148,7 +149,9 @@ export const useDocuments = () => {
     show(latest.current.map(document => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) })));
   };
 
+  const hasUnsavedWork = () => Boolean(importing.current || dirty.current.size || saving.current.size) || Object.values(saveErrors).some(Boolean);
+
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, setRestored, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, setRestored, remove, relink, hasUnsavedWork };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;

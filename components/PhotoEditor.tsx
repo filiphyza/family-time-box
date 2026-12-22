@@ -4,6 +4,7 @@ import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
+import { alertAiError } from '../utils/lazyLoad';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { PhotoDateField } from './PhotoDateField';
@@ -121,7 +122,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       onUpdate({ ...current, isRestoring: false });
-      alert(AiService.getRestorationErrorMessage(err, language));
+      alertAiError(err, AiService.getRestorationErrorMessage(err, language), language);
     }
   };
 
@@ -155,7 +156,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
          
      } catch (err) {
          console.error("Analysis failed", err);
-         alert(AiService.getCaptionErrorMessage(err, language));
+         alertAiError(err, AiService.getCaptionErrorMessage(err, language), language);
      } finally {
          setIsAnalyzing(false);
      }

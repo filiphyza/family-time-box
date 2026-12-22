@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
-// The content security policy exists only in the built site, so these tests build it (as deployed:
-// same base path, cloud mode, but a made-up Firebase project) and use that build.
+// The content security policy and the split into script files exist only in the built site, so these
+// tests build it (as deployed: same base path, cloud mode, but a made-up Firebase project) and use that.
 const port = Number(process.env.PLAYWRIGHT_PORT) || 4173;
 const origin = `http://localhost:${port}`;
 

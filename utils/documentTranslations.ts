@@ -1,4 +1,5 @@
 import type { Language } from '../types';
+import { translations } from './translations';
 
 const en = {
   title: 'Documents', count: (total: number) => `${total} ${total === 1 ? 'document' : 'documents'}`, page: 'Page', pages: 'Pages',
@@ -15,6 +16,7 @@ const en = {
     full: 'Archive storage is full. Free up space or select Local Folder in Settings.',
     denied: 'Archive access was denied. Check the connection to your archive and its access rules.',
     storage: 'Could not save this page. Check the archive connection and try again.',
+    app: translations.en.partFailed + ' ' + translations.en.partFailedHelp,
   },
   viewer: 'Document viewer', details: 'Document details', edit: 'Edit',
   navigation: 'Document navigation', position: 'Document position', previous: 'Previous document', next: 'Next document',
@@ -52,6 +54,7 @@ const sk: typeof en = {
     full: 'Úložisko archívu je plné. Uvoľnite miesto alebo v Nastaveniach zvoľte lokálny priečinok.',
     denied: 'Prístup k archívu bol zamietnutý. Skontrolujte pripojenie k archívu a jeho prístupové pravidlá.',
     storage: 'Túto stranu sa nepodarilo uložiť. Skontrolujte pripojenie k archívu a skúste to znova.',
+    app: translations.sk.partFailed + ' ' + translations.sk.partFailedHelp,
   },
   viewer: 'Prehliadač dokumentu', details: 'Údaje o dokumente', edit: 'Upraviť',
   navigation: 'Prechádzanie dokumentov', position: 'Poradie dokumentu', previous: 'Predchádzajúci dokument', next: 'Nasledujúci dokument',

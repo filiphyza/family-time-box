@@ -8,6 +8,7 @@ import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { comparePhotoDates } from '../utils/photoDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
+import { alertAiError } from '../utils/lazyLoad';
 import type { DocumentsApi, ImportFailure } from '../hooks/useDocuments';
 import { usePageScrollLock } from '../hooks/useOverlay';
 import { ArchiveToolbar } from './ArchiveToolbar';
@@ -115,7 +116,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     catch (error) {
       console.error('Page restoration failed', error);
       mark(false);
-      alert(AiService.getRestorationErrorMessage(error, language));
+      alertAiError(error, AiService.getRestorationErrorMessage(error, language), language);
       return;
     }
     try { if (api.get(documentId)) await api.setRestored(documentId, page.id, restored); }

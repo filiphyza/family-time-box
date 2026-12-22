@@ -6,6 +6,7 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
+import { alertAiError } from '../utils/lazyLoad';
 import { useEscapeKey } from '../hooks/useOverlay';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
@@ -91,7 +92,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
       if (description) update(current => current.description === document.description ? { ...current, description } : current);
     } catch (reason) {
       console.error('Document analysis failed', reason);
-      alert(AiService.getCaptionErrorMessage(reason, language));
+      alertAiError(reason, AiService.getCaptionErrorMessage(reason, language), language);
     } finally { setIsAnalyzing(false); }
   };
 

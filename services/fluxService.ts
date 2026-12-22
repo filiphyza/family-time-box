@@ -1,22 +1,26 @@
-import { createFalClient, ApiError, ValidationError, type FalClient } from '@fal-ai/client';
+import type { FalClient } from '@fal-ai/client';
 import { Language } from '../types';
 import { FLUX_MODELS } from './fluxModels.mjs';
 import { getImageDetails } from './captionPrompt';
 import { getAiKey } from './aiKeys';
+import { loadOnDemand } from '../utils/lazyLoad';
 import { prepareImage, rotateImage } from './imagePrep';
 import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
 
 const getApiKey = (): string => getAiKey('fal');
 export const isFalConfigured = (): boolean => Boolean(getApiKey());
 
+// The SDK is loaded with the first request; until then only its types are used.
+const loadSdk = loadOnDemand(async () => { const { createFalClient } = await import('@fal-ai/client'); return createFalClient; });
 let client: FalClient | undefined;
 let clientKey = '';
-const getClient = (): FalClient => {
+const getClient = async (): Promise<FalClient> => {
   const credentials = getApiKey();
   if (!credentials) throw new Error('Add your fal.ai API key in Settings > General.');
+  const createClient = await loadSdk();
   if (!client || clientKey !== credentials) {
     // No automatic retries: a repeated request could bill a second generation.
-    client = createFalClient({ credentials, retry: { maxRetries: 0 } });
+    client = createClient({ credentials, retry: { maxRetries: 0 } });
     clientKey = credentials;
   }
   return client;
@@ -51,7 +55,7 @@ const toDataUrl = async (url: string, contentType?: string): Promise<string> => 
 };
 
 export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
-  const fal = getClient();
+  const fal = await getClient();
   const scan = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
   const photo = await prepareImage(scan, {
     maxEdge: 2048, acceptedTypes: ['image/jpeg', 'image/png', 'image/webp'], providerName: 'FLUX Kontext',
@@ -83,7 +87,7 @@ export const getFluxErrorMessage = (error: unknown, language: Language): string 
   if ((error as { blocked?: boolean } | null)?.blocked) return language === 'sk'
     ? 'Bezpečnostný filter FLUX Kontext túto fotografiu zablokoval. Skúste Gemini.'
     : 'FLUX Kontext\'s safety filter blocked this photo. Try Gemini instead.';
-  const status = error instanceof ApiError ? error.status : (error as { status?: number } | null)?.status;
+  const status = (error as { status?: number } | null)?.status;
   if (status === 401 || status === 403) return language === 'sk'
     ? 'fal.ai odmietlo prístup. Skontrolujte API kľúč na fal.ai.'
     : 'fal.ai denied access. Check the API key on fal.ai.';
@@ -93,7 +97,7 @@ export const getFluxErrorMessage = (error: unknown, language: Language): string 
   if (status === 429) return language === 'sk'
     ? 'Limit fal.ai bol prekročený. Skúste to o chvíľu.'
     : 'fal.ai rate limit reached. Try again shortly.';
-  if (error instanceof ValidationError || status === 422) return language === 'sk'
+  if (status === 422) return language === 'sk'
     ? 'FLUX Kontext túto fotografiu neprijal. Skúste inú alebo Gemini.'
     : 'FLUX Kontext did not accept this photo. Try another one, or Gemini.';
   if (status && status >= 500) return language === 'sk'
