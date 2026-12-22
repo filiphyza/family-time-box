@@ -61,6 +61,30 @@ jobs:
       - run: npm run test:flux
       - run: npm run test:connector-remote
 
+  # The dev server that the browser tests use has no content security policy; this one checks the build.
+  policy:
+    name: Content security policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --only-shell chromium
+      # iPhones use WebKit; the runner lacks its system libraries.
+      - run: npx playwright install --with-deps webkit
+      - run: npm run test:csp -- --reporter=list,html --trace=retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-policy
+          path: playwright-report/
+          retention-days: 5
+          if-no-files-found: ignore
+
   browser:
     name: Browser tests (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
