@@ -65,6 +65,10 @@ jobs:
   policy:
     name: Content security policy
     runs-on: ubuntu-latest
+    # Has the browsers and WebKit's system libraries (iPhones use WebKit). Installing those from the
+    # package mirror took 12 minutes in one run, and a deploy waits for this job.
+    # The version must be that of @playwright/test in package-lock.json.
+    container: mcr.microsoft.com/playwright:v1.65.1-noble
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -73,9 +77,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --only-shell chromium
-      # iPhones use WebKit; the runner lacks its system libraries.
-      - run: npx playwright install --with-deps webkit
       - run: npm run test:csp -- --reporter=list,html --trace=retain-on-failure
       - uses: actions/upload-artifact@v4
         if: failure()
