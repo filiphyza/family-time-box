@@ -63,7 +63,7 @@ test('photo tags can start the tree and new tree names are available when taggin
   await expect(page.getByRole('button', { name: 'Select Mária', exact: true })).toBeVisible();
   await addRelative(page, 'Mária', 'Add spouse', 'Peter');
 
-  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Photos', exact: true }).click();
   await page.getByRole('img', { name: 'Family tree test memory', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
   await editor.getByRole('combobox', { name: 'Person name', exact: true }).fill('Pet');
@@ -292,7 +292,7 @@ test('a corrupt saved tree blocks editing, reports load failure, and survives re
     } finally { db.close(); }
   });
   expect(stillStored).toEqual(corrupt);
-  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Photos', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Family tree test memory', exact: true })).toBeVisible();
 });
 

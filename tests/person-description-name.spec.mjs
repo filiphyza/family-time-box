@@ -152,7 +152,7 @@ const requestContext = body => {
   return JSON.parse(part.text.slice(part.text.indexOf('\n') + 1));
 };
 async function openPhotoEditor(page) {
-  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Photos', exact: true }).click();
   await page.getByRole('img', { name: 'Anna Smith in the garden.', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }

@@ -46,7 +46,7 @@ test('upload shows file progress, rejects extra interactions, and reports comple
   expect(pickers).toBe(0);
 
   // The user can inspect the gallery without losing the in-flight batch indicator.
-  await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await page.getByRole('button', { name: 'Photos', exact: true }).click();
   await expect(page.getByRole('progressbar', { name: 'Photo import progress', exact: true })).toBeVisible();
   await expect(page.getByRole('status')).toContainText('first.tif');
   await page.getByRole('button', { name: 'Upload Photos', exact: true }).click();

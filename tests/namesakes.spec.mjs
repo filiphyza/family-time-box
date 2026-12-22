@@ -208,7 +208,7 @@ test('photos of a deleted namesake do not pass to the other one', async ({ page 
   const { photos } = await stored(page);
   expect(photos['old-photo'].people).toEqual(['Jozef Hyža (1890 - 1962)']);
   expect(photos['both-photo'].people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža', 'Anna Nová']);
-  await page.getByRole('button', { name: 'Gallery', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
   await page.getByRole('button', { name: 'All people', exact: true }).click();
   await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Jozef Hyža (1960 - )', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['both-photo', 'young-photo']);

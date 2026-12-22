@@ -11,6 +11,7 @@ export interface PhotoNavigationProps {
   onNext: () => void;
   activeEdge: 'left' | 'right' | null;
   disabled?: boolean;
+  loop?: boolean; // The last photo leads back to the first (review mode).
 }
 
 // Keep this state in App so an arrow stays revealed when navigation remounts a photo.
@@ -44,10 +45,11 @@ export const useViewportEdge = (): PhotoNavigationProps['activeEdge'] => {
   return edge;
 };
 
-export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, language, onPrevious, onNext, activeEdge, disabled = false }) => {
+export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, language, onPrevious, onNext, activeEdge, disabled = false, loop = false }) => {
   const t = translations[language];
-  const hasPrevious = index > 0;
-  const hasNext = index >= 0 && index < total - 1;
+  const loops = loop && index >= 0 && total > 1;
+  const hasPrevious = loops || index > 0;
+  const hasNext = loops || index >= 0 && index < total - 1;
   const [showTouchControls, setShowTouchControls] = useState(false);
 
   useEffect(() => {

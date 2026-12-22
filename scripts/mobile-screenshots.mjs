@@ -55,7 +55,7 @@ for (const [name, device] of viewports) {
   await page.getByRole('button', { name: 'Fit tree', exact: true }).tap();
   await page.waitForTimeout(300);
   await shot('5-fit');
-  await page.getByRole('button', { name: 'Gallery', exact: true }).tap();
+  await page.getByRole('button', { name: 'Photos', exact: true }).tap();
   await page.waitForTimeout(300);
   await shot('6-gallery');
   await context.close();
