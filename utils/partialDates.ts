@@ -48,6 +48,9 @@ export const formatPartialDate = (value: string, language: Language): string => 
 
 // Captions use the same localized date wording as the UI, while the stored
 // date and its precision remain unchanged.
+/** Marks a value the family is not sure about where there is no room for a badge. */
+export const markUnconfirmed = (text: string, unconfirmed?: boolean): string => text && unconfirmed ? `${text} (?)` : text;
+
 export const applyPhotoDescriptionDate = (description: string, value: string | undefined, language: Language): string => {
   if (!isPartialDate(value)) return description;
   const formatted = formatPartialDate(value, language);

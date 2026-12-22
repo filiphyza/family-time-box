@@ -74,7 +74,7 @@ for (const folder of [false, true]) {
     }
     // A recent edit must survive even if it was still queued when replacement began.
     const description = 'Latest description before replacement';
-    await editor.locator('textarea').fill(description);
+    await editor.getByRole('textbox', { name: 'Description', exact: true }).fill(description);
     await replace(page, editor, payload(replacement));
     await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
     await expect(editor.getByRole('img', { name: 'Main view' })).toHaveAttribute('src', replacement);
@@ -178,7 +178,7 @@ test('replacement locks editing and navigation while saving, and refreshes an or
   await expect(editor.getByRole('button', { name: 'Replacing original…', exact: true })).toBeDisabled();
   await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
   await expect(editor.getByRole('button', { name: 'Next photo', exact: true })).toBeDisabled();
-  await expect(editor.locator('textarea')).toBeDisabled();
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toBeDisabled();
   await page.evaluate(() => window.releaseReplacement());
   await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
   const saved = await stored(page);
@@ -204,7 +204,7 @@ test('analysis from the old image cannot change metadata after replacement', asy
   await page.unrouteAll({ behavior: 'wait' });
   const { avatarPhotoId, ...saved } = await stored(page);
   expect(details(saved)).toEqual(metadata);
-  await expect(editor.locator('textarea')).toHaveValue(metadata.description);
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(metadata.description);
 });
 
 test('Slovak replacement action works on mobile', async ({ page }, testInfo) => {

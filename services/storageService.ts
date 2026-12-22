@@ -3,6 +3,7 @@ import { Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestio
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { emptyFamilyTree, validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
+import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
 import { relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
@@ -24,7 +25,7 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 
 // --- Interfaces ---
 
-export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds'>;
+export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>;
 
 interface StorageAdapter {
   loadFamilyTree(): Promise<FamilyTreeData>;
@@ -32,6 +33,9 @@ interface StorageAdapter {
   // Pending family-tree suggestions are stored apart from the tree, so saving the tree never drops them.
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
   saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void>;
+  // API keys and AI choices for every device that opens the archive (cloud only).
+  loadSharedAiSettings?(): Promise<SharedAiSettings>;
+  saveSharedAiSettings?(value: SharedAiSettings): Promise<void>;
   loadPhotos(): Promise<Photo[]>;
   /**
    * Search data kept apart from the photo records (cloud only): photo id to its indexes, for every
@@ -334,6 +338,7 @@ class FileSystemAdapter implements StorageAdapter {
       if (!photo) throw new Error('A photo is no longer in this archive.');
       photo.people = change.people; photo.faceTags = change.faceTags;
       if (change.personIds) photo.personIds = change.personIds; else delete photo.personIds;
+      if (change.unconfirmed) photo.unconfirmed = change.unconfirmed; else delete photo.unconfirmed;
     }
     const writer = await handle.createWritable();
     try { await writer.write(JSON.stringify(photos, null, 2)); await writer.close(); }
@@ -459,6 +464,17 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     await setDoc(doc(this.db, 'archive', 'treeSuggestions'), validateTreeSuggestions(value));
   }
+
+  async loadSharedAiSettings(): Promise<SharedAiSettings> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    return parseSharedAiSettings((await getDoc(doc(this.db, 'archive', 'settings'))).data()?.ai);
+  }
+
+  async saveSharedAiSettings(value: SharedAiSettings): Promise<void> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    // Replaces the whole entry, so a removed key does not linger; other settings stay.
+    await setDoc(doc(this.db, 'archive', 'settings'), { ai: parseSharedAiSettings(value) }, { mergeFields: ['ai'] });
+  }
   private db: any;
   private storage: any;
   private initialized = false;
@@ -569,7 +585,7 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) throw new Error('Cloud storage is not initialized.');
     for (let index = 0; index < changes.length; index += 450) {
       const batch = writeBatch(this.db);
-      for (const change of changes.slice(index, index + 450)) batch.update(doc(this.db, 'photos', change.id), { people: change.people, faceTags: change.faceTags, personIds: change.personIds ?? deleteField() });
+      for (const change of changes.slice(index, index + 450)) batch.update(doc(this.db, 'photos', change.id), { people: change.people, faceTags: change.faceTags, personIds: change.personIds ?? deleteField(), unconfirmed: change.unconfirmed ?? deleteField() });
       await batch.commit();
     }
   }
@@ -772,6 +788,21 @@ class StorageService {
     const write = this.writeQueue.then(async () => this.saveTreeAndTags(adapter, await adapter.loadFamilyTree(), value));
     this.writeQueue = write.catch(() => {});
     return write;
+  }
+
+  /** Loads the AI keys and choices shared through the archive; without a cloud archive there are none. */
+  public async loadSharedAiSettings(): Promise<void> {
+    const adapter = this.adapter;
+    setSharedAiSettings(null);
+    if (!adapter.loadSharedAiSettings) return;
+    const settings = await adapter.loadSharedAiSettings();
+    if (adapter === this.adapter) setSharedAiSettings(settings);
+  }
+
+  public async saveSharedAiSettings(value: SharedAiSettings): Promise<void> {
+    if (!this.adapter.saveSharedAiSettings) throw new Error('This archive has no shared settings.');
+    await this.adapter.saveSharedAiSettings(value);
+    setSharedAiSettings(parseSharedAiSettings(value));
   }
 
   public async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {

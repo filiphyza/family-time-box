@@ -1,5 +1,7 @@
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
-import type { PhotoAnalysis } from './captionPrompt';
+import type { CaptionContext, PhotoAnalysis } from './captionPrompt';
+import { getSharedAiSettings, type CaptionProvider, type RestorationProvider } from './aiKeys';
+export type { CaptionProvider, RestorationProvider } from './aiKeys';
 import type { RestorationOptions } from './restorationPrompt';
 export type { RestorationOptions, QuarterTurns } from './restorationPrompt';
 export { MAX_RESTORATION_NOTES } from './restorationPrompt';
@@ -8,10 +10,12 @@ import * as Claude from './claudeService';
 import * as Flux from './fluxService';
 
 // Which LLM writes photo captions. Claude does not generate images, so it is not a restoration option.
-export type CaptionProvider = 'gemini' | 'claude';
+// The archive's shared choice comes first, then this browser's.
 export const CAPTION_PROVIDER_KEY = 'ancestry-lens-caption-provider';
 
 export const getCaptionProvider = (): CaptionProvider => {
+  const shared = getSharedAiSettings()?.captionProvider;
+  if (shared) return shared;
   try { return localStorage.getItem(CAPTION_PROVIDER_KEY) === 'claude' ? 'claude' : 'gemini'; } catch { return 'gemini'; }
 };
 export const setCaptionProvider = (provider: CaptionProvider): void => {
@@ -28,18 +32,20 @@ export const analyzePhoto = (
   locationContext?: string,
   language: Language = 'en',
   descriptionPeople: PhotoDescriptionPerson[] = [],
+  context: CaptionContext = {},
   provider: CaptionProvider = getCaptionProvider(),
 ): Promise<PhotoAnalysis> =>
-  (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople);
+  (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople, context);
 
 export const getCaptionErrorMessage = (error: unknown, language: Language, provider: CaptionProvider = getCaptionProvider()): string =>
   provider === 'claude' ? Claude.getClaudeErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);
 
 // Which image model restores photos.
-export type RestorationProvider = 'gemini' | 'flux';
 export const RESTORATION_PROVIDER_KEY = 'ancestry-lens-restoration-provider';
 
 export const getRestorationProvider = (): RestorationProvider => {
+  const shared = getSharedAiSettings()?.restorationProvider;
+  if (shared) return shared;
   try { return localStorage.getItem(RESTORATION_PROVIDER_KEY) === 'flux' ? 'flux' : 'gemini'; } catch { return 'gemini'; }
 };
 export const setRestorationProvider = (provider: RestorationProvider): void => {

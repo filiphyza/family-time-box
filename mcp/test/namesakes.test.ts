@@ -60,3 +60,13 @@ describe('people with the same name', () => {
     expect(applied.families.some(family => family.parentIds.includes('third') && family.childIds.includes('old'))).toBe(true);
   });
 });
+
+describe('internal notes and unconfirmed marks', () => {
+  const marked = photo('marked', { location: 'Senica', notes: 'Žatva pri Dunaji', personIds: ['old'], unconfirmed: { date: true, location: false, people: [{ name: 'Jozef Hyža', personId: 'old' }, { name: 'Gone' }] } });
+
+  it('are returned and searched', () => {
+    expect(photoDetail(marked, tree)).toMatchObject({ notes: 'Žatva pri Dunaji', description: null, familyUnsureAbout: ['date', 'person: Jozef Hyža'] });
+    expect(searchPhotos([marked, photos[0]], tree, { text: 'zatva' }).photos).toMatchObject([{ id: 'marked', notes: 'Žatva pri Dunaji', familyUnsureAbout: ['date', 'person: Jozef Hyža'] }]);
+    expect(photoDetail(photos[0], tree)).not.toHaveProperty('familyUnsureAbout');
+  });
+});

@@ -177,13 +177,13 @@ test('AI restoration retains edits after navigating away and returning', async (
 
   await page.mouse.move(page.viewportSize().width - 5, page.viewportSize().height / 2);
   await dialog.getByRole('button', { name: 'Next photo', exact: true }).click();
-  await expect(dialog.locator('textarea')).toHaveValue('Test memory 1');
+  await expect(dialog.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Test memory 1');
   await page.mouse.move(5, page.viewportSize().height / 2);
   await dialog.getByRole('button', { name: 'Previous photo', exact: true }).click();
-  await expect(dialog.locator('textarea')).toHaveValue('Test memory 2');
+  await expect(dialog.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Test memory 2');
   await dialog.getByRole('combobox', { name: 'Person name', exact: true }).fill('Anna');
   await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
-  await dialog.locator('textarea').fill('Edited after returning to the photo');
+  await dialog.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited after returning to the photo');
   await expect(dialog.getByRole('button', { name: 'Remove person: Anna', exact: true })).toBeVisible();
 
   const base64 = await page.evaluate(() => {
@@ -193,7 +193,7 @@ test('AI restoration retains edits after navigating away and returning', async (
   await request.fulfill({ contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: base64 } }] } }] }) });
   await expect(dialog.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled();
   await expect(dialog.getByRole('button', { name: 'Remove person: Anna', exact: true })).toBeVisible();
-  await expect(dialog.locator('textarea')).toHaveValue('Edited after returning to the photo');
+  await expect(dialog.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Edited after returning to the photo');
   const original = await stored(page, 'people-2');
   expect(original.people).toEqual(['Anna']);
   expect(original.description).toBe('Edited after returning to the photo');

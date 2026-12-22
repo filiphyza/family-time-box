@@ -58,6 +58,7 @@ export interface Photo {
   
   // Metadata
   description: string;
+  notes?: string; // Internal notes: background for AI descriptions, never shown in the viewer or slideshow.
   location?: string;
   people: string[];
   personIds?: string[]; // Tree ids of people chosen for this photo; they tell people with the same name apart.
@@ -68,6 +69,9 @@ export interface Photo {
   similarityIndex?: PhotoSimilarityIndex;
   dateOfPhoto: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
   
+  // What the family is not sure about; set by hand, unlike aiMetadata.
+  unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };
+
   // Automatic application is opted into only for photos uploaded in automatic mode.
   autoSuggestions?: { faces: boolean; metadata: boolean };
   aiMetadata?: { dateOfPhoto?: AiMetadataValue; location?: AiMetadataValue; description?: AiMetadataValue };

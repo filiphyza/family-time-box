@@ -118,6 +118,8 @@ export interface PhotoSummary {
   hasPendingSuggestions?: boolean;
   location?: string;
   description?: string;
+  notes?: string;
+  familyUnsureAbout?: string[];
   people: string[];
   suggestedPeople?: string[];
   tags?: string[];
@@ -125,16 +127,26 @@ export interface PhotoSummary {
   hasRestoredVersion: boolean;
 }
 
+/** What the family marked as a guess: "date", "location" and people's names. */
+const familyUnsureAbout = (photo: ArchivePhoto): string[] => [
+  ...(photo.unconfirmed?.date && photo.dateOfPhoto ? ['date'] : []),
+  ...(photo.unconfirmed?.location && photo.location ? ['location'] : []),
+  ...(photo.unconfirmed?.people || []).filter(({ name }) => photo.people.some(person => personNameKey(person) === personNameKey(name))).map(({ name }) => `person: ${name}`),
+];
+
 export const summarizePhoto = (photo: ArchivePhoto): PhotoSummary => {
   const suggested = suggestedPeople(photo);
   const location = confirmedValue(photo, 'location');
   const description = confirmedValue(photo, 'description');
+  const unsure = familyUnsureAbout(photo);
   return {
     id: photo.id,
     date: confirmedValue(photo, 'dateOfPhoto') || 'unknown',
     ...(hasPendingSuggestions(photo) ? { hasPendingSuggestions: true } : {}),
     ...(location ? { location } : {}),
     ...(description ? { description: truncate(description, 240) } : {}),
+    ...(photo.notes?.trim() ? { notes: truncate(photo.notes.trim(), 240) } : {}),
+    ...(unsure.length ? { familyUnsureAbout: unsure } : {}),
     people: confirmedPeople(photo),
     ...(suggested.length ? { suggestedPeople: suggested } : {}),
     ...(photo.tags.length ? { tags: photo.tags } : {}),
@@ -181,7 +193,7 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
     if (search.withUnnamedFaces !== undefined && search.withUnnamedFaces !== (unnamedFaceCount(photo) > 0)) return false;
     if (search.withPendingSuggestions !== undefined && search.withPendingSuggestions !== hasPendingSuggestions(photo)) return false;
     if (words.length) {
-      const haystack = fold([confirmedValue(photo, 'description'), confirmedValue(photo, 'location'), photo.fileName, confirmedValue(photo, 'dateOfPhoto'), ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
+      const haystack = fold([confirmedValue(photo, 'description'), photo.notes, confirmedValue(photo, 'location'), photo.fileName, confirmedValue(photo, 'dateOfPhoto'), ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
       if (!words.every(word => haystack.includes(word))) return false;
     }
     return true;
@@ -237,6 +249,8 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     date: confirmedValue(photo, 'dateOfPhoto') || 'unknown',
     location: confirmedValue(photo, 'location') || null,
     description: confirmedValue(photo, 'description') || null,
+    notes: photo.notes?.trim() || null,
+    ...(familyUnsureAbout(photo).length ? { familyUnsureAbout: familyUnsureAbout(photo) } : {}),
     people: resolver.peopleOn(photo).map(({ name, personId }) => personId ? { name, personId } : { name }),
     faceTags: named.map(faceTag),
     ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),

@@ -2,30 +2,18 @@ import { createFalClient, ApiError, ValidationError, type FalClient } from '@fal
 import { Language } from '../types';
 import { FLUX_MODELS } from './fluxModels.mjs';
 import { getImageDetails } from './captionPrompt';
+import { getAiKey } from './aiKeys';
 import { prepareImage, rotateImage } from './imagePrep';
 import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
 
-// Like the Gemini and Claude keys: the hosted site has no built-in key (anything in the bundle is
-// public), so each person can paste their own fal.ai key in Settings; it stays in this browser only.
-export const PERSONAL_FAL_KEY = 'ancestry-lens-fal-key';
-const builtInApiKey = (): string => (import.meta.env.VITE_FAL_KEY || '').trim();
-export const hasBuiltInFalKey = (): boolean => Boolean(builtInApiKey());
-export const getPersonalFalKey = (): string => {
-  try { return (localStorage.getItem(PERSONAL_FAL_KEY) || '').trim(); } catch { return ''; }
-};
-export const setPersonalFalKey = (key: string): void => {
-  const value = key.trim();
-  if (value) localStorage.setItem(PERSONAL_FAL_KEY, value);
-  else localStorage.removeItem(PERSONAL_FAL_KEY);
-};
-const getApiKey = (): string => builtInApiKey() || getPersonalFalKey();
+const getApiKey = (): string => getAiKey('fal');
 export const isFalConfigured = (): boolean => Boolean(getApiKey());
 
 let client: FalClient | undefined;
 let clientKey = '';
 const getClient = (): FalClient => {
   const credentials = getApiKey();
-  if (!credentials) throw new Error('Add your fal.ai API key in Settings > General (or set FAL_KEY in .env.local).');
+  if (!credentials) throw new Error('Add your fal.ai API key in Settings > General.');
   if (!client || clientKey !== credentials) {
     // No automatic retries: a repeated request could bill a second generation.
     client = createFalClient({ credentials, retry: { maxRetries: 0 } });

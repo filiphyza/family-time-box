@@ -3,31 +3,19 @@ import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { GEMINI_MODELS } from './geminiModels.mjs';
 import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
 import { rotateImage } from './imagePrep';
-import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type PhotoAnalysis } from './captionPrompt';
+import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type CaptionContext, type PhotoAnalysis } from './captionPrompt';
+import { getAiKey } from './aiKeys';
 
 export type { PhotoAnalysis } from './captionPrompt';
 
-// The hosted site has no built-in key (anything in the bundle is public), so each person can
-// paste their own Google AI Studio key in Settings; it stays in this browser only.
-export const PERSONAL_GEMINI_KEY = 'ancestry-lens-gemini-key';
-const builtInApiKey = (): string => (import.meta.env.VITE_GEMINI_API_KEY || '').trim();
-export const hasBuiltInGeminiKey = (): boolean => Boolean(builtInApiKey());
-export const getPersonalGeminiKey = (): string => {
-  try { return (localStorage.getItem(PERSONAL_GEMINI_KEY) || '').trim(); } catch { return ''; }
-};
-export const setPersonalGeminiKey = (key: string): void => {
-  const value = key.trim();
-  if (value) localStorage.setItem(PERSONAL_GEMINI_KEY, value);
-  else localStorage.removeItem(PERSONAL_GEMINI_KEY);
-};
-const getApiKey = (): string => builtInApiKey() || getPersonalGeminiKey();
+const getApiKey = (): string => getAiKey('gemini');
 export const isGeminiConfigured = (): boolean => Boolean(getApiKey());
 
 let ai: GoogleGenAI | undefined;
 let aiKey = '';
 const getClient = (): GoogleGenAI => {
   const apiKey = getApiKey();
-  if (!apiKey) throw new Error('Add your Gemini API key in Settings > General (or set GEMINI_API_KEY in .env.local).');
+  if (!apiKey) throw new Error('Add your Gemini API key in Settings > General.');
   if (!ai || aiKey !== apiKey) { ai = new GoogleGenAI({ apiKey }); aiKey = apiKey; }
   return ai;
 };
@@ -87,10 +75,11 @@ export const analyzePhoto = async (
   locationContext?: string,
   language: Language = 'en',
   descriptionPeople: PhotoDescriptionPerson[] = [],
+  context: CaptionContext = {},
 ): Promise<PhotoAnalysis> => {
   const client = getClient();
   const inlineData = await getImageDetails(image);
-  const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople);
+  const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople, context);
   const request = {
     contents: { parts: [{ inlineData }, { text: caption.userText }] },
     config: ANALYSIS_CONFIG,
@@ -111,8 +100,8 @@ export const analyzePhoto = async (
 export const getGeminiErrorMessage = (error: unknown, language: Language): string => {
   const status = (error as { status?: number } | null)?.status;
   if (!isGeminiConfigured()) return language === 'sk'
-    ? 'Chýba Gemini API kľúč. Nastavte GEMINI_API_KEY v .env.local a obnovte aplikáciu.'
-    : 'Gemini API key is missing. Set GEMINI_API_KEY in .env.local and reload the app.';
+    ? 'Chýba Gemini API kľúč. Pridajte ho v Nastaveniach > Všeobecné; v cloudovom archíve potom funguje na všetkých zariadeniach.'
+    : 'Gemini API key is missing. Add it in Settings > General; in the cloud archive it then works on all devices.';
   if (status === 429) return language === 'sk'
     ? 'Kvóta Gemini bola prekročená. Skontrolujte limity a fakturáciu projektu v Google AI Studio. Obnova fotografií môže vyžadovať platený API program.'
     : 'Gemini quota exceeded. Check this key\'s project limits and billing in Google AI Studio. Photo restoration may require a paid API tier.';

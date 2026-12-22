@@ -31,7 +31,8 @@ try {
   assert.equal(requests.length, 0);
   console.log('PASS: a missing key fails before any request.');
 
-  flux.setPersonalFalKey('test-key');
+  const { setBrowserAiKey } = await server.ssrLoadModule('/services/aiKeys.ts');
+  setBrowserAiKey('fal', 'test-key');
   output = { images: [{ url: 'data:image/jpeg;base64,cmVzdG9yZWQ=', content_type: 'image/jpeg' }], has_nsfw_concepts: [false], seed: 1, prompt: '', timings: {} };
   assert.equal(provider.getRestorationProvider(), 'gemini');
   provider.setRestorationProvider('flux');

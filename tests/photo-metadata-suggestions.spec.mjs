@@ -205,7 +205,7 @@ test('Jobs shows live similarity progress above the editor and isolates keyboard
   const editor = await seed(page);
   const region = editor.getByRole('region', { name: 'Date and place suggestions', exact: true });
   await expect(region.getByRole('button', { name: 'Use date: July 1968', exact: true })).toBeVisible();
-  const originalDescription = await editor.locator('textarea').inputValue();
+  const originalDescription = await editor.getByRole('textbox', { name: 'Description', exact: true }).inputValue();
   await region.getByRole('button', { name: 'Compare scenes and objects', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.scenePending.length)).toBe(1);
   await expect(region.getByText(/Compared \d+ of \d+ photos/)).toHaveCount(0);
@@ -218,7 +218,7 @@ test('Jobs shows live similarity progress above the editor and isolates keyboard
   await expect(progress).toHaveAttribute('value', '0');
   await expect(progress).toHaveAttribute('max', '2');
   await page.keyboard.press('ArrowRight');
-  await expect(editor.locator('textarea')).toHaveValue(originalDescription);
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(originalDescription);
   await page.evaluate(() => {
     window.sceneHeld = false;
     window.scenePending.shift()?.();
@@ -237,7 +237,7 @@ test('Jobs shows live similarity progress above the editor and isolates keyboard
   await expect(jobs).toBeHidden();
   await expect(trigger).toBeFocused();
   await expect(editor).toBeVisible();
-  await expect(editor.locator('textarea')).toHaveValue(originalDescription);
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(originalDescription);
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await page.locator('header').getByRole('button', { name: 'Jobs', exact: true }).click();
   await expect(jobs.getByText('Open a photo to compare it with your archive.', { exact: true })).toHaveCount(0);

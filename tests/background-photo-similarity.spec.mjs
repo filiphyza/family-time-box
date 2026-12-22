@@ -208,13 +208,13 @@ test('a metadata edit during inference survives and does not restart image analy
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.similarityStarts)).toEqual([600]);
   const editor = await openEditor(page);
-  await editor.locator('textarea').fill('Updated while similarity indexing is active');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Updated while similarity indexing is active');
   await finishAll(page);
   await expect.poll(async () => indexed(await stored(page)).length).toBe(3);
   const record = (await stored(page)).find(photo => photo.id === 'similarity-0');
   expect(record).toMatchObject({ description: 'Updated while similarity indexing is active', people: ['Anna'], tags: ['family'], dateOfPhoto: '' });
   expect(record.faceTags).toEqual([{ id: 'anna', name: 'Anna', x: 20, y: 30 }]);
-  await editor.locator('textarea').fill('Another metadata edit after indexing');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Another metadata edit after indexing');
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'similarity-0').description).toBe('Another metadata edit after indexing');
   expect(await page.evaluate(() => window.similarityStarts)).toEqual([600, 601, 602]);
 });
@@ -383,7 +383,7 @@ test('a legacy photo edited during indexing keeps its fingerprint without rescan
   await (await openJobs(page)).getByRole('button', { name: 'Resume similarity scan', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.similarityStarts)).toEqual([600]);
   const editor = await openEditor(page);
-  await editor.locator('textarea').fill('Legacy description edited during indexing');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Legacy description edited during indexing');
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'similarity-0').originalRevision).toBe('legacy-v1');
   await finishAll(page);
   await expect.poll(async () => indexed(await stored(page)).length).toBe(3);

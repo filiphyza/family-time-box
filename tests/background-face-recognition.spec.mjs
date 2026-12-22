@@ -178,7 +178,7 @@ test('closing and navigating the editor keeps background inference running', asy
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
   const editor = await openEditor(page);
   await page.keyboard.press('ArrowRight');
-  await expect(editor.locator('textarea')).toHaveValue('Background photo 2');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Background photo 2');
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   expect(await page.evaluate(() => window.backgroundActive)).toBe(1);
   expect(await page.evaluate(() => window.backgroundStops)).toBe(0);
@@ -197,7 +197,7 @@ test('newly confirmed references update other photo suggestions without another 
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'background-0').faceTags.length).toBe(1);
   await editor.getByRole('heading', { name: 'Photo Details', exact: true }).click();
   await page.keyboard.press('ArrowRight');
-  await expect(editor.locator('textarea')).toHaveValue('Background photo 2');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Background photo 2');
   await expect(editorPanel(page).getByRole('button', { name: 'Confirm name: Anna', exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.backgroundStarts.length)).toBe(3);
   expect((await stored(page)).find(photo => photo.id === 'background-1').faceTags).toEqual([]);
@@ -220,7 +220,7 @@ test('metadata edited during automatic inference survives the signature write', 
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
   const editor = await openEditor(page);
-  await editor.locator('textarea').fill('Latest description during background matching');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Latest description during background matching');
   await release(page, 1);
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'background-0').faceRecognition).toBeTruthy();
   expect((await stored(page)).find(photo => photo.id === 'background-0').description).toBe('Latest description during background matching');

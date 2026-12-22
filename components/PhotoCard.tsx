@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Photo, Language } from '../types';
 import { translations } from '../utils/translations';
 import { hasThumbnail } from '../utils/thumbnails';
-import { formatPartialDate } from '../utils/partialDates';
+import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { Loader2, Sparkles } from 'lucide-react';
 import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
 
@@ -20,7 +20,7 @@ interface PhotoCardProps {
 export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
-  const label = photo.description || [photo.dateOfPhoto && formatPartialDate(photo.dateOfPhoto, language), people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
+  const label = photo.description || [photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date), people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
   return (
     <button
       type="button"
@@ -64,7 +64,7 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, 
       </span>
       {photo.dateOfPhoto && (
         <span className="rk-tile-meta">
-          {formatPartialDate(photo.dateOfPhoto, language)}
+          {markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date)}
           {isAiMetadata(photo, 'dateOfPhoto') && <AiSuggestionBadge language={language} compact />}
         </span>
       )}
