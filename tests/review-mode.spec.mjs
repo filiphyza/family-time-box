@@ -95,11 +95,11 @@ test('review follows the filters and opens the editor even when edit mode is off
   await expect(page.getByRole('switch', { name: 'Edit mode', exact: true })).toHaveAttribute('aria-checked', 'false');
 });
 
-test('the page is called Photos, in Slovak Fotky', async ({ page }) => {
+test('the page is called Photos, in Slovak Fotoalbum', async ({ page }) => {
   await seed(page, PHOTOS);
   await expect(page.getByRole('heading', { level: 1, name: 'Photos', exact: true })).toBeVisible();
   await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ language: 'sk', storageType: 'local' }); });
   await page.reload();
-  await expect(page.getByRole('heading', { level: 1, name: 'Fotky', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Fotoalbum', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^Kontrola/ })).toHaveText('Kontrola(3)');
 });
