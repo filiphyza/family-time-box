@@ -68,7 +68,6 @@ async function seed(page, folder = false) {
   }, { folder, targetFaces, sourceFaces });
   await page.reload();
   await page.getByRole('img', { name: 'Recognition target', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return { editor: page.getByRole('dialog', { name: 'Photo Details', exact: true }), replacement };
 }
 

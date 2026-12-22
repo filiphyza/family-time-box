@@ -34,6 +34,7 @@ test('gallery orders known photo dates oldest first and keeps undated photos at 
     await expect(images).toHaveCount(expected.length);
     await expect.poll(() => images.evaluateAll(elements => elements.map(element => element.alt))).toEqual(expected);
   }
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
   await page.getByRole('img', { name: 'Order oldest', exact: true }).click();
   await expect(page.getByLabel('Photo position', { exact: true })).toHaveText('1 / 8');
   await page.keyboard.press('ArrowRight');

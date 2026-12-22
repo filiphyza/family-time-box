@@ -40,6 +40,7 @@ test('existing browser photos receive persistent smaller previews while the view
   expect(await dimensions(page, saved.thumbnailUrl)).toEqual([640, 400]);
   expect(saved.thumbnailUrl.length).toBeLessThan(original.length / 2);
   await expect(page.locator('main img')).toHaveAttribute('src', saved.thumbnailUrl);
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
   await page.getByRole('img', { name: 'Thumbnail test', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true }).locator('img')).toHaveAttribute('src', original);
   await page.reload();

@@ -36,7 +36,6 @@ async function seed(page, folder = false, enhanced = true) {
   }, { metadata, folder, enhanced });
   await page.reload();
   await page.getByRole('img', { name: metadata.description, exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return { editor: page.getByRole('dialog', { name: 'Photo Details', exact: true }), ...images };
 }
 
@@ -217,7 +216,6 @@ test('Slovak replacement action works on mobile', async ({ page }, testInfo) => 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await page.getByRole('img', { name: metadata.description, exact: true }).click();
-  await page.getByRole('button', { name: 'Vylepšiť / Upraviť', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Detaily fotky', exact: true });
   await editor.getByRole('button', { name: 'Nahradiť originál', exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('replace-original-mobile.png') });

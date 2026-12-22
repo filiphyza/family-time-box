@@ -27,9 +27,6 @@ async function seed(page, folder = false) {
 
 async function edit(page, index) {
   await page.getByRole('img', { name: `Test memory ${index}`, exact: true }).click();
-  if (await page.getByRole('switch', { name: 'Edit mode', exact: true }).getAttribute('aria-checked') !== 'true') {
-    await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
-  }
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 

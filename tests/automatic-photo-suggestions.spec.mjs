@@ -104,7 +104,6 @@ async function upload(page, buffer, name = 'new-upload.png') {
 
 async function openUploaded(page) {
   await page.getByRole('img', { name: 'Family Photo', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return editor(page);
 }
 
@@ -141,6 +140,7 @@ for (const folder of [false, true]) {
     await page.reload();
     const galleryCard = page.locator('.group').filter({ has: page.getByRole('img', { name: 'Family Photo', exact: true }) }).first();
     await expect(galleryCard.getByLabel('AI suggested', { exact: true }).first()).toBeVisible();
+    await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'Family Photo', exact: true }).click();
     const viewer = page.getByRole('dialog', { name: 'Photo viewer', exact: true });
     await expect(viewer.getByLabel('AI suggested', { exact: true })).toHaveCount(3);
@@ -298,7 +298,6 @@ for (const held of [false, true]) {
   test(`a later editor save retains an earlier failed edit (${held ? 'failure after second save queued' : 'failure before second edit'})`, async ({ page }) => {
     await seed(page);
     await page.getByRole('img', { name: 'Existing blank photo', exact: true }).click();
-    await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
     await page.evaluate(async held => {
       const { storageService } = await import('/services/storageService.ts');
       const adapter = storageService.adapter;
@@ -336,6 +335,7 @@ for (const held of [false, true]) {
     }).toEqual({ description: 'Recovered caption', location: 'Prague' });
     await expect(details.getByRole('alert')).toHaveCount(0);
     await page.reload();
+    await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'Recovered caption', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true })).toContainText('Prague');
   });
@@ -350,7 +350,6 @@ test('an explicit revert is retained when an earlier successful save is still qu
   });
   await page.reload();
   await page.getByRole('img', { name: 'Existing blank photo', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
     const adapter = storageService.adapter;
@@ -383,6 +382,5 @@ test('an explicit revert is retained when an earlier successful save is still qu
   await expect(location).toHaveValue('Prague');
   await page.reload();
   await page.getByRole('img', { name: 'Existing blank photo', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   await expect(editor(page).getByPlaceholder("e.g. Grandma's Garden, Paris")).toHaveValue('Prague');
 });

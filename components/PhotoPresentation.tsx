@@ -5,6 +5,7 @@ import { X, Calendar, MapPin, Edit3 } from 'lucide-react';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { formatPartialDate } from '../utils/partialDates';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
+import { useEscapeKey } from '../hooks/useOverlay';
 
 interface PhotoPresentationProps {
   photo: Photo;
@@ -17,6 +18,7 @@ interface PhotoPresentationProps {
 export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, language, onClose, onEdit, navigation }) => {
   const t = translations[language];
   const displayImage = photo.restoredUrl || photo.originalUrl;
+  useEscapeKey(onClose);
   
   const niceDate = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : null;
 

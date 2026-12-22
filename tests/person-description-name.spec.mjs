@@ -152,7 +152,6 @@ const requestContext = body => {
 async function openPhotoEditor(page) {
   await page.getByRole('button', { name: 'Gallery', exact: true }).click();
   await page.getByRole('img', { name: 'Anna Smith in the garden.', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 

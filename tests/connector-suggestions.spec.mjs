@@ -103,6 +103,7 @@ test('the Suggestions button stays hidden when nothing is waiting', async ({ pag
 
 test('a suggested caption is marked until confirmed, and editing it makes it the family\'s own', async ({ page }) => {
   await seed(page, 'local');
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
   await page.getByRole('img', { name: /Grandpa Paul/ }).first().click();
   const viewer = page.getByRole('dialog', { name: 'Photo viewer', exact: true });
   await expect(viewer.getByLabel('AI suggested', { exact: true })).toHaveCount(1);
@@ -118,7 +119,6 @@ test('a suggested caption is marked until confirmed, and editing it makes it the
 test('editing a suggested caption clears the suggestion mark', async ({ page }) => {
   await seed(page, 'local');
   await page.getByRole('img', { name: /Grandpa Paul/ }).first().click();
-  await page.getByRole('dialog', { name: 'Photo viewer', exact: true }).getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   const details = editor(page);
   await details.getByRole('textbox', { name: 'Description', exact: true }).fill('Grandpa Paul at the new house.');
   await expect(details.getByRole('button', { name: 'Confirm description', exact: true })).toHaveCount(0);

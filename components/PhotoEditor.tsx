@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
-import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload } from 'lucide-react';
+import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
@@ -18,6 +18,7 @@ import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
+import { useEscapeKey } from '../hooks/useOverlay';
 
 interface PhotoEditorProps {
   photo: Photo;
@@ -38,9 +39,11 @@ interface PhotoEditorProps {
   onUpdate: (updatedPhoto: Photo) => void;
   onDelete: (id: string) => Promise<void>;
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
+  showFaceTags: boolean;
+  onShowFaceTagsChange: (show: boolean) => void;
 }
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, knownPeople, descriptionPeople = [], saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, knownPeople, descriptionPeople = [], saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange }) => {
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -73,7 +76,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const recognitionResult = validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID) ? photo.faceRecognition : null;
   const isRecognizingThisPhoto = recognition.running && recognition.currentPhotoId === photo.id;
 
-  // Input states for adding new items via sidebar
+  // Escape cancels a face being named first, then closes the photo.
+  useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !isReplacing);
+
+  // Naming faces needs the face boxes, so it brings hidden tags back.
+  const startTagging = () => { setIsTaggingMode(true); onShowFaceTagsChange(true); };
 
   const handleRestore = async () => {
     // Set loading state
@@ -333,7 +340,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     alt="Main view"
                 />
 
-                {(isTaggingMode || (recognitionResult && activeImage === photo.originalUrl)) && unassignedFaces.map((face, index) => (
+                {showFaceTags && (isTaggingMode || (recognitionResult && activeImage === photo.originalUrl)) && unassignedFaces.map((face, index) => (
                   <button
                     key={face.id} type="button" aria-label={`${t.detectedFace} ${index + 1}`}
                     onClick={event => {
@@ -347,8 +354,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   </button>
                 ))}
                 {/* Render Existing Face Tags */}
-                {(photo.faceTags || []).map(tag => (
-                    <div 
+                {showFaceTags && (photo.faceTags || []).map(tag => (
+                    <div  
                         key={tag.id}
                         className="absolute w-0 h-0 group"
                         style={{ left: `${tag.x}%`, top: `${tag.y}%` }}
@@ -387,7 +394,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             <div className="absolute bottom-6 flex gap-4 bg-slate-900/80 p-2 rounded-full border border-slate-700 backdrop-blur z-30">
                 <button 
                     onClick={() => {
-                        setIsTaggingMode(!isTaggingMode);
+                        if (isTaggingMode) setIsTaggingMode(false); else startTagging();
                         setPendingTag(null);
                     }}
                     className={`p-2 rounded-full transition-colors flex items-center gap-2 ${isTaggingMode ? 'bg-sepia-600 text-on-oxblood' : 'hover:bg-slate-700 text-white'}`}
@@ -397,6 +404,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 >
                     <MousePointer2 size={20} />
                     {isTaggingMode && <span className="text-xs font-bold pr-2">{t.clickFace}</span>}
+                </button>
+
+                <button
+                    type="button" onClick={() => onShowFaceTagsChange(!showFaceTags)} aria-pressed={!showFaceTags}
+                    title={showFaceTags ? t.hideFaceTags : t.showFaceTags} aria-label={t.hideFaceTags}
+                    className={`p-2 rounded-full transition-colors ${showFaceTags ? 'hover:bg-slate-700 text-white' : 'bg-sepia-600 text-on-oxblood'}`}
+                >
+                    {showFaceTags ? <ScanFace size={20} aria-hidden="true" /> : <EyeOff size={20} aria-hidden="true" />}
                 </button>
 
                 <div className="w-px h-6 bg-slate-700 my-auto mx-1" />
@@ -509,11 +524,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 <p role="status" className="text-xs text-slate-300">{!faceReferences.length ? t.recognitionNoReferences : !faceSuggestions.some(item => item.match) ? t.recognitionNoMatches : t.recognitionReview}</p>
                 {faceSuggestions.map(({ face, match }, index) => <div key={face.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-800 p-2 text-xs">
                   <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
-                    setViewOriginal(true); setIsTaggingMode(true); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
+                    setViewOriginal(true); startTagging(); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
                   }}>{t.detectedFace} {index + 1}{match ? ` · ${match.name}` : ` · ${t.recognitionUnknown}`}</button>
                   {match && <button type="button" aria-label={`${t.confirmRecognition}: ${match.name}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
                     const current = getCurrentPhoto(photo.id);
-                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); setIsTaggingMode(true); saveFaceTag(match.name, { x: face.x + face.width / 2, y: face.y + face.height / 2 }, match.personId); }
+                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match.name, { x: face.x + face.width / 2, y: face.y + face.height / 2 }, match.personId); }
                   }}>{t.confirmRecognition}</button>}
                 </div>)}
               </>}

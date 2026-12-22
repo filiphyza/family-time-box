@@ -20,7 +20,6 @@ async function seed(page, folder = false) {
   }, folder);
   await page.reload();
   await page.getByRole('img', { name: 'Delete test 1', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, type LucideIcon } from 'lucide-react';
+import { ChevronDown, Search, type LucideIcon } from 'lucide-react';
+import { searchMatcher } from '../utils/textSearch';
 
 interface MultiFilterProps {
   label: string; // shown when nothing is chosen, e.g. "All people"; also the control's accessible name
@@ -14,13 +15,20 @@ interface MultiFilterProps {
   groups?: { label: string; members: string[] }[];
   groupsLabel?: string; // heading over the groups
   optionsLabel?: string; // heading over the options, shown when there are groups
+  searchLabel: string;
+  noMatchesLabel: string;
 }
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && b.every(value => a.includes(value));
 
 /** A toolbar filter that takes several values: a button summarising the choice, and a checklist below it. */
-export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, selected, onChange, icon: Icon, clearLabel, emptyLabel, groups = [], groupsLabel, optionsLabel }) => {
+export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, selected, onChange, icon: Icon, clearLabel, emptyLabel, groups = [], groupsLabel, optionsLabel, searchLabel, noMatchesLabel }) => {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  useEffect(() => { if (!open) setQuery(''); }, [open]);
+  const matches = searchMatcher(query);
+  const shownGroups = groups.filter(group => matches(group.label));
+  const shownOptions = options.filter(option => matches(option));
   const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -82,11 +90,19 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
               {clearLabel}
             </button>
           )}
-          <div className="max-h-[min(28rem,70vh)] overflow-y-auto py-1">
-            {groups.length > 0 && (
+          {options.length > 0 && <div className="relative border-b border-hairline p-2">
+            <Search size={14} strokeWidth={1.5} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-ink-soft" aria-hidden="true" />
+            {/* Focused at once only with a mouse or keyboard: on a phone it would raise the on-screen keyboard. */}
+            <input type="search" aria-label={searchLabel} placeholder={searchLabel} autoComplete="off" autoFocus={window.matchMedia('(pointer: fine)').matches}
+              value={query} onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Enter' && query.trim() && shownOptions.length) { event.preventDefault(); toggle(shownOptions[0]); } }}
+              className="h-9 w-full rounded border border-edge bg-paper pl-8 pr-2 text-sm text-ink placeholder:text-ink-soft focus:border-oxblood focus:outline-none" />
+          </div>}
+          <div className="max-h-[min(25rem,60vh)] overflow-y-auto py-1">
+            {shownGroups.length > 0 && (
               <div role="group" aria-label={groupsLabel} className="border-b border-hairline pb-1">
                 {groupsLabel && <p aria-hidden="true" className={heading}>{groupsLabel}</p>}
-                {groups.map(group => {
+                {shownGroups.map(group => {
                   const count = group.members.filter(member => selected.includes(member)).length;
                   return (
                     <label key={group.label} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm font-semibold text-ink hover:bg-vellum">
@@ -100,9 +116,10 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
                 })}
               </div>
             )}
-            {groups.length > 0 && optionsLabel && <p aria-hidden="true" className={heading}>{optionsLabel}</p>}
+            {shownGroups.length > 0 && shownOptions.length > 0 && optionsLabel && <p aria-hidden="true" className={heading}>{optionsLabel}</p>}
             {options.length === 0 && <p className="px-3 py-2 text-sm text-ink-soft">{emptyLabel}</p>}
-            {options.map(option => {
+            {options.length > 0 && !shownOptions.length && !shownGroups.length && <p role="status" className="px-3 py-2 text-sm text-ink-soft">{noMatchesLabel}</p>}
+            {shownOptions.map(option => {
               const checked = selected.includes(option);
               return (
                 <label key={option} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-vellum">

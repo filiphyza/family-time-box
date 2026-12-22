@@ -18,7 +18,6 @@ async function seed(page, tags = []) {
   }, tags);
   await page.reload();
   await page.getByRole('img', { name: 'Detection test 2', exact: true }).click();
-  await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 
