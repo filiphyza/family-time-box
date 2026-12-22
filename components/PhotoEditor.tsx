@@ -10,7 +10,8 @@ import { PhotoDateField } from './PhotoDateField';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
 import { normalizePersonName, personNameKey } from '../utils/people';
-import { addPhotoPerson, captionContext, choiceKey, idKey, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
+import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
+import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
@@ -71,6 +72,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
   const t = translations[language];
   const locationListId = useId();
+  const notesId = useId();
   const knownLocations = useMemo(() => collectArchiveLocations(archivePhotos), [archivePhotos]);
   const ai = aiSuggestionTranslations[language];
   const recognitionResult = validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID) ? photo.faceRecognition : null;
@@ -117,7 +119,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
              photo.dateOfPhoto,
              photo.location,
              language,
-             caption.people
+             caption.people,
+             { notes: photo.notes, unconfirmed: { date: photo.unconfirmed?.date, location: photo.unconfirmed?.location, people: caption.unconfirmedPeople } }
          );
          
          // Use safe checks
@@ -275,6 +278,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       updated.aiMetadata = { ...current.aiMetadata };
       delete updated.aiMetadata[field];
       if (current.autoSuggestions) updated.autoSuggestions = { ...current.autoSuggestions, metadata: false };
+      // Nothing left to be unsure about.
+      if (!String(value).trim() && current.unconfirmed) updated.unconfirmed = { ...current.unconfirmed, [field === 'dateOfPhoto' ? 'date' : 'location']: false };
     }
     // Editing a suggested description makes it the family's own text.
     if (field === 'description' && current.aiMetadata?.description) {
@@ -282,6 +287,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       delete updated.aiMetadata.description;
     }
     onUpdate(updated);
+  };
+
+  const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
+    const current = getCurrentPhoto(photo.id);
+    if (current && current.originalUrl === photo.originalUrl) onUpdate({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } });
+  };
+  const togglePersonUnconfirmed = (person: PhotoPerson) => {
+    const current = getCurrentPhoto(photo.id);
+    if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
@@ -577,6 +591,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             {/* Date */}
             <div className={isAiMetadata(photo, 'dateOfPhoto') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
               <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date)} />
+              {photo.dateOfPhoto && !isAiMetadata(photo, 'dateOfPhoto') && <UnconfirmedCheckbox language={language} field={t.dateTaken} checked={Boolean(photo.unconfirmed?.date)} onChange={value => setUnconfirmed('date', value)} />}
               {isAiMetadata(photo, 'dateOfPhoto') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmDate} onClick={() => confirmAiMetadata('dateOfPhoto')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDate}</button></div>}
             </div>
 
@@ -598,6 +613,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 </div>
                 {/* Places already used in the archive, suggested while typing (like people's names). */}
                 <datalist id={locationListId}>{knownLocations.map(place => <option key={place} value={place} />)}</datalist>
+                {photo.location?.trim() && !isAiMetadata(photo, 'location') && <UnconfirmedCheckbox language={language} field={t.location} checked={Boolean(photo.unconfirmed?.location)} onChange={value => setUnconfirmed('location', value)} />}
                 {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmPlace} onClick={() => confirmAiMetadata('location')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmPlace}</button></div>}
             </div>
 
@@ -635,14 +651,29 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 </div>}
             </div>
 
+            {/* Internal notes */}
+            <div className="space-y-2">
+                <label htmlFor={notesId} className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.internalNotes}</label>
+                <textarea
+                    id={notesId}
+                    aria-describedby={`${notesId}-help`}
+                    value={photo.notes || ''}
+                    onChange={event => updateField('notes', event.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none min-h-[80px] resize-y"
+                />
+                <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>
+            </div>
+
             {/* People */}
             <div className="space-y-2">
                 <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.people}</label>
                 <div className="flex flex-wrap gap-2 mb-2">
-                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person); return (
-                        <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-slate-700 text-slate-200'}`}>
-                            {label}
+                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
+                        <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : unsure ? 'border border-dashed border-oxblood bg-paper text-ink' : 'bg-slate-700 text-slate-200'}`}>
+                            <span>{label}</span>
                             {suggested && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
+                            {!suggested && <button type="button" aria-pressed={unsure} aria-label={`${t.unconfirmed}: ${label}`} title={unsure ? t.markConfirmed : t.markUnconfirmed} onClick={() => togglePersonUnconfirmed(person)}
+                              className={unsure ? '' : 'flex h-5 w-5 items-center justify-center rounded-full border border-edge font-semibold text-ink-soft hover:border-oxblood hover:text-oxblood'}>{unsure ? <UnconfirmedBadge language={language} /> : '?'}</button>}
                             <button aria-label={`${t.removePerson}: ${label}`} onClick={() => removePerson(person)} className="hover:text-red-400" type="button"><X size={12}/></button>
                         </span>
                     ); })}

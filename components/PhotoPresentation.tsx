@@ -6,7 +6,8 @@ import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
 import { formatPartialDate } from '../utils/partialDates';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
 import { useEscapeKey } from '../hooks/useOverlay';
-import type { PeopleDirectory } from '../utils/personDirectory';
+import { isUnconfirmedPerson, type PeopleDirectory } from '../utils/personDirectory';
+import { UnconfirmedBadge } from './Unconfirmed';
 
 interface PhotoPresentationProps {
   photo: Photo;
@@ -87,6 +88,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, dir
                         <h2 className="font-serif text-3xl md:text-4xl text-sepia-100 leading-tight">
                             {niceDate}
                             {isAiMetadata(photo, 'dateOfPhoto') && <span className="ml-2 inline-flex align-middle"><AiSuggestionBadge language={language} /></span>}
+                            {photo.unconfirmed?.date && <span className="ml-2 inline-flex align-middle"><UnconfirmedBadge language={language} /></span>}
                         </h2>
                     ) : (
                         <h2 className="font-serif text-2xl text-white/50 italic">{t.dateUnknown}</h2>
@@ -97,6 +99,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, dir
                             <MapPin size={14} />
                             {photo.location}
                             {isAiMetadata(photo, 'location') && <AiSuggestionBadge language={language} />}
+                            {photo.unconfirmed?.location && <UnconfirmedBadge language={language} />}
                         </div>
                     )}
                 </div>
@@ -122,6 +125,7 @@ export const PhotoPresentation: React.FC<PhotoPresentationProps> = ({ photo, dir
                                 <span key={person.key} className={`inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full text-sm border ${suggested ? 'border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : 'bg-white/10 border-white/5'}`}>
                                     {directory.label(person)}
                                     {suggested && <AiSuggestionBadge language={language} compact />}
+                                    {isUnconfirmedPerson(photo, person) && <UnconfirmedBadge language={language} />}
                                 </span>
                             ); })}
                         </div>

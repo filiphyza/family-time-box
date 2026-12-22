@@ -47,7 +47,7 @@ test('cancelling deletion preserves the photo and its tags', async ({ page }) =>
 
 test('confirmed deletion survives reload even when an edit was queued first', async ({ page }) => {
   const editor = await seed(page);
-  await editor.locator('textarea').fill('Updated just before deleting');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Updated just before deleting');
   page.once('dialog', dialog => dialog.accept());
   await editor.getByRole('button', { name: 'Delete photo', exact: true }).click();
   await expect(editor).toHaveCount(0);
@@ -109,7 +109,7 @@ test('a pending deletion shows busy feedback and disables editor controls', asyn
   await page.waitForFunction(() => Boolean(window.releaseDeletion));
   await expect(editor.getByRole('button', { name: 'Deleting photo…', exact: true })).toBeDisabled();
   await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
-  await expect(editor.locator('textarea')).toBeDisabled();
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toBeDisabled();
   await page.evaluate(() => window.releaseDeletion());
   await expect(editor).toHaveCount(0);
   expect(await savedIds(page)).toEqual(['delete-2']);

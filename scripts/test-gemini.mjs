@@ -9,7 +9,7 @@ globalThis.fetch = async (input, init) => {
   return handleRequest(request.url, await request.json());
 };
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const caption = { description: 'Three colored blocks.', location: '', tags: ['red', 'green', 'blue'], people_count: 0 };
+const caption = { description: 'Three colored blocks.', location: '', people_count: 0 };
 const response = { candidates: [{ content: { parts: [{ text: JSON.stringify(caption) }] } }] };
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
 try {

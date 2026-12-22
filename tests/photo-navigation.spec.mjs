@@ -60,11 +60,11 @@ test('central edit mode applies to every photo until switched back to viewing', 
   await expect(mode(page)).toBeChecked(); // editing is the default
   await open(page, 3);
   await expect(editor(page)).toBeVisible();
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 3');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 3');
   await editor(page).getByRole('button', { name: 'Close', exact: true }).click();
   await expect(mode(page)).toBeChecked();
   await open(page, 2);
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await editor(page).getByRole('button', { name: 'View mode', exact: true }).click();
   await expect(editor(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Enhance / Edit', exact: true })).toBeVisible();
@@ -105,21 +105,21 @@ test('viewing supports buttons and arrow keys in gallery order with clear bounda
 test('editor navigation keeps saved metadata and clears unsubmitted drafts between photos', async ({ page }) => {
   await seed(page);
   await open(page, 3);
-  await editor(page).locator('textarea').fill('Edited while browsing');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Edited while browsing');
   await editor(page).getByRole('combobox', { name: 'Person name', exact: true }).fill('Unsubmitted person');
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await expect(editor(page).getByRole('combobox', { name: 'Person name', exact: true })).toHaveValue('');
   await expect(position(page)).toHaveText('2 / 3');
   await navigate(page, 'previous');
-  await expect(editor(page).locator('textarea')).toHaveValue('Edited while browsing');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Edited while browsing');
   await expect.poll(async () => (await stored(page, 3)).description).toBe('Edited while browsing');
   expect((await stored(page, 2)).description).toBe('Navigation memory 2');
   expect((await stored(page, 2)).tags).toEqual([]);
   expect((await stored(page, 2)).people).toEqual([]);
   await navigate(page, 'next');
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 1');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 1');
   await expect(next(page)).toBeDisabled();
   await editor(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.reload();
@@ -129,7 +129,7 @@ test('editor navigation keeps saved metadata and clears unsubmitted drafts betwe
 test('arrow keys edit fields without navigating and still navigate outside fields', async ({ page }) => {
   await seed(page);
   await open(page, 2);
-  const description = editor(page).locator('textarea');
+  const description = editor(page).getByRole('textbox', { name: 'Description', exact: true });
   await description.focus();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowLeft');
@@ -145,10 +145,10 @@ test('arrow keys edit fields without navigating and still navigate outside field
   await expect(position(page)).toHaveText('2 / 3');
   await next(page).focus();
   await page.keyboard.press('ArrowRight');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 1');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 1');
   await previous(page).focus();
   await page.keyboard.press('ArrowLeft');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
 });
 
 test('both modes navigate only the filtered gallery and keep the current position when switching modes', async ({ page }) => {
@@ -165,10 +165,10 @@ test('both modes navigate only the filtered gallery and keep the current positio
   await expect(next(page)).toBeDisabled();
   await expect(page.getByRole('img', { name: 'Navigation memory 1', exact: true }).last()).toBeVisible();
   await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 1');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 1');
   await expect(position(page)).toHaveText('2 / 2');
   await navigate(page, 'previous');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 3');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 3');
   await expect(previous(page)).toBeDisabled();
   await editor(page).getByRole('button', { name: 'View mode', exact: true }).click();
   await expect(position(page)).toHaveText('1 / 2');
@@ -183,21 +183,21 @@ test('edits do not reorder the open photo sequence or remove the current photo m
   await editor(page).getByRole('combobox', { name: 'Date Taken month', exact: true }).selectOption('1');
   await editor(page).getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('1');
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await navigate(page, 'previous');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 3');
-  await editor(page).locator('textarea').fill('Edited outside search results');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 3');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Edited outside search results');
   await expect(position(page)).toHaveText('1 / 3');
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await navigate(page, 'previous');
-  await expect(editor(page).locator('textarea')).toHaveValue('Edited outside search results');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Edited outside search results');
   await editor(page).getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Edited outside search results', exact: true })).toHaveCount(0);
   await open(page, 2);
   await expect(position(page)).toHaveText('1 / 2');
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 1');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 1');
 });
 
 test('a delayed save failure belongs to the edited photo when navigating away and back', async ({ page }) => {
@@ -212,15 +212,15 @@ test('a delayed save failure belongs to the edited photo when navigating away an
       ? new Promise((resolve, reject) => { window.rejectNavigationSave = () => reject(new DOMException('Test save failure', 'QuotaExceededError')); })
       : savePhoto(photo);
   });
-  await editor(page).locator('textarea').fill('Unsaved change on photo 3');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Unsaved change on photo 3');
   await page.waitForFunction(() => Boolean(window.rejectNavigationSave));
   await navigate(page, 'next');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await page.evaluate(() => window.rejectNavigationSave());
   await expect(editor(page).getByRole('alert')).toHaveCount(0);
   await navigate(page, 'previous');
   await expect(editor(page).getByRole('alert')).toContainText('Changes could not be saved');
-  await expect(editor(page).locator('textarea')).toHaveValue('Unsaved change on photo 3');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Unsaved change on photo 3');
 });
 
 test('pending deletion disables navigation and keeps central edit mode after completion', async ({ page }) => {
@@ -243,7 +243,7 @@ test('pending deletion disables navigation and keeps central edit mode after com
   await expect(editor(page).getByRole('button', { name: 'View mode', exact: true })).toBeDisabled();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowLeft');
-  await expect(editor(page).locator('textarea')).toHaveValue('Navigation memory 2');
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');
   await page.evaluate(() => window.releaseNavigationDeletion());
   await expect(editor(page)).toHaveCount(0);
   await expect(mode(page)).toBeChecked();

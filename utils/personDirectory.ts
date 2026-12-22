@@ -1,5 +1,6 @@
 import type { FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
-import { getFamilyMaidenNames, getPhotoDescriptionPeople, lifeYears, normalizePersonName, personLabel, personNameKey } from './people';
+import { getFamilyMaidenNames, getPhotoDescriptionPeople, isUnconfirmedPerson, lifeYears, normalizePersonName, personLabel, personNameKey } from './people';
+export { isUnconfirmedPerson } from './people';
 import { getFamilyRelationshipLabels } from './familyRelationships';
 
 /**
@@ -9,7 +10,7 @@ import { getFamilyRelationshipLabels } from './familyRelationships';
  * Everything that lists, counts or filters people works with person keys: `id:<tree id>` for
  * someone in the tree, `name:<name>` for a name that is only used on photos.
  */
-export type TaggedPhoto = Pick<Photo, 'people' | 'faceTags' | 'personIds' | 'taggedAt'>;
+export type TaggedPhoto = Pick<Photo, 'people' | 'faceTags' | 'personIds' | 'taggedAt' | 'unconfirmed'>;
 export interface PeopleIndex { byId: Map<string, FamilyTreePerson>; byName: Map<string, FamilyTreePerson[]> }
 export interface PhotoPerson { key: string; name: string; personId?: string }
 export interface PersonChoice { name: string; personId?: string }
@@ -56,6 +57,12 @@ export const resolvePhotoPeople = (photo: TaggedPhoto, index: PeopleIndex): Phot
   return [...result.values()];
 };
 
+export const setUnconfirmedPerson = <T extends Pick<Photo, 'unconfirmed'>>(photo: T, person: PersonChoice, unconfirmed: boolean): T => {
+  if (isUnconfirmedPerson(photo, person) === unconfirmed) return photo;
+  const others = (photo.unconfirmed?.people || []).filter(entry => !isUnconfirmedPerson({ unconfirmed: { people: [entry] } }, person));
+  return { ...photo, unconfirmed: { ...photo.unconfirmed, people: unconfirmed ? [...others, { name: person.name, ...(person.personId ? { personId: person.personId } : {}) }] : others } };
+};
+
 /** Puts someone on the photo and notes when, for "recently used". */
 export const addPhotoPerson = <T extends TaggedPhoto>(photo: T, choice: PersonChoice, now = Date.now()): T => {
   const people = photo.people || [];
@@ -78,7 +85,7 @@ export const removePhotoPerson = <T extends TaggedPhoto>(photo: T, key: string, 
     faceTags: (photo.faceTags || []).filter(tag => resolveFaceTag(tag, photo, index).key !== key && (namesakes || personNameKey(tag.name) !== sameName)) };
   if (photo.personIds && person.personId) next.personIds = photo.personIds.filter(id => id !== person.personId);
   if (photo.taggedAt) { next.taggedAt = { ...photo.taggedAt }; delete next.taggedAt[key]; }
-  return next;
+  return setUnconfirmedPerson(next, person, false);
 };
 
 /**
@@ -126,8 +133,13 @@ export const relinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[])
       return name === tag.name && !link ? tag : { ...tag, name, ...(link ? { personId } : {}) };
     });
     const missing = affected.map(person => person.personId!).filter(id => shared.has(id) && !photo.personIds?.includes(id));
+    // The marks follow the person, also when they are renamed later.
+    let unconfirmed = photo.unconfirmed;
+    for (const person of affected) if (isUnconfirmedPerson({ unconfirmed }, person)) {
+      unconfirmed = setUnconfirmedPerson(setUnconfirmedPerson({ unconfirmed }, person, false), { name: renamed.get(person.personId!) || person.name, personId: person.personId }, true).unconfirmed;
+    }
     if (!newNames.size && !missing.length && faceTags.every((tag, position) => tag === photo.faceTags[position])) return photo;
-    return { ...photo, people, faceTags, ...(missing.length ? { personIds: [...(photo.personIds || []), ...missing] } : {}) };
+    return { ...photo, people, faceTags, ...(unconfirmed ? { unconfirmed } : {}), ...(missing.length ? { personIds: [...(photo.personIds || []), ...missing] } : {}) };
   };
   return Object.assign(relink, { needed: renamed.size > 0 || newlyShared });
 };
@@ -218,7 +230,7 @@ export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo
  * Face tags and wording for an AI caption: each person's own preferred name. Two people with one
  * name on the same photo are sent under their preferred names, so neither gets the other's.
  */
-export const captionContext = (photo: TaggedPhoto, index: PeopleIndex): { faceTags: FaceTag[]; people: PhotoDescriptionPerson[] } => {
+export const captionContext = (photo: TaggedPhoto, index: PeopleIndex): { faceTags: FaceTag[]; people: PhotoDescriptionPerson[]; unconfirmedPeople: string[] } => {
   const everyone = resolvePhotoPeople(photo, index);
   const names = everyone.map(person => personNameKey(person.name));
   const treePerson = (person: PhotoPerson) => person.personId ? index.byId.get(person.personId) : undefined;
@@ -229,5 +241,7 @@ export const captionContext = (photo: TaggedPhoto, index: PeopleIndex): { faceTa
     return name ? { ...tag, name } : tag;
   });
   const described = everyone.filter(person => !wording.has(person.key)).map(treePerson).filter((person): person is FamilyTreePerson => Boolean(person));
-  return { faceTags, people: getPhotoDescriptionPeople({ people: everyone.map(person => wording.get(person.key) || person.name), faceTags }, described) };
+  const unconfirmedPeople = everyone.filter(person => isUnconfirmedPerson(photo, person))
+    .map(person => wording.get(person.key) || normalizePersonName(treePerson(person)?.descriptionName || '') || person.name);
+  return { faceTags, unconfirmedPeople, people: getPhotoDescriptionPeople({ people: everyone.map(person => wording.get(person.key) || person.name), faceTags }, described) };
 };

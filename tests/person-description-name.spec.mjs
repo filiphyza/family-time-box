@@ -176,7 +176,7 @@ test('Auto-Analyze sends selected-photo reference names and keeps them on availa
   });
   const editor = await openPhotoEditor(page);
   await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
-  await expect(editor.locator('textarea')).toHaveValue('Grandma Anna and Grandpa John are in the garden.');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Grandma Anna and Grandpa John are in the garden.');
   expect(requests).toHaveLength(2);
   const context = requestContext(requests[0]);
   expect(context.taggedPeople).toEqual([
@@ -205,11 +205,11 @@ test('Auto-Analyze preserves a description edited while the request is pending',
   await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
   await expect.poll(() => Boolean(pending)).toBe(true);
   expect(requestContext(pending.request().postDataJSON()).namedPeople[0].name).toBe('Grandma Anna');
-  await editor.locator('textarea').fill('My manually edited caption.');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('My manually edited caption.');
   await expect.poll(async () => (await stored(page)).photos[0].description).toBe('My manually edited caption.');
   await pending.fulfill({ contentType: 'application/json', body: JSON.stringify(geminiReply('Grandma Anna is in the garden.')) });
   await expect(editor.getByRole('button', { name: 'Auto-Analyze', exact: true })).toBeEnabled();
-  await expect(editor.locator('textarea')).toHaveValue('My manually edited caption.');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('My manually edited caption.');
   expect((await stored(page)).photos[0].description).toBe('My manually edited caption.');
 });
 
@@ -224,7 +224,7 @@ test('Auto-Analyze applies the preferred description name even when Gemini retur
   }));
   const editor = await openPhotoEditor(page);
   await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
-  await expect(editor.locator('textarea')).toHaveValue("Grandma Anna's portrait is set in a garden.");
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue("Grandma Anna's portrait is set in a garden.");
   await expect.poll(async () => (await stored(page)).photos[0].description).toBe("Grandma Anna's portrait is set in a garden.");
   const state = await stored(page);
   expect(state.photos[0].people).toEqual(['Anna Smith']);
@@ -286,7 +286,7 @@ test('Auto-Analyze uses a natural date in the request and saved caption without 
   });
   const editor = await openPhotoEditor(page);
   await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
-  await expect(editor.locator('textarea')).toHaveValue('Grandma Anna is at home on January 1, 2008.');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Grandma Anna is at home on January 1, 2008.');
   expect(requestContext(request).date).toBe('January 1, 2008');
   expect(JSON.stringify(request.contents)).not.toContain('2008-01-01');
   expect(JSON.stringify(request.systemInstruction)).toContain('never copy an ISO date');

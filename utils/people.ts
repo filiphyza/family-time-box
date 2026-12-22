@@ -15,6 +15,12 @@ export const collectArchivePeople = (photos: Pick<Photo, 'people' | 'faceTags'>[
   return [...names.values()].sort((a, b) => a.localeCompare(b));
 };
 
+const isEntryOf = (entry: { name: string; personId?: string }, person: { name: string; personId?: string }) => entry.personId && person.personId ? entry.personId === person.personId
+  : personNameKey(entry.name) === personNameKey(person.name);
+/** Whether the family marked this person on the photo as a guess. */
+export const isUnconfirmedPerson = (photo: Pick<Photo, 'unconfirmed'>, person: { name: string; personId?: string }): boolean =>
+  (photo.unconfirmed?.people || []).some(entry => isEntryOf(entry, person));
+
 const yearOf = (value?: string) => /^\d{4}/.exec(value || '')?.[0] || '';
 
 /** Years of birth and death as shown after every name: "(1890 - 1962)", "(1989 - )", "(? - 1944)", or nothing. */

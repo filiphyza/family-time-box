@@ -6,13 +6,11 @@ import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
-import { isGeminiConfigured, hasBuiltInGeminiKey, getPersonalGeminiKey, setPersonalGeminiKey } from '../services/geminiService';
+import { aiKeySource, getAiKey, getEnteredAiKey, getSharedAiSettings, setBrowserAiKey, type AiKeyName, type SharedAiSettings } from '../services/aiKeys';
 import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
 import { CLAUDE_MODELS } from '../services/claudeModels.mjs';
-import { isClaudeConfigured, hasBuiltInClaudeKey, getPersonalClaudeKey, setPersonalClaudeKey } from '../services/claudeService';
 import { getCaptionProvider, setCaptionProvider, type CaptionProvider, getRestorationProvider, setRestorationProvider, type RestorationProvider } from '../services/aiProvider';
-import { isFalConfigured, hasBuiltInFalKey, getPersonalFalKey, setPersonalFalKey } from '../services/fluxService';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 
 /** A two-or-more option provider choice drawn as segmented radio buttons. */
@@ -33,40 +31,44 @@ function ProviderSwitch<T extends string>({ labelledBy, options, value, onChange
 
 interface ApiKeyFieldProps {
   id: string;
+  name: AiKeyName;
   label: string;
-  present: boolean;
-  builtIn: boolean;
-  value: string;
-  onChange: (value: string) => void;
-  onSave: () => void;
+  busy: boolean;
+  onSave: (name: AiKeyName, value: string) => void;
   help: string;
   linkHref: string;
   linkText: string;
   t: (typeof translations)['en'];
 }
 
-/** One provider key: its label with a status dot, and (unless built in) the field to paste it. */
-const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, label, present, builtIn, value, onChange, onSave, help, linkHref, linkText, t }) => (
-  <div className="space-y-2">
+/** One provider key: its label with a status dot, the field to paste it, and which devices it works on. */
+const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave, help, linkHref, linkText, t }) => {
+  const [value, setValue] = useState(getEnteredAiKey(name));
+  const source = aiKeySource(name), present = source !== 'none', cloud = getSharedAiSettings() !== null;
+  return <div className="space-y-2">
     <div className="flex items-center justify-between gap-3">
-      <label htmlFor={builtIn ? undefined : id} className="text-sm text-slate-300">{label}</label>
+      <label htmlFor={id} className="text-sm text-slate-300">{label}</label>
       <span className={`flex items-center gap-2 text-xs font-medium ${present ? 'text-emerald-400' : 'text-red-400'}`}>
         <span className={`h-2.5 w-2.5 rounded-full ${present ? 'bg-emerald-500' : 'bg-red-500'}`} aria-hidden="true" />
         {present ? t.connected : t.disconnected}
       </span>
     </div>
-    {!builtIn && (<>
       <div className="flex gap-2">
         <input id={id} type="password" autoComplete="off" spellCheck={false}
-          value={value} onChange={event => onChange(event.target.value)}
+          value={value} onChange={event => setValue(event.target.value)}
           className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-sepia-500 focus:outline-none" />
-        <button type="button" onClick={onSave} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600">{t.save}</button>
+        <button type="button" disabled={busy} onClick={() => onSave(name, value)} className="rounded-lg bg-sepia-700 px-4 py-2 text-sm font-medium text-on-action hover:bg-sepia-600 disabled:opacity-50">{t.save}</button>
       </div>
+      {source === 'shared' && <p className="text-xs leading-relaxed text-slate-400">{t.keyShared}</p>}
+      {cloud && (source === 'browser' || source === 'build') && <div className="space-y-2 rounded border border-oxblood bg-paper p-3">
+        <p className="text-sm font-semibold text-ink">{t.keyOnlyHere}</p>
+        <button type="button" disabled={busy} onClick={() => onSave(name, getAiKey(name))} className="min-h-[36px] rounded bg-action px-3 text-sm font-semibold text-on-action hover:bg-action-hover disabled:opacity-50">{t.keyShare}</button>
+        <p className="text-xs leading-relaxed text-ink-soft">{t.keyShareHelp}</p>
+      </div>}
       <p className="text-xs leading-relaxed text-slate-500">{help}{' '}
         <a href={linkHref} target="_blank" rel="noreferrer" className="text-sepia-400 underline">{linkText}</a></p>
-    </>)}
-  </div>
-);
+  </div>;
+};
 
 interface SettingsModalProps {
   currentLanguage: Language;
@@ -96,41 +98,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
       settings.storageType === 'filesystem' && storageService.isFileSystemConnected()
   );
 
-  const [geminiKey, setGeminiKey] = useState<string>(getPersonalGeminiKey());
-  const [apiKeyPresent, setApiKeyPresent] = useState<boolean>(isGeminiConfigured());
-  const saveGeminiKey = () => {
-    setPersonalGeminiKey(geminiKey);
-    setApiKeyPresent(isGeminiConfigured());
+  // In the cloud archive, keys and choices go to all its devices; otherwise they stay in this browser.
+  const [savingAi, setSavingAi] = useState(false);
+  const [aiSaveFailed, setAiSaveFailed] = useState(false);
+  const shareAiSettings = async (change: Partial<SharedAiSettings>): Promise<boolean> => {
+    const shared = getSharedAiSettings();
+    if (!shared) return false;
+    setSavingAi(true); setAiSaveFailed(false);
+    try { await storageService.saveSharedAiSettings({ ...shared, ...change }); return true; }
+    catch (error) { console.error('Could not save the shared AI settings', error); setAiSaveFailed(true); return false; }
+    finally { setSavingAi(false); }
+  };
+  const saveAiKey = async (name: AiKeyName, value: string) => {
+    const shared = getSharedAiSettings();
+    if (shared) {
+      // The choice of provider goes with the key, or another device would ask for a different one.
+      if (!await shareAiSettings({ keys: { ...shared.keys, [name]: value.trim() }, captionProvider: getCaptionProvider(), restorationProvider: getRestorationProvider() })) return;
+      setBrowserAiKey(name, '');
+    } else setBrowserAiKey(name, value);
     setSaveStatus(t.configSaved);
     setTimeout(() => setSaveStatus(''), 2000);
   };
+  const keyField = { busy: savingAi, onSave: saveAiKey, t };
+  const apiKeyPresent = aiKeySource('gemini') !== 'none';
 
   const [restorationProvider, setRestorationProviderState] = useState<RestorationProvider>(getRestorationProvider());
-  const chooseRestorationProvider = (provider: RestorationProvider) => { setRestorationProvider(provider); setRestorationProviderState(provider); };
-  const [falKey, setFalKey] = useState<string>(getPersonalFalKey());
-  const [falKeyPresent, setFalKeyPresent] = useState<boolean>(isFalConfigured());
-  const saveFalKey = () => {
-    setPersonalFalKey(falKey);
-    setFalKeyPresent(isFalConfigured());
-    setSaveStatus(t.configSaved);
-    setTimeout(() => setSaveStatus(''), 2000);
+  const chooseRestorationProvider = async (provider: RestorationProvider) => {
+    if (getSharedAiSettings() && !await shareAiSettings({ restorationProvider: provider })) return;
+    setRestorationProvider(provider); setRestorationProviderState(provider);
   };
 
   const [captionProvider, setCaptionProviderState] = useState<CaptionProvider>(getCaptionProvider());
-  const chooseCaptionProvider = (provider: CaptionProvider) => { setCaptionProvider(provider); setCaptionProviderState(provider); };
-  const [claudeKey, setClaudeKey] = useState<string>(getPersonalClaudeKey());
-  const [claudeKeyPresent, setClaudeKeyPresent] = useState<boolean>(isClaudeConfigured());
-  const saveClaudeKey = () => {
-    setPersonalClaudeKey(claudeKey);
-    setClaudeKeyPresent(isClaudeConfigured());
-    setSaveStatus(t.configSaved);
-    setTimeout(() => setSaveStatus(''), 2000);
+  const chooseCaptionProvider = async (provider: CaptionProvider) => {
+    if (getSharedAiSettings() && !await shareAiSettings({ captionProvider: provider })) return;
+    setCaptionProvider(provider); setCaptionProviderState(provider);
   };
 
   // Shown once: in the first block whose chosen provider is Gemini.
   const geminiKeyField = (<>
-    <ApiKeyField id="personal-gemini-key" label={t.geminiKeyLabel} present={apiKeyPresent} builtIn={hasBuiltInGeminiKey()}
-      value={geminiKey} onChange={setGeminiKey} onSave={saveGeminiKey} t={t}
+    <ApiKeyField id="personal-gemini-key" name="gemini" label={t.geminiKeyLabel} {...keyField}
       help={t.geminiKeyHelp} linkHref="https://aistudio.google.com/apikey" linkText="aistudio.google.com/apikey" />
     <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
   </>);
@@ -225,6 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                         <Cpu size={18} className="text-sepia-400" aria-hidden="true" />
                         {t.apiStatusLabel}
                     </p>
+                    {aiSaveFailed && <p role="alert" className="text-sm text-oxblood">{t.keyShareFailed}</p>}
 
                     <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
                         <div>
@@ -237,8 +244,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                             {t.modelLabel}: {restorationProvider === 'flux' ? `FLUX.1 Kontext [pro] (fal.ai) · ${t.fluxAspectNote}` : 'Nano Banana 3 · 2K'}
                         </p>
                         {restorationProvider === 'gemini' ? geminiKeyField : (<>
-                          <ApiKeyField id="personal-fal-key" label={t.falKeyLabel} present={falKeyPresent} builtIn={hasBuiltInFalKey()}
-                            value={falKey} onChange={setFalKey} onSave={saveFalKey} t={t}
+                          <ApiKeyField id="personal-fal-key" name="fal" label={t.falKeyLabel} {...keyField}
                             help={t.falKeyHelp} linkHref="https://fal.ai/dashboard/keys" linkText="fal.ai/dashboard/keys" />
                           <a href="https://fal.ai/dashboard/usage-billing" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
                         </>)}
@@ -255,8 +261,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                             {t.modelLabel}: {captionProvider === 'claude' ? CLAUDE_MODELS.analysis : `${GEMINI_MODELS.analysis} (${t.fallbackLabel} ${GEMINI_MODELS.analysisFallback})`}
                         </p>
                         {captionProvider === 'claude' ? (<>
-                          <ApiKeyField id="personal-claude-key" label={t.claudeKeyLabel} present={claudeKeyPresent} builtIn={hasBuiltInClaudeKey()}
-                            value={claudeKey} onChange={setClaudeKey} onSave={saveClaudeKey} t={t}
+                          <ApiKeyField id="personal-claude-key" name="claude" label={t.claudeKeyLabel} {...keyField}
                             help={t.claudeKeyHelp} linkHref="https://platform.claude.com/settings/keys" linkText="platform.claude.com" />
                           <a href="https://platform.claude.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
                         </>) : restorationProvider === 'gemini' ? (

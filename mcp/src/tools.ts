@@ -31,6 +31,7 @@ Reading is free. Changes are only ever suggestions: the suggest_* tools add prop
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
+- "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
 - Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
 - Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
 - Prefer thumbnails in view_photo; ask for "original" only when detail matters.`;

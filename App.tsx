@@ -156,8 +156,8 @@ const App: React.FC = () => {
         } else setCloudEmail(null);
         setCloudGate(null);
 
-        const [photoResult, treeResult, suggestionResult] = await Promise.allSettled([
-          storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(),
+        const [photoResult, treeResult, suggestionResult, aiSettingsResult] = await Promise.allSettled([
+          storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(), storageService.loadSharedAiSettings(),
         ]);
         if (version !== loadVersion.current) return;
         if (photoResult.status === 'fulfilled') {
@@ -177,6 +177,8 @@ const App: React.FC = () => {
         }
         if (treeResult.status === 'fulfilled') setFamilyTree(treeResult.value);
         else { setTreeLoadError(true); console.error('Failed to load family tree', treeResult.reason); }
+        // Without the shared AI keys everything but captions and restoration still works.
+        if (aiSettingsResult.status === 'rejected') console.error('Failed to load the shared AI settings', aiSettingsResult.reason);
         // Suggestions are optional: failing to read them must not hide the tree.
         if (suggestionResult.status === 'fulfilled') setTreeSuggestions(suggestionResult.value.suggestions);
         else console.error('Failed to load family tree suggestions', suggestionResult.reason);
@@ -450,7 +452,7 @@ const App: React.FC = () => {
 
     if (filters.searchTerm.trim()) {
       const matches = searchMatcher(filters.searchTerm);
-      result = result.filter(p => matches(p.description, p.location, ...collectArchivePeople([p])));
+      result = result.filter(p => matches(p.description, p.notes, p.location, ...collectArchivePeople([p])));
     }
 
     // Several people or places: a photo matches when it has any of them.

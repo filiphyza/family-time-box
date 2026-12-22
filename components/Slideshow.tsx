@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize, Minimize, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tags, Users, X, MapPin } from 'lucide-react';
-import { resolveFaceTag, type PeopleDirectory } from '../utils/personDirectory';
+import { isUnconfirmedPerson, resolveFaceTag, type PeopleDirectory } from '../utils/personDirectory';
 import { hasThumbnail } from '../utils/thumbnails';
 import { screenImage } from '../utils/screenImage';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
-import { formatPartialDate } from '../utils/partialDates';
+import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 
 /** Seconds each photo stays on screen while playing, unless Settings says otherwise. */
 export const DEFAULT_SLIDE_SECONDS = 10;
@@ -240,11 +240,11 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, directory, languag
 
   const caption = useMemo(() => {
     if (!photo) return null;
-    const date = photo.dateOfPhoto ? formatPartialDate(photo.dateOfPhoto, language) : '';
+    const date = photo.dateOfPhoto ? markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date) : '';
     // People named on the photo without a face position are listed under the caption instead.
     const placed = new Set((photo.faceTags || []).map(tag => resolveFaceTag(tag, photo, directory.index).key));
-    const unplaced = directory.onPhoto(photo).filter(person => !placed.has(person.key)).map(directory.label);
-    return { facts: [photo.location?.trim(), date].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
+    const unplaced = directory.onPhoto(photo).filter(person => !placed.has(person.key)).map(person => markUnconfirmed(directory.label(person), isUnconfirmedPerson(photo, person)));
+    return { facts: [markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location), date].filter(Boolean) as string[], description: photo.description?.trim(), unplaced };
   }, [photo, language, directory]);
 
   if (!photo) return null;
@@ -287,7 +287,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, directory, languag
             {photo.faceTags.map(tag => (
               <li key={tag.id} className="absolute flex -translate-x-1/2 flex-col items-center animate-[rk-fade_.3s_ease-out]" style={{ left: `${tag.x}%`, top: `${tag.y}%` }}>
                 <span aria-hidden="true" className="h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-on-plate bg-plate/40 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
-                <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{directory.tagLabel(tag, photo)}</span>
+                <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{markUnconfirmed(directory.tagLabel(tag, photo), isUnconfirmedPerson(photo, resolveFaceTag(tag, photo, directory.index)))}</span>
               </li>
             ))}
           </ul>

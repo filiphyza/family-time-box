@@ -21,7 +21,8 @@ const server = await createServer({ server: { middlewareMode: true }, appType: '
 try {
   const service = await server.ssrLoadModule('/services/claudeService.ts');
   const provider = await server.ssrLoadModule('/services/aiProvider.ts');
-  service.setPersonalClaudeKey('test-key');
+  const { setBrowserAiKey } = await server.ssrLoadModule('/services/aiKeys.ts');
+  setBrowserAiKey('claude', 'test-key');
   const input = 'data:image/png;base64,aGVsbG8=';
 
   let calls = 0;
@@ -62,7 +63,7 @@ try {
   await assert.rejects(service.analyzePhoto(input), /incomplete analysis/);
   console.log('PASS: incomplete model output cannot overwrite photo metadata.');
 
-  service.setPersonalClaudeKey('');
+  setBrowserAiKey('claude', '');
   await assert.rejects(service.analyzePhoto(input), /Claude API key/);
   console.log('PASS: a missing key fails before any request.');
 } finally {

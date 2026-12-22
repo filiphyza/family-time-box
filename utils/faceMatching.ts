@@ -1,5 +1,5 @@
 import type { FaceRecognitionIndex, FamilyTreePerson, Photo } from '../types';
-import { normalizePersonName, personNameKey } from './people';
+import { isUnconfirmedPerson, normalizePersonName, personNameKey } from './people';
 
 // Starting thresholds for reviewed suggestions, not calibrated probabilities.
 // Validate these against representative archive photos before changing them.
@@ -68,6 +68,8 @@ export const buildFaceReferences = (
       const person = (tag.personId ? byId.get(tag.personId) : undefined) || (chosen.length === 1 ? chosen[0] : undefined);
       // A legacy name cannot disambiguate two tree people with identical names.
       if (!person && namedPeople.length > 1) continue;
+      // A face the family is unsure about must not name other faces.
+      if (isUnconfirmedPerson(photo, { name: person?.name || tag.name, personId: person?.id })) continue;
       const name = normalizePersonName(person?.name || tag.name);
       if (!name) continue;
       result.push({ name, ...(person ? { personId: person.id } : {}), embedding: face.embedding, photoId: photo.id, faceId: face.id });

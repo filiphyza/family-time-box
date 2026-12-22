@@ -2,32 +2,20 @@ import Anthropic from '@anthropic-ai/sdk';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { CLAUDE_MODELS } from './claudeModels.mjs';
 import { prepareImage } from './imagePrep';
-import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type PhotoAnalysis } from './captionPrompt';
+import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type CaptionContext, type PhotoAnalysis } from './captionPrompt';
+import { getAiKey } from './aiKeys';
 
-// Like Gemini: the hosted site has no built-in key (anything in the bundle is public), so each
-// person can paste their own Claude Console key in Settings; it stays in this browser only.
-export const PERSONAL_CLAUDE_KEY = 'ancestry-lens-claude-key';
-const builtInApiKey = (): string => (import.meta.env.VITE_ANTHROPIC_API_KEY || '').trim();
-export const hasBuiltInClaudeKey = (): boolean => Boolean(builtInApiKey());
-export const getPersonalClaudeKey = (): string => {
-  try { return (localStorage.getItem(PERSONAL_CLAUDE_KEY) || '').trim(); } catch { return ''; }
-};
-export const setPersonalClaudeKey = (key: string): void => {
-  const value = key.trim();
-  if (value) localStorage.setItem(PERSONAL_CLAUDE_KEY, value);
-  else localStorage.removeItem(PERSONAL_CLAUDE_KEY);
-};
-const getApiKey = (): string => builtInApiKey() || getPersonalClaudeKey();
+const getApiKey = (): string => getAiKey('claude');
 export const isClaudeConfigured = (): boolean => Boolean(getApiKey());
 
 let client: Anthropic | undefined;
 let clientKey = '';
 const getClient = (): Anthropic => {
   const apiKey = getApiKey();
-  if (!apiKey) throw new Error('Add your Claude API key in Settings > General (or set ANTHROPIC_API_KEY in .env.local).');
+  if (!apiKey) throw new Error('Add your Claude API key in Settings > General.');
   if (!client || clientKey !== apiKey) {
-    // The key belongs to the person using this browser (same model as the Gemini key), so a
-    // direct browser call exposes it to nobody else.
+    // The key belongs to the archive's own people (same model as the Gemini key), so a direct
+    // browser call exposes it to nobody else.
     client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, timeout: 60_000, maxRetries: 1 });
     clientKey = apiKey;
   }
@@ -57,10 +45,11 @@ export const analyzePhoto = async (
   locationContext?: string,
   language: Language = 'en',
   descriptionPeople: PhotoDescriptionPerson[] = [],
+  context: CaptionContext = {},
 ): Promise<PhotoAnalysis> => {
   const anthropic = getClient();
   const photo = await prepareImage(await getImageDetails(image), { maxEdge: MAX_EDGE, acceptedTypes: CLAUDE_IMAGE_TYPES, providerName: 'Claude' });
-  const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople);
+  const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople, context);
   const response = await anthropic.beta.messages.create({
     model: CLAUDE_MODELS.analysis,
     max_tokens: 8000,
