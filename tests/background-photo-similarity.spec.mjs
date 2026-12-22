@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 
+// These tests work in the photo editor's AI panel, which is closed by default.
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('ancestry-lens-ai-panel', 'open')));
+
 const jobs = page => page.getByRole('dialog', { name: 'Jobs', exact: true });
 const similarity = page => jobs(page).getByRole('region', { name: 'Photo similarity', exact: true });
 const indexed = records => records.filter(photo => photo.similarityIndex);

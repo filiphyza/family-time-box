@@ -49,7 +49,9 @@ async function stored(page) {
 }
 async function edit(page) {
   await page.locator('#family-tree-details').getByRole('button', { name: 'Edit details', exact: true }).click();
-  return page.getByRole('form', { name: 'Edit details', exact: true });
+  const form = page.getByRole('form', { name: 'Edit details', exact: true });
+  await form.getByText('Name for AI descriptions', { exact: true }).click();
+  return form;
 }
 async function save(form) {
   await form.getByRole('button', { name: 'Save person', exact: true }).click();
@@ -66,11 +68,10 @@ for (const storageType of ['local', 'filesystem']) test(`preferred photo-descrip
   await expect(field).toHaveValue(''); await expect(field).toHaveAttribute('placeholder', 'Anna Smith');
   await expect(form.getByRole('note')).toContainText('Google Gemini, an external AI service');
   await expect(form.getByRole('note')).toContainText('Saving this field alone sends no AI request');
-  await expect(field).toHaveAccessibleDescription(/Auto-Analyze.*tagged people’s names.*Google Gemini/);
+  await expect(field).toHaveAccessibleDescription(/Describe with AI.*tagged people’s names.*Google Gemini/);
   await field.fill('  Grandma   Anna  '); await save(form);
   await expect(page.locator('.ft-life-dates')).toContainText('Name in photo descriptions');
   await expect(page.locator('.ft-life-dates')).toContainText('Grandma Anna');
-  await expect(page.locator('#family-tree-details').getByRole('note')).toContainText('Google Gemini');
   await expect(page.getByRole('button', { name: 'Select Anna Smith', exact: true }).locator('strong')).toHaveText('Anna Smith');
   let state = await stored(page);
   expect(state.tree.people[0]).toMatchObject({ name: 'Anna Smith', firstName: 'Anna', lastName: 'Smith', descriptionName: 'Grandma Anna', maidenName: 'Jones', birthDate: '1940', avatarPhotoId: 'portrait' });
@@ -118,6 +119,7 @@ test('the optional reference field works in the mobile Slovak drawer', async ({ 
   await page.getByRole('button', { name: 'Vybrať Anna Smith', exact: true }).click();
   const drawer = page.locator('#family-tree-details');
   await drawer.getByRole('button', { name: 'Upraviť údaje', exact: true }).click();
+  await drawer.getByText('Meno pre popisy od AI', { exact: true }).click();
   const referenceField = drawer.getByRole('textbox', { name: 'Meno v popisoch fotografií', exact: true });
   await expect(referenceField).toHaveAccessibleDescription(/Google Gemini/);
   await expect(drawer.getByRole('note')).toContainText('externej službe umelej inteligencie');
@@ -155,7 +157,7 @@ async function openPhotoEditor(page) {
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }
 
-test('Auto-Analyze sends selected-photo reference names and keeps them on availability fallback', async ({ page }) => {
+test('Describe with AI sends selected-photo reference names and keeps them on availability fallback', async ({ page }) => {
   await seed(page);
   const form = await edit(page);
   await form.getByRole('textbox', { name: 'Name in photo descriptions', exact: true }).fill('Grandma Anna'); await save(form);
@@ -175,7 +177,7 @@ test('Auto-Analyze sends selected-photo reference names and keeps them on availa
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(geminiReply('Grandma Anna and Grandpa John are in the garden.')) });
   });
   const editor = await openPhotoEditor(page);
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Grandma Anna and Grandpa John are in the garden.');
   expect(requests).toHaveLength(2);
   const context = requestContext(requests[0]);
@@ -195,25 +197,25 @@ test('Auto-Analyze sends selected-photo reference names and keeps them on availa
   expect(state.tree.people.find(person => person.id === 'anna').name).toBe('Anna Smith');
 });
 
-test('Auto-Analyze preserves a description edited while the request is pending', async ({ page }) => {
+test('Describe with AI preserves a description edited while the request is pending', async ({ page }) => {
   await seed(page);
   const form = await edit(page);
   await form.getByRole('textbox', { name: 'Name in photo descriptions', exact: true }).fill('Grandma Anna'); await save(form);
   let pending;
   await page.route('https://generativelanguage.googleapis.com/**', route => { pending = route; });
   const editor = await openPhotoEditor(page);
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect.poll(() => Boolean(pending)).toBe(true);
   expect(requestContext(pending.request().postDataJSON()).namedPeople[0].name).toBe('Grandma Anna');
   await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('My manually edited caption.');
   await expect.poll(async () => (await stored(page)).photos[0].description).toBe('My manually edited caption.');
   await pending.fulfill({ contentType: 'application/json', body: JSON.stringify(geminiReply('Grandma Anna is in the garden.')) });
-  await expect(editor.getByRole('button', { name: 'Auto-Analyze', exact: true })).toBeEnabled();
+  await expect(editor.getByRole('button', { name: 'Describe with AI', exact: true })).toBeEnabled();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('My manually edited caption.');
   expect((await stored(page)).photos[0].description).toBe('My manually edited caption.');
 });
 
-test('Auto-Analyze applies the preferred description name even when Gemini returns the archive name', async ({ page }) => {
+test('Describe with AI applies the preferred description name even when Gemini returns the archive name', async ({ page }) => {
   await seed(page);
   const form = await edit(page);
   await form.getByRole('textbox', { name: 'Name in photo descriptions', exact: true }).fill('Grandma Anna');
@@ -223,7 +225,7 @@ test('Auto-Analyze applies the preferred description name even when Gemini retur
     body: JSON.stringify(geminiReply("Anna Smith's portrait is set in a garden.")),
   }));
   const editor = await openPhotoEditor(page);
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue("Grandma Anna's portrait is set in a garden.");
   await expect.poll(async () => (await stored(page)).photos[0].description).toBe("Grandma Anna's portrait is set in a garden.");
   const state = await stored(page);
@@ -268,7 +270,7 @@ for (const { title, description, people, expected } of [
   expect(JSON.stringify(people)).toBe(before);
 });
 
-test('Auto-Analyze uses a natural date in the request and saved caption without changing metadata', async ({ page }) => {
+test('Describe with AI uses a natural date in the request and saved caption without changing metadata', async ({ page }) => {
   await seed(page);
   const form = await edit(page);
   await form.getByRole('textbox', { name: 'Name in photo descriptions', exact: true }).fill('Grandma Anna');
@@ -285,7 +287,7 @@ test('Auto-Analyze uses a natural date in the request and saved caption without 
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(geminiReply('Anna Smith is at home on 2008-01-01.')) });
   });
   const editor = await openPhotoEditor(page);
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Grandma Anna is at home on January 1, 2008.');
   expect(requestContext(request).date).toBe('January 1, 2008');
   expect(JSON.stringify(request.contents)).not.toContain('2008-01-01');

@@ -1,5 +1,5 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Pencil, Save, Trash2, Info, X } from 'lucide-react';
+import { Pencil, Save, Trash2, Info, Sparkles, X } from 'lucide-react';
 import type { FamilyTreePerson, Language } from '../types';
 import { getPersonLocations, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { partialDateDraft, serializePartialDate, formatPartialDate, type PartialDateDraft, type DatePrecision } from '../utils/partialDates';
@@ -56,7 +56,6 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
       {person.birthDate && <div><dt>{t.treeBirthDate}</dt><dd>{formatPartialDate(person.birthDate, language)}</dd></div>}
       {person.deathDate && <div><dt>{t.treeDeathDate}</dt><dd>{formatPartialDate(person.deathDate, language)}</dd></div>}
     </dl>}
-    {person.descriptionName && descriptionPrivacyNotice}
     <button ref={editButton} type="button" className="ft-action" onClick={open} disabled={disabled}><Pencil size={15} />{t.treeEditPerson}</button>
   </div>;
 
@@ -73,27 +72,26 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
     finally { lock.current = false; setSaving(false); }
   }}>
     <fieldset disabled={saving || disabled}>
+      <h3 className="ft-form-heading">{t.treeSectionName}</h3>
       <div className="ft-name-fields">
         <label className="ft-edit-label">{t.treeFirstName}<input ref={nameInput} type="text" required value={firstName} onChange={event => setFirstName(event.target.value)} autoComplete="given-name" /></label>
         <label className="ft-edit-label">{t.treeLastName}<input type="text" value={lastName} onChange={event => setLastName(event.target.value)} autoComplete="family-name" /></label>
       </div>
-      <p className="ft-edit-help">{t.treeNameSync}</p>
-      <label className="ft-edit-label ft-description-name-field">{t.treeDescriptionName}
-        <input type="text" aria-describedby={`${descriptionHelpId} ${descriptionPrivacyId}`} value={descriptionName} placeholder={person.name} onChange={event => setDescriptionName(event.target.value)} autoComplete="off" />
-      </label>
-      <p id={descriptionHelpId} className="ft-edit-help">{t.treeDescriptionNameHelp}</p>
-      {descriptionPrivacyNotice}
       <label className="ft-edit-label ft-maiden-field">{t.treeMaidenName}
         <input type="text" value={inheritMaidenName ? maidenNameInfo.inheritedValue : maidenName} onChange={event => { setMaidenName(event.target.value); setInheritMaidenName(false); }} autoComplete="off" />
       </label>
       {inheritMaidenName ? <p className="ft-edit-help">{maidenNameInfo.fatherName && maidenNameInfo.inheritedValue ? t.treeMaidenFromFather.replace('{name}', maidenNameInfo.fatherName) : t.treeMaidenInherited}</p>
         : <button type="button" className="ft-inherit-maiden" onClick={() => setInheritMaidenName(true)}>{t.treeMaidenUseFather}</button>}
-
       <label className="ft-edit-label ft-person-title-field">{t.treeRelationshipTitles}
         <select value={relationshipGender} onChange={event => setRelationshipGender(event.target.value as FamilyTreePerson['relationshipGender'] | '')}>
           <option value="">{t.treeTitlesNeutral}</option><option value="male">{t.treeTitlesMale}</option><option value="female">{t.treeTitlesFemale}</option>
         </select>
       </label>
+      <p className="ft-edit-help">{t.treeNameSync}</p>
+
+      <h3 className="ft-form-heading">{t.treeSectionLife}</h3>
+      <PartialDateField label={t.treeBirthDate} value={birth} onChange={setBirth} language={language} />
+      <PartialDateField label={t.treeDeathDate} value={death} onChange={setDeath} language={language} />
       <fieldset className="ft-locations">
         <legend>{t.treeLocations} <span>({t.treeOptional})</span></legend>
         {locations.map((location, index) => <div className="ft-location-row" key={index}>
@@ -104,8 +102,15 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
         </div>)}
         <button type="button" className="ft-action" onClick={() => setLocations(current => [...current, ''])}>{t.treeAddLocation}</button>
       </fieldset>
-      <PartialDateField label={t.treeBirthDate} value={birth} onChange={setBirth} language={language} />
-      <PartialDateField label={t.treeDeathDate} value={death} onChange={setDeath} language={language} />
+
+      <details className="ft-ai-details">
+        <summary><Sparkles size={15} aria-hidden="true" />{t.treeSectionAi}</summary>
+      <label className="ft-edit-label ft-description-name-field">{t.treeDescriptionName}
+        <input type="text" aria-describedby={`${descriptionHelpId} ${descriptionPrivacyId}`} value={descriptionName} placeholder={person.name} onChange={event => setDescriptionName(event.target.value)} autoComplete="off" />
+      </label>
+      <p id={descriptionHelpId} className="ft-edit-help">{t.treeDescriptionNameHelp}</p>
+      {descriptionPrivacyNotice}
+      </details>
     </fieldset>
     {error && <p role="alert" className="ft-error">{error}</p>}
     {saving && <p role="status" className="ft-edit-help">{t.treePersonSaving}</p>}

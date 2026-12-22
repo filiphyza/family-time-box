@@ -190,7 +190,7 @@ test('analysis from the old image cannot change metadata after replacement', asy
   const { editor, replacement } = await seed(page);
   let request;
   await page.route('https://generativelanguage.googleapis.com/**', route => { request = route; });
-  await editor.getByRole('button', { name: 'Auto-Analyze', exact: true }).click();
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect.poll(() => Boolean(request)).toBe(true);
   await expect(editor.getByRole('button', { name: 'Replace original', exact: true })).toBeDisabled();
   // Returning to the editor remounts it while the previous analysis is pending.

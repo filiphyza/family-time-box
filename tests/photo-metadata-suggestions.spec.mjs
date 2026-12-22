@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 
+// These tests work in the photo editor's AI panel, which is closed by default.
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('ancestry-lens-ai-panel', 'open')));
+
 async function seed(page, { folder = false, language = 'en', references = true } = {}) {
   await page.goto('/');
   await page.evaluate(async ({ folder, language, references }) => {

@@ -18,6 +18,7 @@ interface PhotoMetadataSuggestionsProps {
   getCurrentPhoto: (id: string) => Photo | undefined;
   onApply: (field: Field, value: string) => void;
   onJobChange: (job: PhotoSimilarityJob | null) => void;
+  onCountChange: (count: number) => void;
 }
 interface ComparisonState {
   identity: string;
@@ -33,7 +34,7 @@ const sourcePreview = (photo: Photo) => photo.thumbnailSource === 'original' && 
 const fieldValue = (photo: Photo, field: Field) => photo[field] || '';
 const locationKey = (value?: string) => (value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 
-export const PhotoMetadataSuggestions: React.FC<PhotoMetadataSuggestionsProps> = ({ photo, archivePhotos, language, disabled = false, getCurrentPhoto, onApply, onJobChange }) => {
+export const PhotoMetadataSuggestions: React.FC<PhotoMetadataSuggestionsProps> = ({ photo, archivePhotos, language, disabled = false, getCurrentPhoto, onApply, onJobChange, onCountChange }) => {
   const t = photoSuggestionTranslations[language];
   const titleId = useId();
   const references = confirmedMetadataReferences(archivePhotos).filter(item => item.id !== photo.id && (hasDate(item) || item.location?.trim()));
@@ -142,6 +143,8 @@ export const PhotoMetadataSuggestions: React.FC<PhotoMetadataSuggestionsProps> =
   const suggestions = useMemo(() => currentComparison
     ? buildMetadataSuggestions(photo, references, currentComparison.matches, currentComparison.method, { compared: currentComparison.compared, skipped: currentComparison.skipped })
     : null, [currentComparison, photo, archivePhotos]);
+  const suggestionCount = suggestions ? suggestions.dates.length + suggestions.locations.length : 0;
+  useEffect(() => { onCountChange(suggestionCount); }, [suggestionCount, onCountChange]);
   const hasSuggestions = Boolean(suggestions?.dates.length || suggestions?.locations.length);
   const currentDetailsSupported = currentComparison?.matches.some(match => {
     const source = references.find(item => item.id === match.photoId);

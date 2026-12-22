@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
-import { X, Wand2, ArrowLeftRight, Download, Eye, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
+import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
@@ -44,6 +44,12 @@ interface PhotoEditorProps {
   onShowFaceTagsChange: (show: boolean) => void;
 }
 
+const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
+  <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
+
+// Someone working through suggestions keeps the panel open from photo to photo.
+const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
+
 export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange }) => {
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -71,6 +77,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); }, [photo.id]);
 
   const t = translations[language];
+  const aiPanelId = useId();
+  const [aiOpen, setAiOpen] = useState(() => { try { return localStorage.getItem(AI_PANEL_KEY) === 'open'; } catch { return false; } });
+  const toggleAi = () => {
+    try { localStorage.setItem(AI_PANEL_KEY, aiOpen ? 'closed' : 'open'); } catch { /* Only a convenience. */ }
+    setAiOpen(!aiOpen);
+  };
+  const [similarCount, setSimilarCount] = useState(0);
   const locationListId = useId();
   const notesId = useId();
   const knownLocations = useMemo(() => collectArchiveLocations(archivePhotos), [archivePhotos]);
@@ -303,6 +316,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
   const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
   const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences) })) || [];
+  const suggestionCount = similarCount + faceSuggestions.filter(item => item.match).length;
   const matchLabel = (match: PersonChoice) => directory.label({ key: match.personId ? idKey(match.personId) : nameKey(match.name), name: match.name });
   const peopleOnPhoto = directory.onPhoto(photo);
   const hasFaceData = archivePhotos.some(item => Boolean(item.faceRecognition));
@@ -493,101 +507,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
 
-            {/* Actions */}
-            <div className="grid grid-cols-2 gap-3">
-                 <button 
-                    onClick={handleRestore}
-                    disabled={photo.isRestoring}
-                    type="button"
-                    className={`flex items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium transition-all ${
-                        photo.isRestoring 
-                        ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
-                        : 'bg-sepia-600 text-on-oxblood hover:bg-sepia-500'
-                    }`}
-                >
-                    {photo.isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
-                    {photo.restoredUrl ? t.reRestoreBtn : t.restoreBtn}
-                </button>
-                 <button 
-                    onClick={handleAutoAnalyze}
-                    disabled={isAnalyzing}
-                    type="button"
-                    className={`flex items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium border transition-all ${
-                        isAnalyzing
-                        ? 'bg-slate-700 text-slate-400 border-slate-600 cursor-wait'
-                        : 'bg-slate-700 text-slate-200 hover:bg-slate-600 border-slate-600'
-                    }`}
-                >
-                    {isAnalyzing ? <Loader2 className="animate-spin" size={18} /> : <Eye size={18} />}
-                    {isAnalyzing ? t.analyzing : t.analyzeBtn}
-                </button>
-            </div>
-
-            <RestoreInstructions
-              language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
-              notes={restoreNotes} onNotesChange={setRestoreNotes}
-              rotation={restoreRotation} onRotationChange={setRestoreRotation}
-              disabled={photo.isRestoring}
-            />
-
-            <section aria-label={t.faceRecognition} className="space-y-3 rounded border border-hairline shadow-float bg-slate-900/40 p-3">
-              <h3 className="text-sm font-semibold text-white">{t.faceRecognition}</h3>
-              <p className="text-xs text-slate-300">{t.recognitionHelp}</p>
-              <p className="text-xs text-slate-400">{t.recognitionStorage}</p>
-              <div className="flex items-center justify-between gap-2">
-                <button type="button" disabled={recognition.clearing} onClick={recognition.paused ? recognition.resume : recognition.pause} className="shrink-0 text-xs text-sepia-200 underline disabled:opacity-50">{recognition.paused ? t.resumeRecognition : t.pauseRecognition}</button>
-              </div>
-              {recognitionResult && <>
-                <p role="status" className="text-xs text-slate-300">{!faceReferences.length ? t.recognitionNoReferences : !faceSuggestions.some(item => item.match) ? t.recognitionNoMatches : t.recognitionReview}</p>
-                {faceSuggestions.map(({ face, match }, index) => <div key={face.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-800 p-2 text-xs">
-                  <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
-                    setViewOriginal(true); startTagging(); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
-                  }}>{t.detectedFace} {index + 1}{match ? ` · ${matchLabel(match)}` : ` · ${t.recognitionUnknown}`}</button>
-                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${matchLabel(match)}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
-                    const current = getCurrentPhoto(photo.id);
-                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match, { x: face.x + face.width / 2, y: face.y + face.height / 2 }); }
-                  }}>{t.confirmRecognition}</button>}
-                </div>)}
-              </>}
-              {hasFaceData && <button type="button" disabled={recognition.clearing} onClick={() => { void recognition.clear(); }} className="text-xs text-slate-400 underline hover:text-white disabled:opacity-50">{t.clearFaceData}</button>}
-            </section>
-
-            <div className="space-y-2">
-              <input
-                ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
-                aria-label={t.replaceOriginal} className="hidden" disabled={photo.isRestoring || isAnalyzing}
-                onChange={event => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  void handleReplaceOriginal(file);
-                }}
-              />
-              <button
-                type="button" onClick={() => replacementInputRef.current?.click()}
-                disabled={photo.isRestoring || isAnalyzing}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isReplacing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                {isReplacing ? t.replacingOriginal : t.replaceOriginal}
-              </button>
-              <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
-              {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
-            </div>
-
-            <div className="space-y-2">
-              <button
-                type="button" onClick={handleDelete} disabled={isDeleting || photo.isRestoring || isAnalyzing}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-red-800/70 px-3 py-2 text-sm font-medium text-red-300 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
-                {isDeleting ? t.deletingPhoto : t.deletePhoto}
-              </button>
-              {(photo.isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
-            </div>
-            <hr className="border-slate-700" />
-
             {hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
 
+            <EditorSection title={t.sectionWhenWhere}>
             {/* Date */}
             <div className={isAiMetadata(photo, 'dateOfPhoto') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
               <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date)} />
@@ -616,22 +538,28 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 {photo.location?.trim() && !isAiMetadata(photo, 'location') && <UnconfirmedCheckbox language={language} field={t.location} checked={Boolean(photo.unconfirmed?.location)} onChange={value => setUnconfirmed('location', value)} />}
                 {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmPlace} onClick={() => confirmAiMetadata('location')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmPlace}</button></div>}
             </div>
+            </EditorSection>
 
-            <PhotoMetadataSuggestions
-              photo={photo}
-              archivePhotos={archivePhotos}
-              language={language}
-              disabled={isDeleting || isReplacing || photo.isRestoring || isAnalyzing}
-              getCurrentPhoto={getCurrentPhoto}
-              onJobChange={onSimilarityJobChange}
-              onApply={(field, value) => {
-                const current = getCurrentPhoto(photo.id);
-                if (current && current.originalUrl === photo.originalUrl && !deletingRef.current && !replacingRef.current) {
-                  updateField(field, value);
-                }
-              }}
-            />
+            <EditorSection title={t.people}>
+            {/* People */}
+            <div className="space-y-2">
+                <div className="flex flex-wrap gap-2 mb-2">
+                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
+                        <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : unsure ? 'border border-dashed border-oxblood bg-paper text-ink' : 'bg-slate-700 text-slate-200'}`}>
+                            <span>{label}</span>
+                            {suggested && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
+                            {!suggested && <button type="button" aria-pressed={unsure} aria-label={`${t.unconfirmed}: ${label}`} title={unsure ? t.markConfirmed : t.markUnconfirmed} onClick={() => togglePersonUnconfirmed(person)}
+                              className={unsure ? '' : 'flex h-5 w-5 items-center justify-center rounded-full border border-edge font-semibold text-ink-soft hover:border-oxblood hover:text-oxblood'}>{unsure ? <UnconfirmedBadge language={language} /> : '?'}</button>}
+                            <button aria-label={`${t.removePerson}: ${label}`} onClick={() => removePerson(person)} className="hover:text-red-400" type="button"><X size={12}/></button>
+                        </span>
+                    ); })}
+                </div>
+                <PersonPicker people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
+                <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
+            </div>
+            </EditorSection>
 
+            <EditorSection title={t.sectionDescription}>
             {/* Description */}
             <div className={isAiMetadata(photo, 'description') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
                 <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.description}</label>
@@ -642,6 +570,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     placeholder={language === 'en' ? "Grandma's 60th birthday at the lake house..." : "Babičkina 60-tka na chate..."}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none min-h-[100px] resize-none"
                 />
+                <button type="button" onClick={handleAutoAnalyze} disabled={isAnalyzing}
+                  className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-wait disabled:opacity-60">
+                  {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
+                  {isAnalyzing ? t.analyzing : t.analyzeBtn}
+                </button>
                 {isAiMetadata(photo, 'description') && <div className="space-y-2">
                   {(photo.aiMetadata?.description?.suggestedBy || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
                     {photo.aiMetadata?.description?.suggestedBy && <>{ai.suggestedBy}: {photo.aiMetadata.description.suggestedBy}. </>}
@@ -663,23 +596,110 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 />
                 <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>
             </div>
+            </EditorSection>
 
-            {/* People */}
+            {/* Recognition runs by itself; its details stay out of the way until asked for. */}
+            <div className="space-y-3">
+              <button type="button" aria-expanded={aiOpen} aria-controls={aiPanelId} onClick={toggleAi} className="flex min-h-[40px] w-full items-center gap-2 rounded border border-dashed border-edge px-3 text-left text-sm font-medium text-ink-soft hover:border-ink-soft hover:text-ink">
+                <Sparkles size={16} aria-hidden="true" /><span className="flex-1">{t.aiSuggestions}</span>
+                {suggestionCount > 0 && <span className="rounded-full bg-action px-2 py-0.5 text-xs font-semibold tabular-nums text-on-action">{suggestionCount}</span>}
+                <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${aiOpen ? 'rotate-180' : ''}`} />
+              </button>
+              <div id={aiPanelId} hidden={!aiOpen} className="space-y-3">
+            <section aria-label={t.faceRecognition} className="space-y-3 rounded border border-hairline shadow-float bg-slate-900/40 p-3">
+              <h3 className="text-sm font-semibold text-white">{t.faceRecognition}</h3>
+              <p className="text-xs text-slate-300">{t.recognitionHelp}</p>
+              <p className="text-xs text-slate-400">{t.recognitionStorage}</p>
+              <div className="flex items-center justify-between gap-2">
+                <button type="button" disabled={recognition.clearing} onClick={recognition.paused ? recognition.resume : recognition.pause} className="shrink-0 text-xs text-sepia-200 underline disabled:opacity-50">{recognition.paused ? t.resumeRecognition : t.pauseRecognition}</button>
+              </div>
+              {recognitionResult && <>
+                <p role="status" className="text-xs text-slate-300">{!faceReferences.length ? t.recognitionNoReferences : !faceSuggestions.some(item => item.match) ? t.recognitionNoMatches : t.recognitionReview}</p>
+                {faceSuggestions.map(({ face, match }, index) => <div key={face.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-800 p-2 text-xs">
+                  <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
+                    setViewOriginal(true); startTagging(); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
+                  }}>{t.detectedFace} {index + 1}{match ? ` · ${matchLabel(match)}` : ` · ${t.recognitionUnknown}`}</button>
+                  {match && <button type="button" aria-label={`${t.confirmRecognition}: ${matchLabel(match)}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
+                    const current = getCurrentPhoto(photo.id);
+                    if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match, { x: face.x + face.width / 2, y: face.y + face.height / 2 }); }
+                  }}>{t.confirmRecognition}</button>}
+                </div>)}
+              </>}
+              {hasFaceData && <button type="button" disabled={recognition.clearing} onClick={() => { void recognition.clear(); }} className="text-xs text-slate-400 underline hover:text-white disabled:opacity-50">{t.clearFaceData}</button>}
+            </section>
+
+            <PhotoMetadataSuggestions
+              photo={photo}
+              archivePhotos={archivePhotos}
+              language={language}
+              disabled={isDeleting || isReplacing || photo.isRestoring || isAnalyzing}
+              getCurrentPhoto={getCurrentPhoto}
+              onJobChange={onSimilarityJobChange}
+              onCountChange={setSimilarCount}
+              onApply={(field, value) => {
+                const current = getCurrentPhoto(photo.id);
+                if (current && current.originalUrl === photo.originalUrl && !deletingRef.current && !replacingRef.current) {
+                  updateField(field, value);
+                }
+              }}
+            />
+
+              </div>
+            </div>
+
+            <EditorSection title={t.sectionImage}>
+                 <button 
+                    onClick={handleRestore}
+                    disabled={photo.isRestoring}
+                    type="button"
+                    className={`flex w-full items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium transition-all ${
+                        photo.isRestoring 
+                        ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                        : 'bg-sepia-600 text-on-oxblood hover:bg-sepia-500'
+                    }`}
+                >
+                    {photo.isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
+                    {photo.restoredUrl ? t.reRestoreBtn : t.restoreBtn}
+                </button>
+            <RestoreInstructions
+              language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
+              notes={restoreNotes} onNotesChange={setRestoreNotes}
+              rotation={restoreRotation} onRotationChange={setRestoreRotation}
+              disabled={photo.isRestoring}
+            />
+
             <div className="space-y-2">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold">{t.people}</label>
-                <div className="flex flex-wrap gap-2 mb-2">
-                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
-                        <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : unsure ? 'border border-dashed border-oxblood bg-paper text-ink' : 'bg-slate-700 text-slate-200'}`}>
-                            <span>{label}</span>
-                            {suggested && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
-                            {!suggested && <button type="button" aria-pressed={unsure} aria-label={`${t.unconfirmed}: ${label}`} title={unsure ? t.markConfirmed : t.markUnconfirmed} onClick={() => togglePersonUnconfirmed(person)}
-                              className={unsure ? '' : 'flex h-5 w-5 items-center justify-center rounded-full border border-edge font-semibold text-ink-soft hover:border-oxblood hover:text-oxblood'}>{unsure ? <UnconfirmedBadge language={language} /> : '?'}</button>}
-                            <button aria-label={`${t.removePerson}: ${label}`} onClick={() => removePerson(person)} className="hover:text-red-400" type="button"><X size={12}/></button>
-                        </span>
-                    ); })}
-                </div>
-                <PersonPicker people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
-                <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
+              <input
+                ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
+                aria-label={t.replaceOriginal} className="hidden" disabled={photo.isRestoring || isAnalyzing}
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  void handleReplaceOriginal(file);
+                }}
+              />
+              <button
+                type="button" onClick={() => replacementInputRef.current?.click()}
+                disabled={photo.isRestoring || isAnalyzing}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isReplacing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                {isReplacing ? t.replacingOriginal : t.replaceOriginal}
+              </button>
+              <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
+              {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
+            </div>
+            </EditorSection>
+
+            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+              <button
+                type="button" onClick={handleDelete} disabled={isDeleting || photo.isRestoring || isAnalyzing}
+                className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
+                {isDeleting ? t.deletingPhoto : t.deletePhoto}
+              </button>
+              {(photo.isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
             </div>
         </div>
         </fieldset>

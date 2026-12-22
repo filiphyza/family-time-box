@@ -138,6 +138,11 @@
 .ft-life-dates dt { font-size:11px; color:var(--ink-soft); margin-bottom:3px; }
 .ft-life-dates dd { font-size:13px; color:var(--ink); }
 .ft-person-form { border-top:1px solid var(--hairline); padding-top:18px; margin-bottom:20px; }
+.ft-form-heading { margin:24px 0 12px; padding-top:18px; border-top:1px solid var(--hairline); color:var(--ink); font-family:var(--font-display, inherit); font-size:17px; font-style:italic; font-weight:400; }
+.ft-person-form fieldset > .ft-form-heading:first-child { margin-top:0; padding-top:0; border-top:0; }
+.ft-ai-details { margin-top:24px; border:1px dashed var(--edge); border-radius:3px; padding:0 12px; }
+.ft-ai-details summary { display:flex; align-items:center; gap:8px; min-height:40px; cursor:pointer; color:var(--ink-soft); font-size:13px; }
+.ft-ai-details[open] { padding-bottom:12px; }
 .ft-person-form fieldset { min-width:0; border:0; margin:0; padding:0; }
 .ft-edit-label { display:flex; min-width:0; flex-direction:column; gap:6px; color:var(--ink-soft); font-size:12px; }
 .ft-edit-label input,.ft-edit-label select { width:100%; min-width:0; min-height:38px; padding:8px; color:var(--ink); background:var(--paper); border:1px solid var(--edge); border-radius:3px; font-size:12px; }
@@ -150,7 +155,8 @@
 .ft-edit-buttons { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-top:18px; }
 .ft-edit-buttons .ft-action { width:auto; margin:0; padding:9px 13px; }
 .ft-edit-buttons .ft-cancel { margin:0; }
-.ft-person-delete-section { border-top:1px solid var(--hairline); margin-top:20px; padding-top:8px; }
+.ft-person-delete-section { border-top:2px dashed var(--edge); margin-top:36px; padding-top:20px; }
+.ft-person-delete-section .ft-action { width:auto; }
 .ft-action-danger { border-color:var(--oxblood); background:var(--paper); color:var(--oxblood); }
 .ft-action-danger:hover { border-color:var(--oxblood); background:rgb(var(--rk-oxblood) / .12); }
 .ft-section .ft-action:disabled { cursor:default; opacity:.45; }
