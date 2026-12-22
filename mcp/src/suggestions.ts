@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions } from '../../types';
 import { isPartialDate } from '../../utils/partialDates';
 import { normalizePersonName, personNameKey } from '../../utils/people';
+import { idKey, isUnconfirmedPerson, nameKey, setUnconfirmedPerson } from '../../utils/personDirectory';
 import { conflictingDetails, treeSuggestionProblem, validateTreeSuggestions } from '../../utils/treeSuggestions';
 import type { ArchivePhoto } from './archive';
-import { isSuggestedValue, personResolver, type SuggestableField } from './queries';
+import { fold, isSuggestedValue, personResolver, type SuggestableField } from './queries';
 
 /**
  * Planning for suggestion writes. Each function looks at the current record and returns only the
@@ -70,6 +71,58 @@ export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
   }
   if (!changed.length) throw new Error('These values are already suggested on this photo.');
   return { patch, changed };
+};
+
+// ---------- direct edits ----------
+// These two save without a review step. They can only add: notes are appended to, never rewritten,
+// and a mark can be set but not cleared, because only the family can say that something is certain.
+
+export const MAX_NOTE = 4000;
+
+export const planAddNotes = (photo: ArchivePhoto, text: string): { patch: PhotoPatch; notes: string } => {
+  const addition = text.trim();
+  if (!addition) throw new Error('The note is empty.');
+  if (addition.length > MAX_NOTE) throw new Error(`Keep the note under ${MAX_NOTE} characters.`);
+  const current = photo.notes || '';
+  if (current.includes(addition)) throw new Error('These notes already contain that text.');
+  const notes = current.trim() ? `${current.trimEnd()}\n\n${addition}` : addition;
+  return { patch: { notes }, notes };
+};
+
+export interface UnconfirmedInput { date?: boolean; location?: boolean; people?: string[] }
+
+export const planMarkUnconfirmed = (photo: ArchivePhoto, tree: FamilyTreeData, input: UnconfirmedInput): { patch: PhotoPatch; marked: string[]; alreadyMarked: string[] } => {
+  const patch: PhotoPatch = {};
+  const marked: string[] = [], alreadyMarked: string[] = [];
+  for (const [key, field] of [['date', 'dateOfPhoto'], ['location', 'location']] as const) {
+    if (!input[key]) continue;
+    if (!photo[field]?.trim()) throw new Error(`This photo has no ${FIELD_LABEL[field]} to mark.`);
+    if (isSuggestedValue(photo, field)) throw new Error(`The ${FIELD_LABEL[field]} is still an AI suggestion waiting for the family, so it needs no mark.`);
+    if (photo.unconfirmed?.[key]) { alreadyMarked.push(FIELD_LABEL[field]); continue; }
+    patch[`unconfirmed.${key}`] = true;
+    marked.push(FIELD_LABEL[field]);
+  }
+  if (input.people?.length) {
+    const resolver = personResolver(tree);
+    const present = resolver.peopleOn(photo);
+    let marks: Pick<ArchivePhoto, 'unconfirmed'> = { unconfirmed: photo.unconfirmed };
+    const before = marks;
+    for (const reference of input.people) {
+      // Look at who is on the photo first, so a namesake elsewhere in the tree is no obstacle.
+      const exact = present.filter(person => personNameKey(person.name) === personNameKey(reference));
+      const named = exact.length ? exact : present.filter(person => fold(person.name) === fold(reference.trim()));
+      const treePerson = named.length === 1 ? undefined : resolver.find(reference);
+      const person = named.length === 1 ? named[0] : present.find(item => item.key === (treePerson ? idKey(treePerson.id) : nameKey(reference)));
+      if (!person) throw new Error(`"${reference}" is not a confirmed person on this photo. On it: ${present.map(item => item.name).join(', ') || 'nobody'}.`);
+      const choice = { name: person.name, personId: person.personId };
+      if (isUnconfirmedPerson(marks, choice)) { alreadyMarked.push(person.name); continue; }
+      marks = setUnconfirmedPerson(marks, choice, true);
+      marked.push(person.name);
+    }
+    if (marks !== before) patch['unconfirmed.people'] = marks.unconfirmed!.people;
+  }
+  if (!marked.length) throw new Error(alreadyMarked.length ? `Already marked as unconfirmed: ${alreadyMarked.join(', ')}.` : 'Give at least one of date: true, location: true or people.');
+  return { patch, marked, alreadyMarked };
 };
 
 export interface FaceInput { person: string; faceId?: string; x?: number; y?: number }

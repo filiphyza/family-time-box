@@ -5,7 +5,7 @@ import { CachedArchive, imageReference, type ImageVariant } from './archive';
 import { AuthError } from './firestoreSource';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
-import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
+import { MAX_NOTE, planAddNotes, planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
 import { describeTreeSuggestion, treeSuggestionProblem } from '../../utils/treeSuggestions';
 
 /**
@@ -17,7 +17,7 @@ export interface ToolOptions {
   localFileUploads?: boolean;
 }
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
@@ -25,10 +25,11 @@ export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
 export const MAX_IMAGE_BYTES = 3_750_000;
 
 const BASE_INSTRUCTIONS = `Family Time Box is a private family photo archive (a Slovak family; many names, places and descriptions are in Slovak).
-Reading is free. Changes are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
+Reading is free. Changes to dates, places, descriptions, names and the tree are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
 - Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
 - Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
+- Two tools save at once, without review: add_photo_notes adds text to a photo's internal notes, and mark_photo_unconfirmed marks a date, place or person as a guess. Use them only when the user asked for that change, and say what you saved. Neither can remove anything: editing notes and clearing a mark is done by the family in the app.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
 - "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
@@ -36,7 +37,7 @@ Reading is free. Changes are only ever suggestions: the suggest_* tools add prop
 - Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
 - Prefer thumbnails in view_photo; ask for "original" only when detail matters.`;
 
-const UPLOAD_INSTRUCTIONS = `The one other change is upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.`;
+const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.`;
 
 export const createServer = (archive: () => Promise<CachedArchive>, options: ToolOptions = { localFileUploads: true }) => {
   const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: options.localFileUploads ? `${BASE_INSTRUCTIONS}\n${UPLOAD_INSTRUCTIONS}` : BASE_INSTRUCTIONS });
@@ -186,7 +187,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   const writerFor = async () => {
     const source = await archive();
     const writer = source.source.writer;
-    if (!writer) throw new Error('Suggestions can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+    if (!writer) throw new Error('Changes can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
     source.invalidate(); // Plan against fresh data.
     return { source, writer };
   };
@@ -226,6 +227,53 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       });
       source.invalidate();
       return json({ saved: true, photoId, suggested: changed, note: pendingNote });
+    } catch (error) { return failure(error); }
+  });
+
+  // Additive, so not destructive; a repeated call changes nothing more (it is refused).
+  const edits = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+
+  server.registerTool('add_photo_notes', {
+    title: 'Add to a photo\'s internal notes',
+    description: 'Adds a paragraph to the end of a photo\'s internal notes and saves it at once (no review). Existing notes are kept. Notes are for the family only: shown in the photo editor, not in the viewer or slideshow, found by search, and used as background when AI writes a description. Use the archive\'s language (usually Slovak). For a caption use suggest_photo_details instead.',
+    inputSchema: { photoId: z.string(), text: z.string().max(MAX_NOTE).describe('The text to add.') },
+    annotations: edits,
+  }, async ({ photoId, text }) => {
+    try {
+      const { source, writer } = await writerFor();
+      let notes = '';
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planAddNotes(photo, text);
+        notes = plan.notes;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, notes });
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('mark_photo_unconfirmed', {
+    title: 'Mark photo details as unconfirmed',
+    description: 'Marks a photo\'s date, place and/or people as something the family is not sure about, and saves it at once (no review). The value itself stays. The app shows the mark next to it and AI descriptions treat it as uncertain. It cannot clear a mark: only the family confirms, in the app. Existing marks are in familyUnsureAbout from get_photo.',
+    inputSchema: {
+      photoId: z.string(),
+      date: z.literal(true).optional().describe('true: mark the date.'),
+      location: z.literal(true).optional().describe('true: mark the place.'),
+      people: z.array(z.string()).max(50).optional().describe('Names or family-tree ids of confirmed people on this photo to mark.'),
+    },
+    annotations: edits,
+  }, async ({ photoId, date, location, people }) => {
+    try {
+      const { source, writer } = await writerFor();
+      const tree = await source.loadFamilyTree();
+      let marked: string[] = [], alreadyMarked: string[] = [];
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planMarkUnconfirmed(photo, tree, { date, location, people });
+        ({ marked, alreadyMarked } = plan);
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, marked, ...(alreadyMarked.length ? { alreadyMarked } : {}) });
     } catch (error) { return failure(error); }
   });
 
