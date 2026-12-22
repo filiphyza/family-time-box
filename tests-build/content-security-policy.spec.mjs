@@ -57,8 +57,22 @@ const openLocalArchive = async (page, storage = {}) => {
   await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
   return buffer;
 };
-// In Safari, Firebase loads the sign-in library as soon as the app starts, not on the first click.
-const EMPTY_SIGN_IN_LIBRARY = ['https://apis.google.com/js/api.js**', () => ({ contentType: 'text/javascript', body: '' })];
+// In Safari, Firebase loads the sign-in library when the app starts and shows nothing until it answers;
+// elsewhere on the first click.
+const mockSignInLibrary = async outside => {
+  // Stands in for Google's iframe library: the same iframe, without the message channel to it.
+  await outside.mock('https://apis.google.com/js/api.js**', () => ({ contentType: 'text/javascript', body: `
+    const iframe = { restyle: async () => {}, ping: async done => done(),
+      register: (name, handler) => { window.fireAuthEvent = authEvent => handler({ authEvent }); },
+      send: (type, message, done) => { setTimeout(() => { try { done([{ webStorageSupport: true }]); } catch { /* the SDK throws after every answer */ } }); } };
+    const context = { open: ({ url, where }, opened) => new Promise(resolve => {
+      const element = document.createElement('iframe');
+      element.onload = () => resolve(opened(iframe)); element.src = url; where.appendChild(element);
+    }) };
+    window.gapi = { load: (name, { callback }) => callback(), iframes: { getContext: () => context, CROSS_ORIGIN_IFRAMES_FILTER: {} } };
+    window[new URL(document.currentScript.src).searchParams.get('onload')]();` }));
+  await outside.mock('https://demo-ftb.firebaseapp.com/__/auth/**', () => ({ contentType: 'text/html', body: '<title>auth</title>' }));
+};
 const PAUSED = { 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true' };
 const openEditor = async page => {
   await page.getByRole('img', { name: 'Family Photo', exact: true }).click();
@@ -84,7 +98,7 @@ const watchMediaPipe = page => {
 const loaded = image => expect.poll(() => image.evaluate(element => element.complete && element.naturalWidth)).toBeTruthy();
 
 test('the policy comes before anything it governs and allows no inline script or eval', async ({ page, outside }) => {
-  await outside.mock(...EMPTY_SIGN_IN_LIBRARY);
+  await mockSignInLibrary(outside);
   const html = await (await page.request.get('./')).text();
   const [, policy] = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/);
   const position = html.indexOf('Content-Security-Policy');
@@ -101,18 +115,7 @@ test('the policy comes before anything it governs and allows no inline script or
 });
 
 test('Google sign-in runs through and the cloud archive is read', async ({ page, outside, context }) => {
-  // Stands in for Google's iframe library: the same iframe, without the message channel to it.
-  await outside.mock('https://apis.google.com/js/api.js**', () => ({ contentType: 'text/javascript', body: `
-    const iframe = { restyle: async () => {}, ping: async done => done(),
-      register: (name, handler) => { window.fireAuthEvent = authEvent => handler({ authEvent }); },
-      send: (type, message, done) => { setTimeout(() => { try { done([{ webStorageSupport: true }]); } catch { /* the SDK throws after every answer */ } }); } };
-    const context = { open: ({ url, where }, opened) => new Promise(resolve => {
-      const element = document.createElement('iframe');
-      element.onload = () => resolve(opened(iframe)); element.src = url; where.appendChild(element);
-    }) };
-    window.gapi = { load: (name, { callback }) => callback(), iframes: { getContext: () => context, CROSS_ORIGIN_IFRAMES_FILTER: {} } };
-    window[new URL(document.currentScript.src).searchParams.get('onload')]();` }));
-  await outside.mock('https://demo-ftb.firebaseapp.com/__/auth/**', () => ({ contentType: 'text/html', body: '<title>auth</title>' }));
+  await mockSignInLibrary(outside);
   const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const idToken = `${part({ alg: 'none' })}.${part({ sub: 'u', user_id: 'u', iat: now, exp: now + 3600 })}.x`;
@@ -169,6 +172,8 @@ test('a local archive works: upload, on-device analysis, tree, documents', async
   await page.getByRole('button', { name: 'Start my tree', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select Anna', exact: true })).toBeVisible();
 
+  // Playwright's WebKit pages are private windows, where WebKit cannot store the page files in IndexedDB.
+  if (test.info().project.name === 'webkit') return;
   await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
   await page.getByRole('button', { name: 'Add document', exact: true }).first().click();
   await page.locator('input[type=file]').setInputFiles({ name: 'letter.png', mimeType: 'image/png', buffer });
@@ -242,7 +247,7 @@ test('photos kept in Firebase Storage are shown, scaled and analysed', async ({ 
 });
 
 test('injected code, foreign requests, frames and forms are refused', async ({ page, violations, outside }) => {
-  await outside.mock(...EMPTY_SIGN_IN_LIBRARY);
+  await mockSignInLibrary(outside);
   // Everything here would be answered if the policy let it out.
   await outside.mock('https://evil.example/**', () => ({ contentType: 'text/javascript', body: 'window.injected = "foreign script"' }));
   await page.goto('./');
