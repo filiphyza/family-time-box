@@ -21,6 +21,7 @@ test('description reference names are resolved locally for tagged people only', 
 });
 
 async function seed(page, storageType = 'local', language = 'en') {
+  await page.addInitScript(() => localStorage.setItem('ancestry-lens-gemini-key', 'test-key'));
   await page.goto('/');
   await page.evaluate(async ({ storageType, language }) => {
     const { storageService } = await import('/services/storageService.ts');

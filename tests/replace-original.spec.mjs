@@ -14,6 +14,7 @@ const details = photo => {
 };
 
 async function seed(page, folder = false, enhanced = true) {
+  await page.addInitScript(() => localStorage.setItem('ancestry-lens-gemini-key', 'test-key'));
   await page.goto('/');
   const images = await page.evaluate(async ({ metadata, folder, enhanced }) => {
     const { storageService } = await import('/services/storageService.ts');

@@ -22,6 +22,9 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_FAL_KEY': JSON.stringify(falKey),
     },
     plugins: [react()],
+    // Vite's dependency scan does not follow `new Worker(new URL(...))`. Without the workers listed
+    // here, their packages are found on first use, and the dev server then reloads the open page.
+    optimizeDeps: { entries: ['index.html', 'workers/*.ts'] },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

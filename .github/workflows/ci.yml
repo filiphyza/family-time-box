@@ -56,6 +56,7 @@ jobs:
       - run: npm run mcp:test
       # These answer every API request themselves; no key is used.
       - run: npm run test:restoration-prompt
+      - run: npm run test:gemini
       - run: npm run test:claude
       - run: npm run test:flux
       - run: npm run test:connector-remote
@@ -75,7 +76,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      # The runner image has Chrome, so Chromium's system libraries are there. --with-deps would only
+      # add fonts, and a slow package mirror then holds up the deploy (4 minutes in one run).
+      - run: npx playwright install --only-shell chromium
       - run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list,html --trace=retain-on-failure
       - uses: actions/upload-artifact@v4
         if: failure()
