@@ -133,6 +133,7 @@ const App: React.FC = () => {
     photosRef.current = [];
     committedPhotos.current.clear();
     setPhotos([]);
+    setPhotoSaveErrors({}); // the edits they stood for are gone from the page, whether or not the load succeeds
     setSelectedPhoto(null);
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();

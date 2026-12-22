@@ -36,6 +36,7 @@ export const useDocuments = () => {
     setLoading(true);
     try {
       await Promise.all(saving.current.values());
+      setSaveErrors({}); // a save that failed since reset(): its edit is no longer on the page
       const loaded = await storageService.loadDocuments();
       if (current === version.current) { show(loaded); setLoadError(null); }
     } catch (error) {

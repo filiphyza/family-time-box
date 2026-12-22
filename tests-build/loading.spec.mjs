@@ -167,6 +167,52 @@ test('a reload lets a save finish, and asks before it would lose an edit', async
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Not saved.');
 });
 
+test('a reload no longer asks about failed edits that loading the archive again has replaced', async ({ page }) => {
+  await openLocalArchive(page, PAUSED);
+  await page.route(TREE, missing);
+  const dialogs = answerDialogs(page);
+  const loadAgain = async () => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+  };
+  const reloadsAtOnce = async () => {
+    await openTree(page);
+    const reloaded = page.waitForEvent('load');
+    await page.getByRole('button', { name: 'Reload the app', exact: true }).click();
+    await reloaded;
+    expect(dialogs).toEqual([]);
+  };
+  const photo = await openEditor(page);
+  await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  await photo.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await expect(photo.getByRole('alert')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await loadAgain();
+  await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
+  await reloadsAtOnce();
+
+  // A document whose save fails only after the archive has started to load again.
+  if (test.info().project.name === 'webkit') return; // cannot store documents
+  const document = await addDocument(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...value) {
+      const request = put.apply(this, value);
+      window.saving = true;
+      const hold = () => { if (window.fail) this.transaction.abort(); else this.count().onsuccess = hold; };
+      hold();
+      return request;
+    };
+  });
+  await document.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await page.waitForFunction(() => window.saving);
+  await page.keyboard.press('Escape');
+  await loadAgain();
+  await page.evaluate(() => { window.fail = true; });
+  await expect(page.locator('main .rk-tile img')).toBeVisible();
+  await reloadsAtOnce();
+});
+
 test('a TIFF whose decoder is missing is not called damaged', async ({ page }) => {
   await openLocalArchive(page, PAUSED);
   await page.route('**/assets/UTIF-*.js', missing);
