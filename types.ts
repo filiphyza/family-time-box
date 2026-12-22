@@ -80,6 +80,36 @@ export interface Photo {
   isRestoring: boolean;
 }
 
+/** Someone who sent or received a document. The tree id wins over the name when both are known. */
+export interface Correspondent {
+  name: string;
+  personId?: string;
+  unconfirmed?: boolean; // The family is not sure about this person.
+}
+
+export interface DocumentPage {
+  id: string;
+  fileName: string;
+  originalUrl: string;
+  restoredUrl?: string;
+  thumbnailUrl: string; // Preview of the restored page when there is one, otherwise of the original.
+  aspect: number; // Width / height of the page.
+}
+
+/** A letter, ID, magazine…: one or more scanned pages, in reading order, with one set of details. */
+export interface ArchiveDocument {
+  id: string;
+  pages: DocumentPage[];
+  uploadDate: number;
+  senders: Correspondent[];
+  recipients: Correspondent[];
+  date: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
+  location: string;
+  description: string;
+  notes: string; // Internal notes, never shown in the viewer.
+  unconfirmed?: { date?: boolean; location?: boolean };
+}
+
 export interface FilterState {
   searchTerm: string;
   people: string[]; // person keys (utils/personDirectory): photos with any of these people (empty: everyone)
@@ -88,7 +118,7 @@ export interface FilterState {
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
 }
 
-export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree';
+export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree' | 'documents';
 
 export type Language = 'en' | 'sk';
 

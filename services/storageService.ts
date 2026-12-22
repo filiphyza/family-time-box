@@ -1,11 +1,12 @@
 
-import { Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { emptyFamilyTree, validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
-import { relinker } from '../utils/personDirectory';
+import { correspondentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
+import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend } from './documentStorage';
 import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
 import {
@@ -110,6 +111,13 @@ class FileSystemAdapter implements StorageAdapter {
     const writable = await handle.createWritable();
     try { await writable.write(JSON.stringify(validateTreeSuggestions(value), null, 2)); await writable.close(); }
     catch (error) { try { await writable.abort(); } catch {} throw error; }
+  }
+
+  documentBackend(): DocumentBackend {
+    return new FolderDocumentBackend(() => {
+      if (!this.dirHandle || !this.imagesHandle) throw new Error('FileSystem not initialized');
+      return { root: this.dirHandle, images: this.imagesHandle };
+    });
   }
   private dirHandle: ArchiveDirectoryHandle | null = null;
   private imagesHandle: FileSystemDirectoryHandle | null = null;
@@ -475,6 +483,8 @@ class CloudStorageAdapter implements StorageAdapter {
     // Replaces the whole entry, so a removed key does not linger; other settings stay.
     await setDoc(doc(this.db, 'archive', 'settings'), { ai: parseSharedAiSettings(value) }, { mergeFields: ['ai'] });
   }
+
+  documentBackend(): DocumentBackend { return new CloudDocumentBackend(this.db, this.storage); }
   private db: any;
   private storage: any;
   private initialized = false;
@@ -648,12 +658,68 @@ class CloudStorageAdapter implements StorageAdapter {
 
 // --- Service Facade ---
 
+/** A small preview of a document page and its shape; fails when the image cannot be read. */
+const pagePreview = async (dataUrl: string): Promise<{ thumbnail: string; aspect: number }> => {
+  const thumbnail = await createThumbnail(dataUrl);
+  const image = new Image();
+  image.src = thumbnail;
+  await image.decode();
+  return { thumbnail, aspect: Math.round(image.naturalWidth / image.naturalHeight * 1000) / 1000 };
+};
+
 class StorageService {
   private writeQueue: Promise<void> = Promise.resolve();
   private recognitionGeneration = 0;
   private thumbnailCaches = new WeakMap<StorageAdapter, Map<string, { source: string; photo: Photo }>>();
   // Photos whose search data was written while loadPhotoIndexes ran: what it read for them is outdated.
   private indexesTouched = new Set<string>();
+
+  private documentStores = new WeakMap<StorageAdapter, DocumentStore>();
+  private documentStore(adapter: StorageAdapter): DocumentStore {
+    let store = this.documentStores.get(adapter);
+    if (!store) {
+      const backend = adapter instanceof FileSystemAdapter || adapter instanceof CloudStorageAdapter ? adapter.documentBackend() : new BrowserDocumentBackend();
+      store = new DocumentStore(backend);
+      this.documentStores.set(adapter, store);
+    }
+    return store;
+  }
+
+  /** Runs after every earlier write, and never against an archive opened in the meantime. */
+  private withDocuments<T>(work: (store: DocumentStore) => Promise<T>): Promise<T> {
+    const adapter = this.adapter;
+    const generation = this.recognitionGeneration;
+    const run = this.writeQueue.then(async () => {
+      if (adapter !== this.adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed.');
+      return work(this.documentStore(adapter));
+    });
+    this.writeQueue = run.then(() => {}, () => {});
+    return run;
+  }
+
+  public loadDocuments(): Promise<ArchiveDocument[]> { return this.withDocuments(store => store.load()); }
+  /** Creates the document, or saves what changed since it was last saved. Its page images are stored first. */
+  public saveDocument(document: ArchiveDocument): Promise<void> { return this.withDocuments(store => store.save(document)); }
+  public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
+
+  /** Stores the images of a new page; the page joins the document once the document is saved with it. */
+  public async storeDocumentPage(documentId: string, dataUrl: string, fileName: string): Promise<DocumentPage> {
+    const id = crypto.randomUUID();
+    const { thumbnail, aspect } = await pagePreview(dataUrl);
+    return this.withDocuments(async store => ({
+      id, fileName, aspect, originalUrl: await store.putImage(documentId, `${id}_original`, dataUrl),
+      thumbnailUrl: await store.putImage(documentId, `${id}_thumbnail`, thumbnail),
+    }));
+  }
+
+  /** Stores a restored version of a page and returns what changes on that page. */
+  public async storeRestoredPage(documentId: string, pageId: string, dataUrl: string): Promise<Pick<DocumentPage, 'restoredUrl' | 'thumbnailUrl' | 'aspect'>> {
+    const { thumbnail, aspect } = await pagePreview(dataUrl);
+    return this.withDocuments(async store => ({
+      aspect, restoredUrl: await store.putImage(documentId, `${pageId}_restored`, dataUrl),
+      thumbnailUrl: await store.putImage(documentId, `${pageId}_thumbnail`, thumbnail),
+    }));
+  }
 
   private thumbnailCache(adapter: StorageAdapter) {
     let cache = this.thumbnailCaches.get(adapter);
@@ -834,15 +900,22 @@ class StorageService {
   private async saveTreeAndTags(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData): Promise<void> {
     const relink = relinker(previous.people, next.people);
     if (!relink.needed) { await adapter.saveFamilyTree(next); return; }
+    const relinkPerson = correspondentRelinker(previous.people, next.people);
+    const documents = this.documentStore(adapter);
+    const originalDocuments = documents.current();
     const photos = await adapter.loadPhotos();
     try {
       const originals = photos.filter(photo => relink(photo) !== photo);
       try {
         await adapter.savePhotoPeople(originals.map(photo => relink(photo)));
+        for (const document of originalDocuments) await documents.save({ ...document, senders: document.senders.map(relinkPerson), recipients: document.recipients.map(relinkPerson) });
         await adapter.saveFamilyTree(next);
       } catch (error) {
         // Keep the old names if either the photo metadata or the tree cannot commit.
-        try { await adapter.savePhotoPeople(originals); }
+        try {
+          await adapter.savePhotoPeople(originals);
+          for (const document of originalDocuments) await documents.save(document);
+        }
         catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
         throw error;
       }

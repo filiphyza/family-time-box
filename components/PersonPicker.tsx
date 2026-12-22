@@ -19,9 +19,12 @@ interface PersonPickerProps {
   submitLabel?: string;
   autoFocus?: boolean;
   direction?: 'up' | 'down';
+  multiple?: boolean; // the list stays open after a choice, to pick several people in a row
+  addedText?: string; // shown when the typed person is already chosen
+  allAddedText?: string; // shown when nobody is left to choose
 }
 
-export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down' }) => {
+export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down', multiple = false, addedText, allAddedText }) => {
   const t = translations[language];
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -49,7 +52,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
   const choose = (person: PickedPerson) => {
     onSelect(person);
     setQuery('');
-    setOpen(false);
+    setOpen(multiple);
     setActiveIndex(0);
   };
 
@@ -95,7 +98,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
           {submitLabel || t.addPerson}
         </button>
       </div>
-      {alreadySelected && <p role="status" className="mt-1 text-xs text-slate-400">{t.personAlreadyAdded}</p>}
+      {alreadySelected && <p role="status" className="mt-1 text-xs text-slate-400">{addedText || t.personAlreadyAdded}</p>}
       {open && (
         <div className={`absolute inset-x-0 z-50 rounded border border-hairline bg-paper shadow-float ${direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-1'}`}>
           <ul id={listId} role="listbox" aria-label={t.archivePeople} className="max-h-44 overflow-y-auto py-1">
@@ -109,7 +112,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
               >{option.label}</li>
             ))}
           </ul>
-          {options.length === 0 && <p className="px-3 pb-3 pt-1 text-xs text-slate-400">{known.length ? t.allPeopleAdded : t.noArchivePeople}</p>}
+          {options.length === 0 && <p className="px-3 pb-3 pt-1 text-xs text-slate-400">{known.length ? allAddedText || t.allPeopleAdded : t.noArchivePeople}</p>}
         </div>
       )}
     </form>

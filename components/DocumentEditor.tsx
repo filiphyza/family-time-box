@@ -1,0 +1,204 @@
+import React, { useId, useRef, useState } from 'react';
+import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import type { ArchiveDocument, Correspondent, DocumentPage, Language } from '../types';
+import { translations } from '../utils/translations';
+import { documentTranslations } from '../utils/documentTranslations';
+import { normalizePersonName } from '../utils/people';
+import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
+import * as AiService from '../services/aiProvider';
+import { useEscapeKey } from '../hooks/useOverlay';
+import type { DocumentsApi } from '../hooks/useDocuments';
+import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
+import { EditorSection } from './PhotoEditor';
+import { PhotoDateField } from './PhotoDateField';
+import { UnconfirmedCheckbox } from './Unconfirmed';
+import { RestoreInstructions } from './RestoreInstructions';
+import { CorrespondentField } from './CorrespondentField';
+import { DocumentPages } from './DocumentPages';
+import { PageOrganizer } from './PageOrganizer';
+
+interface DocumentEditorProps {
+  document: ArchiveDocument;
+  api: DocumentsApi;
+  directory: PeopleDirectory;
+  locations: string[];
+  language: Language;
+  pageId: string;
+  onPageChange: (pageId: string) => void;
+  onClose: () => void;
+  onView: () => void;
+  navigation: PhotoNavigationProps;
+  restoringIds: ReadonlySet<string>; // pages of any document being restored
+  onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
+}
+
+export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
+  const t = translations[language];
+  const d = documentTranslations[language];
+  const id = useId();
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const [error, setError] = useState<string[] | null>(null);
+  const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
+  // Instructions belong to one page; they never carry over to the next one.
+  const [instructions, setInstructions] = useState<{ pageId: string; notes: string; rotation: AiService.QuarterTurns }>({ pageId, notes: '', rotation: 0 });
+  const { notes: restoreNotes, rotation: restoreRotation } = instructions.pageId === pageId ? instructions : { notes: '', rotation: 0 as const };
+  const page = document.pages.find(item => item.id === pageId) || document.pages[0];
+  const pageRestoring = restoringIds.has(page.id);
+  const working = isAnalyzing || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
+  useEscapeKey(onClose, !isDeleting);
+
+  const update = (change: Partial<ArchiveDocument> | ((current: ArchiveDocument) => ArchiveDocument)) =>
+    api.update(document.id, current => typeof change === 'function' ? change(current) : { ...current, ...change });
+  const setPlainField = (field: 'date' | 'location', value: string) => update(current => ({ ...current, [field]: value,
+    // Nothing left to be unsure about.
+    ...(!value.trim() && current.unconfirmed ? { unconfirmed: { ...current.unconfirmed, [field]: false } } : {}) }));
+  const setUnconfirmed = (field: 'date' | 'location', value: boolean) => update(current => ({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } }));
+
+  const addPages = async (files: File[]) => {
+    setError(null);
+    const failures = await api.addPages(document.id, files);
+    if (failures.length) setError(failures.map(failure => `${failure.fileName}: ${d.importErrors[failure.reason]}`));
+  };
+  const removePage = (removed: DocumentPage, number: number) => {
+    if (!window.confirm(d.removePageConfirm(number))) return;
+    const position = document.pages.findIndex(item => item.id === removed.id);
+    if (removed.id === page.id) onPageChange((document.pages[position + 1] || document.pages[position - 1]).id);
+    update(current => current.pages.length > 1 ? { ...current, pages: current.pages.filter(item => item.id !== removed.id) } : current);
+  };
+  const reorder = (ids: string[]) => update(current => {
+    const byId = new Map(current.pages.map(item => [item.id, item]));
+    const moved = ids.flatMap(item => byId.get(item) || []);
+    // Pages added while dragging stay at the end.
+    return { ...current, pages: [...moved, ...current.pages.filter(item => !ids.includes(item.id))] };
+  });
+
+  const describe = async () => {
+    if (document.description.trim() && !window.confirm(d.replaceDescription)) return;
+    setIsAnalyzing(true);
+    const named = (entries: Correspondent[]) => entries.map(entry => {
+      const person = resolveCorrespondent(entry, directory.index);
+      const preferred = person.personId ? normalizePersonName(directory.index.byId.get(person.personId)?.descriptionName || '') : '';
+      return { name: person.name, descriptionName: preferred || person.name, unconfirmed: entry.unconfirmed };
+    });
+    try {
+      const description = await AiService.analyzeDocument(document.pages.map(item => item.originalUrl), {
+        senders: named(document.senders), recipients: named(document.recipients), date: document.date, location: document.location,
+        notes: document.notes, unconfirmed: document.unconfirmed, totalPages: document.pages.length,
+      }, language);
+      // Text typed meanwhile is the family's own and wins.
+      if (description) update(current => current.description === document.description ? { ...current, description } : current);
+    } catch (reason) {
+      console.error('Document analysis failed', reason);
+      alert(AiService.getCaptionErrorMessage(reason, language));
+    } finally { setIsAnalyzing(false); }
+  };
+
+  const remove = async () => {
+    if (deletingRef.current || working || !window.confirm(d.deleteConfirm)) return;
+    deletingRef.current = true;
+    setIsDeleting(true);
+    setError(null);
+    try { await api.remove(document.id); onClose(); }
+    catch (reason) {
+      console.error('Could not delete the document', reason);
+      setError([d.deleteFailed]);
+      deletingRef.current = false;
+      setIsDeleting(false);
+    }
+  };
+
+  const labelClass = 'text-xs font-bold uppercase tracking-wider text-sepia';
+  const inputClass = 'w-full rounded-lg border border-hairline bg-paper text-sm text-ink focus:outline-none focus:ring-2 focus:ring-oxblood';
+  const limitNote = d.describeHelp(document.pages.length, AiService.MAX_DOCUMENT_PAGES);
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label={d.details} className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-0 animate-in fade-in duration-200 sm:p-4">
+      <PhotoNavigation {...navigation} disabled={isDeleting} />
+      <div className="flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden border border-hairline bg-paper shadow-float sm:h-[90vh] md:flex-row">
+        <fieldset disabled={isDeleting} className="contents" aria-busy={isDeleting}>
+          <div className="rk-plate h-[42%] shrink-0 bg-black md:h-auto md:min-w-0 md:flex-1 md:shrink">
+            <DocumentPages pages={document.pages} activeId={page.id} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.description} />
+          </div>
+          <div className="flex min-h-0 w-full flex-1 flex-col gap-6 overflow-y-auto border-l border-hairline bg-vellum p-4 sm:p-6 md:w-[400px] md:flex-none">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xl font-semibold text-ink">{d.details}</h2>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={onView} className="rounded-lg px-3 py-2 text-sm text-oxblood hover:bg-hairline">{t.viewMode}</button>
+                <button type="button" onClick={onClose} aria-label={t.close} className="rounded-full p-2 text-ink-soft transition-colors hover:bg-hairline hover:text-ink"><X size={24} /></button>
+              </div>
+            </div>
+            {api.saveErrors[document.id] && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.saveFailed}</p>}
+            {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
+
+            <EditorSection title={d.pages}>
+              <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}
+                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting} language={language} />
+            </EditorSection>
+
+            <EditorSection title={d.sectionPeople}>
+              {(['senders', 'recipients'] as const).map(field => (
+                <CorrespondentField key={field} label={d[field]} value={document[field]} directory={directory} language={language}
+                  onChange={change => update(current => ({ ...current, [field]: change(current[field]) }))} />
+              ))}
+              <p className="text-xs text-ink-soft">{t.choosePersonHint}</p>
+            </EditorSection>
+
+            <EditorSection title={t.sectionWhenWhere}>
+              <div className="space-y-2">
+                <PhotoDateField label={d.date} value={document.date} language={language} onChange={date => setPlainField('date', date)} />
+                {document.date && <UnconfirmedCheckbox language={language} field={d.date} checked={Boolean(document.unconfirmed?.date)} onChange={value => setUnconfirmed('date', value)} />}
+              </div>
+              <div className="space-y-2">
+                <label htmlFor={`${id}-location`} className={labelClass}>{t.location}</label>
+                <div className="relative">
+                  <MapPin className="pointer-events-none absolute left-3 top-2.5 text-ink-soft" size={16} aria-hidden="true" />
+                  <input id={`${id}-location`} type="text" value={document.location} onChange={event => setPlainField('location', event.target.value)} list={`${id}-places`} autoComplete="off" className={`${inputClass} py-2 pl-10 pr-3`} />
+                </div>
+                <datalist id={`${id}-places`}>{locations.map(place => <option key={place} value={place} />)}</datalist>
+                {document.location.trim() && <UnconfirmedCheckbox language={language} field={t.location} checked={Boolean(document.unconfirmed?.location)} onChange={value => setUnconfirmed('location', value)} />}
+              </div>
+            </EditorSection>
+
+            <EditorSection title={t.sectionDescription}>
+              <div className="space-y-2">
+                <label htmlFor={`${id}-description`} className={labelClass}>{t.description}</label>
+                <textarea id={`${id}-description`} value={document.description} onChange={event => update({ description: event.target.value })} className={`${inputClass} min-h-[120px] resize-y p-3`} />
+                <button type="button" onClick={describe} disabled={isAnalyzing}
+                  className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-wait disabled:opacity-60">
+                  {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}{isAnalyzing ? t.analyzing : d.describe}
+                </button>
+                {limitNote && <p className="text-xs text-ink-soft">{limitNote}</p>}
+              </div>
+              <div className="space-y-2">
+                <label htmlFor={`${id}-notes`} className={labelClass}>{t.internalNotes}</label>
+                <textarea id={`${id}-notes`} aria-describedby={`${id}-notes-help`} value={document.notes} onChange={event => update({ notes: event.target.value })} className={`${inputClass} min-h-[80px] resize-y p-3`} />
+                <p id={`${id}-notes-help`} className="text-xs text-ink-soft">{d.notesHelp}</p>
+              </div>
+            </EditorSection>
+
+            <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
+              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, rotation: restoreRotation })} disabled={pageRestoring}
+                className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
+                {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
+              </button>
+              <p className="text-xs text-ink-soft">{d.restoreHelp}</p>
+              <RestoreInstructions language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
+                notes={restoreNotes} onNotesChange={notes => setInstructions({ pageId, notes, rotation: restoreRotation })}
+                rotation={restoreRotation} onRotationChange={rotation => setInstructions(current => ({ pageId, notes: current.pageId === pageId ? current.notes : '', rotation }))} disabled={pageRestoring} />
+            </EditorSection>
+
+            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+              <button type="button" onClick={remove} disabled={isDeleting || working}
+                className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50">
+                {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}{isDeleting ? d.deleting : d.delete}
+              </button>
+              {working && <p className="text-xs text-ink-soft">{d.waitForWork}</p>}
+            </div>
+          </div>
+        </fieldset>
+      </div>
+    </div>
+  );
+};

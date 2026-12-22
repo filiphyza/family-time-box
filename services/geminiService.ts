@@ -2,8 +2,8 @@ import { GoogleGenAI, Type, ThinkingLevel, MediaResolution, Modality, type Gener
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { GEMINI_MODELS } from './geminiModels.mjs';
 import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
-import { rotateImage } from './imagePrep';
-import { CAPTION_SYSTEM_INSTRUCTION, buildCaptionRequest, finishCaption, getImageDetails, type CaptionContext, type PhotoAnalysis } from './captionPrompt';
+import { prepareImage, rotateImage } from './imagePrep';
+import { CAPTION_SYSTEM_INSTRUCTION, DOCUMENT_SYSTEM_INSTRUCTION, buildCaptionRequest, buildDocumentRequest, finishCaption, getImageDetails, type CaptionContext, type DocumentCaptionContext, type PhotoAnalysis } from './captionPrompt';
 import { getAiKey } from './aiKeys';
 
 export type { PhotoAnalysis } from './captionPrompt';
@@ -55,7 +55,7 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
     model: GEMINI_MODELS.restoration,
     contents: { parts: [
       { inlineData },
-      { text: buildRestorationPrompt(options.notes) },
+      { text: buildRestorationPrompt(options.notes, options.kind) },
     ] },
     config: RESTORATION_CONFIG,
   });
@@ -66,6 +66,35 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
     }
   }
   throw new Error('Gemini returned no restored image. Try again or check model access and quota.');
+};
+
+type GeminiParts = ({ inlineData: { mimeType: string; data: string } } | { text: string })[];
+const generateAnalysis = async (client: GoogleGenAI, parts: GeminiParts, config: GenerateContentConfig): Promise<string | undefined> => {
+  const request = { contents: { parts }, config };
+  try {
+    return (await client.models.generateContent({ model: GEMINI_MODELS.analysis, ...request })).text;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    // A failed availability request produced no caption; retry once on the stable fallback.
+    // Authentication, validation and quota failures remain visible to the caller.
+    if (![404, 502, 503, 504].includes(status ?? 0)) throw error;
+    return (await client.models.generateContent({ model: GEMINI_MODELS.analysisFallback, ...request })).text;
+  }
+};
+
+/** Describes one document from its pages, in reading order. */
+export const analyzeDocument = async (pages: string[], document: DocumentCaptionContext, language: Language): Promise<string> => {
+  const client = getClient();
+  const parts: GeminiParts = [];
+  for (const page of pages) {
+    const { mimeType, data } = await prepareImage(await getImageDetails(page), { maxEdge: 2048, acceptedTypes: ['image/jpeg', 'image/png', 'image/webp'], providerName: 'Gemini' });
+    parts.push({ inlineData: { mimeType, data } });
+  }
+  const caption = buildDocumentRequest(document, language);
+  const text = await generateAnalysis(client, [...parts, { text: caption.userText }], {
+    ...ANALYSIS_CONFIG, systemInstruction: DOCUMENT_SYSTEM_INSTRUCTION, httpOptions: { timeout: 120000, retryOptions: { attempts: 1 } },
+  });
+  return finishCaption('Gemini', text, caption, document.date, document.location, language).description;
 };
 
 export const analyzePhoto = async (
@@ -80,21 +109,8 @@ export const analyzePhoto = async (
   const client = getClient();
   const inlineData = await getImageDetails(image);
   const caption = buildCaptionRequest(faceTags, dateContext, locationContext, language, descriptionPeople, context);
-  const request = {
-    contents: { parts: [{ inlineData }, { text: caption.userText }] },
-    config: ANALYSIS_CONFIG,
-  };
-  let response;
-  try {
-    response = await client.models.generateContent({ model: GEMINI_MODELS.analysis, ...request });
-  } catch (error) {
-    const status = (error as { status?: number }).status;
-    // A failed availability request produced no caption; retry once on the stable fallback.
-    // Authentication, validation and quota failures remain visible to the caller.
-    if (![404, 502, 503, 504].includes(status ?? 0)) throw error;
-    response = await client.models.generateContent({ model: GEMINI_MODELS.analysisFallback, ...request });
-  }
-  return finishCaption('Gemini', response.text, caption, dateContext, locationContext, language);
+  const text = await generateAnalysis(client, [{ inlineData }, { text: caption.userText }], ANALYSIS_CONFIG);
+  return finishCaption('Gemini', text, caption, dateContext, locationContext, language);
 };
 
 export const getGeminiErrorMessage = (error: unknown, language: Language): string => {

@@ -1,4 +1,4 @@
-import { convertedTiffName, decodeFirstTiffPage, ORIENTATION_TRANSFORMS, UNSUPPORTED_TIFF, uploadKind } from './imageUploadCore';
+import { convertedTiffName, decodeFirstTiffPage, decodeTiffPages, ORIENTATION_TRANSFORMS, UNSUPPORTED_TIFF, uploadKind, type DecodedTiff } from './imageUploadCore';
 
 export interface PreparedUpload {
   dataUrl: string;
@@ -16,20 +16,7 @@ const readDataUrl = (file: Blob): Promise<string> => new Promise((resolve, rejec
   reader.readAsDataURL(file);
 });
 
-export const prepareImageUpload = async (file: File, onProgress?: (phase: 'reading' | 'converting') => void): Promise<PreparedUpload> => {
-  onProgress?.('reading');
-  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-  const kind = uploadKind(signature, file.name, file.type);
-  if (kind === 'image') return { dataUrl: await readDataUrl(file), fileName: file.name };
-  if (kind === 'unsupportedTiff' || file.size < 8) throw new Error(UNSUPPORTED_TIFF);
-
-  // Load the decoder only for TIFF uploads; ordinary image uploads stay lightweight.
-  const UTIF = await import('utif2');
-  const buffer = await file.arrayBuffer();
-  onProgress?.('converting');
-  // Give React and the browser a chance to paint before synchronous TIFF decoding.
-  await new Promise<void>(resolve => setTimeout(resolve, 0));
-  const { width, height, rgba, orientation, dateOfPhoto } = decodeFirstTiffPage(UTIF, buffer);
+const tiffPageToJpeg = ({ width, height, rgba, orientation }: DecodedTiff): string => {
   const source = document.createElement('canvas');
   source.width = width;
   source.height = height;
@@ -51,5 +38,37 @@ export const prepareImageUpload = async (file: File, onProgress?: (phase: 'readi
   // Release large scan buffers between sequential uploads.
   source.width = source.height = canvas.width = canvas.height = 0;
   if (!dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('Could not convert the TIFF to JPEG.');
-  return { dataUrl, fileName: convertedTiffName(file.name), dateOfPhoto };
+  return dataUrl;
 };
+
+export const prepareImageUpload = async (file: File, onProgress?: (phase: 'reading' | 'converting') => void): Promise<PreparedUpload> => {
+  onProgress?.('reading');
+  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const kind = uploadKind(signature, file.name, file.type);
+  if (kind === 'image') return { dataUrl: await readDataUrl(file), fileName: file.name };
+  if (kind === 'unsupportedTiff' || file.size < 8) throw new Error(UNSUPPORTED_TIFF);
+
+  // Load the decoder only for TIFF uploads; ordinary image uploads stay lightweight.
+  const UTIF = await import('utif2');
+  const buffer = await file.arrayBuffer();
+  onProgress?.('converting');
+  // Give React and the browser a chance to paint before synchronous TIFF decoding.
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  const page = decodeFirstTiffPage(UTIF, buffer);
+  return { dataUrl: tiffPageToJpeg(page), fileName: convertedTiffName(file.name), dateOfPhoto: page.dateOfPhoto };
+};
+
+/** Every page in a file added to a document: a TIFF may hold several, any other image is one page. */
+export async function* prepareDocumentPages(file: File, onProgress?: (phase: 'reading' | 'converting') => void): AsyncGenerator<PreparedUpload> {
+  onProgress?.('reading');
+  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  if (uploadKind(signature, file.name, file.type) !== 'tiff') { yield await prepareImageUpload(file, onProgress); return; }
+  const UTIF = await import('utif2');
+  const buffer = await file.arrayBuffer();
+  onProgress?.('converting');
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  for (const page of decodeTiffPages(UTIF, buffer)) {
+    yield { dataUrl: tiffPageToJpeg(page), fileName: convertedTiffName(file.name), dateOfPhoto: page.dateOfPhoto };
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+}

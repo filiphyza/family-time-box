@@ -12,6 +12,7 @@ export interface PhotoNavigationProps {
   activeEdge: 'left' | 'right' | null;
   disabled?: boolean;
   loop?: boolean; // The last photo leads back to the first (review mode).
+  labels?: { group: string; position: string; previous: string; next: string }; // What is moved through, when not photos.
 }
 
 // Keep this state in App so an arrow stays revealed when navigation remounts a photo.
@@ -45,8 +46,9 @@ export const useViewportEdge = (): PhotoNavigationProps['activeEdge'] => {
   return edge;
 };
 
-export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, language, onPrevious, onNext, activeEdge, disabled = false, loop = false }) => {
+export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, language, onPrevious, onNext, activeEdge, disabled = false, loop = false, labels }) => {
   const t = translations[language];
+  const text = labels || { group: t.photoNavigation, position: t.photoPosition, previous: t.previousPhoto, next: t.nextPhoto };
   const loops = loop && index >= 0 && total > 1;
   const hasPrevious = loops || index > 0;
   const hasNext = loops || index >= 0 && index < total - 1;
@@ -83,12 +85,12 @@ export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, 
   };
 
   return (
-    <div role="group" aria-label={t.photoNavigation} className="rk-plate pointer-events-none fixed inset-0 z-[60]">
-      <button type="button" onClick={onPrevious} disabled={disabled || !hasPrevious} aria-label={t.previousPhoto} title={`${t.previousPhoto} (←)`} className={`${arrowClasses(hasPrevious, 'left')} left-2 sm:left-4`}>
+    <div role="group" aria-label={text.group} className="rk-plate pointer-events-none fixed inset-0 z-[60]">
+      <button type="button" onClick={onPrevious} disabled={disabled || !hasPrevious} aria-label={text.previous} title={`${text.previous} (←)`} className={`${arrowClasses(hasPrevious, 'left')} left-2 sm:left-4`}>
         <ChevronLeft size={28} aria-hidden="true" />
       </button>
-      <span aria-label={t.photoPosition} aria-live="polite" aria-atomic="true" className="sr-only">{index + 1} / {total}</span>
-      <button type="button" onClick={onNext} disabled={disabled || !hasNext} aria-label={t.nextPhoto} title={`${t.nextPhoto} (→)`} className={`${arrowClasses(hasNext, 'right')} right-2 sm:right-4`}>
+      <span aria-label={text.position} aria-live="polite" aria-atomic="true" className="sr-only">{index + 1} / {total}</span>
+      <button type="button" onClick={onNext} disabled={disabled || !hasNext} aria-label={text.next} title={`${text.next} (→)`} className={`${arrowClasses(hasNext, 'right')} right-2 sm:right-4`}>
         <ChevronRight size={28} aria-hidden="true" />
       </button>
     </div>

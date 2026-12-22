@@ -1,4 +1,4 @@
-import type { FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
+import type { Correspondent, FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
 import { getFamilyMaidenNames, getPhotoDescriptionPeople, hasKnownYear, isUnconfirmedPerson, normalizePersonName, personLabel, personNameKey } from './people';
 export { isUnconfirmedPerson } from './people';
 import { getFamilyRelationshipLabels } from './familyRelationships';
@@ -175,7 +175,7 @@ export interface PeopleDirectory {
   tagLabel: (tag: FaceTag, photo: Pick<Photo, 'personIds'>) => string;
 }
 
-export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo[], language: Language): PeopleDirectory => {
+export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo[], language: Language, others: PhotoPerson[] = []): PeopleDirectory => {
   const index = indexPeople(tree?.people || []);
   const cache = new WeakMap<object, PhotoPerson[]>();
   const onPhoto = (photo: TaggedPhoto) => {
@@ -185,6 +185,8 @@ export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo
   };
   const everyone = new Map<string, PhotoPerson>();
   for (const person of index.byId.values()) everyone.set(idKey(person.id), { key: idKey(person.id), name: person.name, personId: person.id });
+  // People known only from documents can be chosen everywhere too.
+  for (const person of others) if (!everyone.has(person.key)) everyone.set(person.key, person);
   const photosByPerson = new Map<string, Photo[]>();
   const usedAt = new Map<string, number>();
   for (const photo of photos) for (const person of onPhoto(photo)) {
@@ -224,6 +226,32 @@ export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo
       || b.photoCount - a.photoCount || a.label.localeCompare(b.label));
   const label = (person: PhotoPerson) => labels.get(person.key) || person.name;
   return { index, people, photosByPerson, onPhoto, label, tagLabel: (tag, photo) => label(resolveFaceTag(tag, photo, index)) };
+};
+
+/** The spelling the archive already uses, and the person in the tree when the name means just one. */
+export const knownPerson = (directory: PeopleDirectory, choice: PersonChoice): PersonChoice => {
+  const known = directory.people.filter(person => choice.personId ? person.personId === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
+  return known.length === 1 ? { name: known[0].name, ...(known[0].personId ? { personId: known[0].personId } : {}) } : { ...choice, name: normalizePersonName(choice.name) };
+};
+
+/** Who a document's sender or recipient is; the tree id keeps pointing at a renamed person. */
+export const resolveCorrespondent = (entry: Correspondent, index: PeopleIndex): PhotoPerson => {
+  const named = index.byName.get(personNameKey(entry.name)) || [];
+  const person = entry.personId && index.byId.get(entry.personId) || (named.length === 1 ? named[0] : undefined);
+  return person ? { key: idKey(person.id), name: person.name, personId: person.id } : { key: nameKey(entry.name), name: entry.name };
+};
+
+/** After the family tree changed, keeps senders and recipients pointing at the same people. */
+export const correspondentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
+  const before = indexPeople(previous);
+  const relink = relinker(previous, next);
+  return (entry: Correspondent): Correspondent => {
+    const { name, personId } = resolveCorrespondent(entry, before);
+    if (!personId) return entry;
+    const [current] = relink({ people: [name], faceTags: [], personIds: [personId] }).people;
+    const { personId: _, ...rest } = entry;
+    return { ...rest, name: current, ...(next.some(person => person.id === personId) ? { personId } : {}) };
+  };
 };
 
 /**
