@@ -73,7 +73,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   const names = (entries: ArchiveDocument['senders']) => entries.map(entry => markUnconfirmed(resolveCorrespondent(entry, directory.index).name, entry.unconfirmed)).join(', ');
   const correspondenceOf = (document: ArchiveDocument) => {
     const from = names(document.senders), to = names(document.recipients);
-    return from && to ? `${from} → ${to}` : from ? `${d.from}: ${from}` : to ? `${d.to}: ${to}` : '';
+    return from && to ? `${from} → ${to}` : from ? `${d.from(document.senders.length)}: ${from}` : to ? `${d.to}: ${to}` : '';
   };
   const shown: ArchiveDocument[] = useMemo(() => filterArchive<ArchiveDocument>(api.documents, filters, document => {
     const people = [...document.senders, ...document.recipients].map(entry => resolveCorrespondent(entry, directory.index));

@@ -52,7 +52,7 @@ test('files added together become one document in name order, ready for its deta
   await expect(editor(page)).toBeVisible();
   await expect(editor(page).getByRole('list', { name: 'Pages' }).getByRole('listitem')).toHaveCount(3);
 
-  for (const [group, name] of [['Senders', 'Anna Malá'], ['Senders', 'Ján Malý'], ['Recipients', 'Teta Eva']]) {
+  for (const [group, name] of [['Authors', 'Anna Malá'], ['Authors', 'Ján Malý'], ['Recipients', 'Teta Eva']]) {
     const input = editor(page).getByRole('group', { name: group, exact: true }).getByRole('combobox');
     await input.fill(name); await input.press('Enter');
   }
@@ -81,7 +81,7 @@ test('files added together become one document in name order, ready for its deta
 test('several people can be picked in a row without the list closing', async ({ page }) => {
   await seed(page, [{ id: 'letter', pages: 1 }]);
   await tile(page, 'letter').click();
-  const senders = editor(page).getByRole('group', { name: 'Senders', exact: true });
+  const senders = editor(page).getByRole('group', { name: 'Authors', exact: true });
   await senders.getByRole('combobox').click();
   await senders.getByRole('option', { name: /Anna Malá/ }).click();
   await senders.getByRole('option', { name: /Ján Malý/ }).click();
@@ -188,6 +188,7 @@ test('AI describes all pages together and restores the page in view', async ({ p
     await route.fulfill({ json: { candidates: [{ content: { role: 'model', parts } }] } });
   });
   await seed(page, [{ id: 'letter', pages: 3, description: '', notes: 'from the war years', senders: [{ name: 'Anna Malá', personId: 'a' }] }]);
+  await expect(page.locator('.doc-tile')).toContainText('Author: Anna Malá');
   await page.locator('.doc-tile').click();
   await editor(page).getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Grandma Anna writes about the harvest.');
