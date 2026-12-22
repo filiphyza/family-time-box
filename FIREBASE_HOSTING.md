@@ -74,6 +74,11 @@ for Cloud Storage. Set a budget alert.
   allowance for family use.
 - The service-account key gives full control of the project. Keep it private and delete it in the console after the upload.
 
+- The built site has a content security policy (`vite.csp.ts`): the browser refuses scripts and connections to
+  services that are not listed there. When the app starts to use another service, add it, and check with
+  `npm run test:csp`. A Firebase project entered in Settings must use its default sign-in domain
+  (`….firebaseapp.com` or `….web.app`); a custom `authDomain` works only in the `FIREBASE_CONFIG` of the build.
+
 ## Optional: analyse photos on the server
 
 By default, face signatures, scene fingerprints and automatic suggestions are computed in the browser while the app is open.
