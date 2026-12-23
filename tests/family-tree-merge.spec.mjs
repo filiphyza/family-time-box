@@ -310,6 +310,17 @@ test.describe('a rename while another device renames', () => {
   });
 });
 
+/** Runs `namesSaved` when the names are changed and the tree is not yet; the save of the tree then fails or goes on. */
+const interfere = async succeeds => {
+  const { adapter } = (await import('/services/storageService.ts')).storageService, { changeTree } = adapter;
+  let calls = 0;
+  // The first call finds out that names change, the second one saves the tree after them.
+  adapter.changeTree = async (...args) => {
+    if (++calls === 2) { await window.namesSaved(); if (!succeeds) throw new Error('Full'); }
+    return changeTree.apply(adapter, args);
+  };
+};
+
 for (const storage of ['browser', 'folder']) {
   test(`two tabs rename the same person at once: ${storage}`, async ({ context }) => {
     const { one, two, stored, fill } = await devices[storage]({ context });
@@ -319,7 +330,7 @@ for (const storage of ['browser', 'folder']) {
     await one.evaluate(async () => {
       const { adapter } = (await import('/services/storageService.ts')).storageService, { savePhotoPeople } = adapter;
       window.named = new Promise(resolve => {
-        adapter.savePhotoPeople = async changes => { await savePhotoPeople.call(adapter, changes); resolve(); await new Promise(done => setTimeout(done, 1500)); };
+        adapter.savePhotoPeople = async (...changes) => { await savePhotoPeople.call(adapter, ...changes); resolve(); await new Promise(done => setTimeout(done, 1500)); };
       });
     });
     const first = act(one, 'change', 'c', { firstName: 'Cyprián' });
@@ -342,7 +353,7 @@ for (const storage of ['browser', 'folder']) {
     await one.evaluate(async () => {
       const { adapter } = (await import('/services/storageService.ts')).storageService, { savePhotoPeople } = adapter;
       let forward = false; // the names are changed, then changed back
-      adapter.savePhotoPeople = async changes => { forward = !forward; await savePhotoPeople.call(adapter, changes); if (forward) await window.namesSaved(); };
+      adapter.savePhotoPeople = async (...changes) => { forward = !forward; await savePhotoPeople.call(adapter, ...changes); if (forward) await window.namesSaved(); };
     });
     if (endless) {
       expect(await attempt(one, 'change', 'c', { firstName: 'Cyprián' })).toBe('The family tree changed while it was being saved.');
@@ -352,6 +363,75 @@ for (const storage of ['browser', 'folder']) {
       await act(one, 'change', 'c', { firstName: 'Cyprián' });
       await expectNames(stored, 'Cyprián Nový');
     }
+  });
+
+  for (const outcome of ['fails', 'fails for now, then succeeds']) test(`a rename that ${outcome} leaves alone what another tab saved meanwhile: ${storage}`, async ({ context }) => {
+    const { one, two, stored, fill } = await devices[storage]({ context });
+    const succeeds = outcome !== 'fails', face = { id: 'f1', name: 'Cyril Starý', x: 10, y: 10 };
+    await fill({ ...ARCHIVE,
+      photos: [{ id: 'pc', people: ['Boris Starý', 'Cyril Starý'], faceTags: [face], unconfirmed: { people: [{ name: 'Cyril Starý' }] } }, { id: 'off', people: ['Cyril Starý', 'Boris Starý'] }, { id: 'same', people: ['Cyril Starý', 'Boris Starý'] }],
+      documents: DOCUMENTS });
+    await load(one, stored); await load(two, stored);
+    await one.exposeFunction('namesSaved', () => two.evaluate(async succeeds => {
+      const { storageService: storage } = await import('/services/storageService.ts');
+      const photos = await storage.loadPhotos(), documents = await storage.loadDocuments();
+      const [pc, off] = ['pc', 'off'].map(id => photos.find(photo => photo.id === id)), dc = documents.find(({ id }) => id === 'dc');
+      window.seen = pc.people;
+      await storage.savePhoto({ ...pc, people: [...pc.people, 'Dana Nová'], faceTags: [{ ...pc.faceTags[0], x: 20 }, { id: 'f2', name: 'Dana Nová', x: 50, y: 50 }], unconfirmed: { people: [...pc.unconfirmed.people, { name: 'Dana Nová' }] }, description: 'Picnic' }, pc);
+      await storage.savePhoto({ ...off, people: ['Boris Starý'] }, off);
+      await storage.saveDocument({ ...dc, senders: [{ ...dc.senders[0], unconfirmed: true }, { name: 'Dana Nová' }], recipients: [], notes: 'Found' });
+      if (succeeds) await storage.adapter.changeTree(['tree'], ({ tree }) => ({ tree: { ...tree, people: tree.people.map(person => person.id === 'b' ? { ...person, birthDate: '1941' } : person) } }), () => {});
+    }, succeeds));
+    await one.evaluate(interfere, succeeds);
+    expect(await attempt(one, 'change', 'c', { firstName: 'Cyprián' })).toBe(succeeds ? 'saved' : 'Full');
+    expect(await two.evaluate(() => window.seen)).toEqual(['Boris Starý', 'Cyprián Starý']);
+    const name = succeeds ? 'Cyprián Starý' : 'Cyril Starý', { tree, photos, documents } = await stored();
+    const photo = id => photos.find(photo => photo.id === id);
+    expect(tree.people.find(({ id }) => id === 'c').name).toBe(name);
+    expect(photo('pc')).toMatchObject({ people: ['Boris Starý', name, 'Dana Nová'], description: 'Picnic' });
+    expect(photo('pc').faceTags).toMatchObject([{ id: 'f1', name, x: 20 }, { id: 'f2', name: 'Dana Nová' }]);
+    expect(photo('pc').unconfirmed.people.map(({ name }) => name).sort()).toEqual([name, 'Dana Nová'].sort());
+    expect(photo('off').people).toEqual(['Boris Starý']);
+    expect(photo('same').people).toEqual([name, 'Boris Starý']);
+    expect(documents[0]).toMatchObject({ senders: [{ name, unconfirmed: true }, { name: 'Dana Nová' }], recipients: [], notes: 'Found' });
+  });
+
+  for (const succeeds of [false, true]) test(`a photo and a document deleted during a rename that ${succeeds ? 'succeeds' : 'fails'} stay deleted: ${storage}`, async ({ context }) => {
+    const { one, two, stored, fill } = await devices[storage]({ context });
+    await fill({ ...ARCHIVE, photos: ['gone', 'pc'].map(id => ({ id, people: ['Cyril Starý'] })), documents: ['gone', 'dc'].map(id => ({ id, senders: [{ name: 'Cyril Starý' }] })) });
+    await load(one, stored); await load(two, stored);
+    await one.exposeFunction('namesSaved', () => two.evaluate(async succeeds => {
+      const { storageService: storage } = await import('/services/storageService.ts');
+      await storage.deletePhoto('gone'); await storage.deleteDocument('gone');
+      if (succeeds) await storage.adapter.changeTree(['tree'], ({ tree }) => ({ tree: { ...tree, people: tree.people.map(person => person.id === 'b' ? { ...person, birthDate: '1941' } : person) } }), () => {});
+    }, succeeds));
+    await one.evaluate(interfere, succeeds);
+    expect(await attempt(one, 'change', 'c', { firstName: 'Cyprián' })).toBe(succeeds ? 'saved' : 'Full');
+    const { photos, documents } = await stored(), name = succeeds ? 'Cyprián Starý' : 'Cyril Starý';
+    expect(photos.map(({ id, people }) => [id, people])).toEqual([['pc', [name]]]);
+    expect(documents.map(({ id, senders }) => [id, senders[0].name])).toEqual([['dc', name]]);
+  });
+
+  test(`a photo or document whose name cannot be taken back does not keep the others from it: ${storage}`, async ({ context }) => {
+    const { one, stored, fill } = await devices[storage]({ context });
+    const both = { senders: [{ name: 'Cyril Starý' }] };
+    await fill({ ...ARCHIVE, photos: ['p1', 'p2', 'p3'].map(id => ({ id, people: ['Cyril Starý'] })), documents: [{ id: 'd1', ...both }, { id: 'd2', ...both }] });
+    await load(one, stored);
+    await one.evaluate(async () => {
+      const { storageService: storage } = await import('/services/storageService.ts'), { adapter } = storage, { changeTree, savePhotoPeople } = adapter;
+      let calls = 0;
+      adapter.changeTree = async (...args) => {
+        if (++calls < 2) return changeTree.apply(adapter, args);
+        const store = storage.documentStore(adapter), { changePeople } = store;
+        adapter.savePhotoPeople = async (ids, change) => { if (ids.includes('p1')) throw new Error('Broken'); await savePhotoPeople.call(adapter, ids, change); };
+        store.changePeople = async (id, change) => { if (id === 'd1') throw new Error('Broken'); await changePeople.call(store, id, change); };
+        throw new Error('Full');
+      };
+    });
+    expect(await attempt(one, 'change', 'c', { firstName: 'Cyprián' })).toBe('namesNotRestored');
+    const { photos, documents } = await stored();
+    expect(Object.fromEntries(photos.map(({ id, people }) => [id, people[0]]))).toEqual({ p1: 'Cyprián Starý', p2: 'Cyril Starý', p3: 'Cyril Starý' });
+    expect(Object.fromEntries(documents.map(({ id, senders }) => [id, senders[0].name]))).toEqual({ d1: 'Cyprián Starý', d2: 'Cyril Starý' });
   });
 }
 

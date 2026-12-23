@@ -2,7 +2,7 @@ import type { FamilyTreeArchive, FamilyTreeData, FamilyTreeFamily } from '../typ
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread'
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread' | 'namesNotRestored'
   | 'changedElsewhere' | 'goneElsewhere' | 'startedElsewhere' | 'suggestionHandled';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
@@ -21,6 +21,7 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   generationConflict: 'This relationship would place a person in conflicting generations.',
   notLoaded: 'The family tree file was missing when the archive was opened and is there now. Nothing was saved.',
   documentsUnread: 'The documents could not be read, so the names in them could not be changed. Nothing was saved.',
+  namesNotRestored: 'The family tree could not be saved, and some names on photos or in documents could not be changed back.',
   changedElsewhere: 'The family tree was changed elsewhere and this change no longer fits it. Nothing was saved.',
   goneElsewhere: 'Someone this change is about was removed from the family tree elsewhere. Nothing was saved.',
   startedElsewhere: 'The family tree was started elsewhere. Nothing was saved.',

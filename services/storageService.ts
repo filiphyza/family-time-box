@@ -5,7 +5,7 @@ import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { applyTreeEdit, canRepeatTreeEdit, type TreeEdit } from '../utils/treeChanges';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
-import { documentRelinker, relinker } from '../utils/personDirectory';
+import { documentRelinker, relinker, takeBackDocumentNames, takeBackPhotoNames, withPeople, type PhotoPeople, type Renamed } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, EditRefusedError, FolderDocumentBackend, NotSentError, sendEdit, type DocumentBackend, type ResultChange } from './documentStorage';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
@@ -33,7 +33,6 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 /** Called with every answer of the archive. True: the next one may take long, as there is much to read. */
 export type SaveProgress = (long: boolean) => void;
 
-export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>;
 
 interface StorageAdapter {
   loadFamilyTree(): Promise<FamilyTreeData>;
@@ -73,7 +72,8 @@ interface StorageAdapter {
    */
   saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]>;
   /** Left out where changeTree takes care of the photos. */
-  savePhotoPeople?(changes: PhotoPeople[]): Promise<void>;
+  /** Changes who is on these photos as they are stored now; those that were deleted are left out. */
+  savePhotoPeople?(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void>;
   deletePhoto(id: string): Promise<void>;
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
@@ -391,18 +391,12 @@ class FileSystemAdapter implements StorageAdapter {
     return changes;
   }
 
-  async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
-    if (!changes.length) return;
-    const file = this.file('photos');
+  async savePhotoPeople(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void> {
+    if (!ids.length) return;
+    const file = this.file('photos'), wanted = new Set(ids);
     const photos = await file.list<Photo>();
-    for (const change of changes) {
-      const photo = photos.find(item => item.id === change.id);
-      if (!photo) throw new Error('A photo is no longer in this archive.');
-      photo.people = change.people; photo.faceTags = change.faceTags;
-      if (change.personIds) photo.personIds = change.personIds; else delete photo.personIds;
-      if (change.unconfirmed) photo.unconfirmed = change.unconfirmed; else delete photo.unconfirmed;
-    }
-    await file.write(photos);
+    const next = photos.map(photo => wanted.has(photo.id) ? withPeople(photo, change) : photo);
+    if (next.some((photo, position) => photo !== photos[position])) await file.write(next);
   }
 
   async saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void> {
@@ -1283,7 +1277,7 @@ class StorageService {
           if (outdated) throw new Error('The family tree changed while it was being saved.');
           return change(stored);
         }, () => {}), () => current);
-      } catch (error) { if (!outdated || !tries || error instanceof AggregateError) throw error; }
+      } catch (error) { if (!outdated || !tries || error instanceof FamilyTreeError) throw error; }
     }
   }
 
@@ -1293,22 +1287,32 @@ class StorageService {
     const documents = this.documentStore(adapter);
     // Without them, the names in the documents would silently stay the old ones. This device may have read them long ago.
     const originalDocuments = await documents.records().catch((error): never => { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); });
-    const relinkedDocuments = originalDocuments.map(documentRelinker(previous.people, next.people));
+    const relinkDocument = documentRelinker(previous.people, next.people);
     const photos = await adapter.loadPhotos();
     try {
-      const originals = photos.filter(photo => relink(photo) !== photo);
+      // Each record is changed as it is stored at that moment: other tabs do not wait with photos and documents.
+      const photoNames = new Map<string, Renamed<PhotoPeople>>(), documentNames = new Map<string, Renamed<ArchiveDocument>>();
+      const renaming = <R extends { id: string }>(names: Map<string, Renamed<R>>, rename: (record: R) => R) => (before: R): R => {
+        const after = rename(before);
+        names.set(before.id, { before, after });
+        return after;
+      };
       try {
-        await adapter.savePhotoPeople!(originals.map(photo => relink(photo)));
-        await documents.savePeople(originalDocuments, relinkedDocuments);
+        await adapter.savePhotoPeople!(photos.filter(photo => relink(photo) !== photo).map(photo => photo.id), renaming(photoNames, photo => relink(photo)));
+        for (const { id } of originalDocuments.filter(document => !sameValue(relinkDocument(document), document))) await documents.changePeople(id, renaming(documentNames, relinkDocument));
         return await saveTree();
       } catch (error) {
         // Keep the names of the stored tree if either the photo metadata or the tree cannot commit.
-        try {
-          const { people } = current(), relinkBack = relinker(previous.people, people);
-          await adapter.savePhotoPeople!(originals.map(photo => relinkBack(photo)));
-          await documents.savePeople(relinkedDocuments, originalDocuments.map(documentRelinker(previous.people, people)));
-        }
-        catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
+        const { people } = current(), unchanged = sameValue(people, previous.people);
+        const relinkBack = relinker(previous.people, people), relinkDocumentBack = documentRelinker(previous.people, people);
+        const photoBack = (stored: PhotoPeople) => { const { before, after } = photoNames.get(stored.id)!; return takeBackPhotoNames(stored, after, unchanged ? before : relinkBack(before)); };
+        const documentBack = (stored: ArchiveDocument) => { const { before, after } = documentNames.get(stored.id)!; return takeBackDocumentNames(stored, after, unchanged ? before : relinkDocumentBack(before)); };
+        const failures: unknown[] = [];
+        const attempt = (work: Promise<void>) => work.catch(problem => { failures.push(problem); });
+        // One by one if they cannot all be saved at once, so that one of them does not keep the others from it.
+        await adapter.savePhotoPeople!([...photoNames.keys()], photoBack).catch(async () => { for (const id of photoNames.keys()) await attempt(adapter.savePhotoPeople!([id], photoBack)); });
+        for (const id of documentNames.keys()) await attempt(documents.changePeople(id, documentBack));
+        if (failures.length) { console.error('Names on photos or in documents could not be restored', error, ...failures); throw new FamilyTreeError('namesNotRestored'); }
         throw error;
       }
     } finally {

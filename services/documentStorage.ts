@@ -3,6 +3,7 @@ import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromSer
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
+import { sameValue } from '../utils/photoChanges';
 import { signedInUser } from './firebaseApp';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
@@ -200,12 +201,16 @@ export class DocumentStore {
 
   /** Every stored record, whatever this device has read before. */
   records(): Promise<ArchiveDocument[]> { return this.backend.loadRecords(); }
-  /** Changes the people of the records that `from` has, to what they are in `to`. */
-  async savePeople(from: ArchiveDocument[], to: ArchiveDocument[]): Promise<void> {
-    for (const [index, record] of from.entries()) {
-      const edit = documentEdit(record, to[index]);
-      if (edit) await this.backend.editRecord(record.id, edit);
-    }
+  /** Changes the people of a record as it is stored now. One that was deleted is left out. */
+  async changePeople(id: string, change: (record: ArchiveDocument) => ArchiveDocument): Promise<void> {
+    const nothing = new Error('Nothing to change.');
+    try {
+      await this.backend.changeRecord(id, stored => {
+        const next = stored && change(stored);
+        if (!next || sameValue(next, stored)) throw nothing;
+        return next;
+      });
+    } catch (error) { if (error !== nothing) throw error; }
   }
 
   /** The records have this change of the people already; the copies kept here follow. */

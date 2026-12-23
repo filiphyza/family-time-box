@@ -1,5 +1,6 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
+import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
 
@@ -137,21 +138,20 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhotoPeople(changes: Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>[]): Promise<void> {
-    if (!changes.length) return;
+  async savePhotoPeople(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void> {
+    if (!ids.length) return;
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
       const store = transaction.objectStore(STORE_NAME);
       let failure: unknown;
-      for (const change of changes) {
-        const request = store.get(change.id);
+      for (const id of ids) {
+        const request = store.get(id);
         request.onsuccess = () => {
+          if (!request.result) return; // deleted meanwhile
           try {
-            if (!request.result) throw new Error('A photo is no longer in this archive.');
-            const { personIds, unconfirmed, ...photo } = request.result;
-            store.put({ ...photo, people: change.people, faceTags: change.faceTags, ...(change.personIds ? { personIds: change.personIds } : {}),
-              ...(change.unconfirmed ? { unconfirmed: change.unconfirmed } : {}) });
+            const next = withPeople(request.result, change);
+            if (next !== request.result) store.put(next);
           } catch (error) { failure = error; transaction.abort(); }
         };
       }
