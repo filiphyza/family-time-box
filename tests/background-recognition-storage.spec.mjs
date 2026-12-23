@@ -29,7 +29,8 @@ test('queued recognition cannot write into another folder with the same photo ID
     release();
     await switched;
     const state = await outcome;
-    const records = await Promise.all(folders.map(async folder => JSON.parse(await (await (await folder.getFileHandle('ancestry_db.json')).getFile()).text())));
+    const { readArchiveFile } = await import('/tests/archive-file.mjs');
+    const records = await Promise.all(folders.map(async folder => readArchiveFile(await folder.getFileHandle('ancestry_db.json'))));
     return { state, indexed: records.map(photos => Boolean(photos[0].faceRecognition)) };
   }, index);
   expect(result).toEqual({ state: 'invalidated', indexed: [false, false] });

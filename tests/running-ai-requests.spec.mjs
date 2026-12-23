@@ -33,8 +33,8 @@ const browserRecord = (page, kind) => page.evaluate(async kind => {
 }, kind);
 const folderRecord = (page, name, kind = 'photo') => page.evaluate(async ({ name, kind }) => {
   const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
-  const text = await (await (await folder.getFileHandle(kind === 'photo' ? 'ancestry_db.json' : 'ancestry_documents.json')).getFile()).text();
-  return JSON.parse(text)[0];
+  const { readArchiveFile } = await import('/tests/archive-file.mjs');
+  return (await readArchiveFile(await folder.getFileHandle(kind === 'photo' ? 'ancestry_db.json' : 'ancestry_documents.json')))[0];
 }, { name, kind });
 /** Opens a folder with copies of the photo and the document in browser storage: same ids and, as in copied or old archives, same revision. */
 const useFolder = (page, name, changes = {}) => page.evaluate(async ({ name, changes }) => {
@@ -55,7 +55,8 @@ const useFolder = (page, name, changes = {}) => page.evaluate(async ({ name, cha
   for (const [image, fileName] of scans) pages.push(await storageService.storeDocumentPage(document.id, image, fileName));
   await storageService.saveDocument({ ...document, pages });
   const file = await folder.getFileHandle('ancestry_db.json');
-  const records = JSON.parse(await (await file.getFile()).text());
+  const { readArchiveFile } = await import('/tests/archive-file.mjs');
+  const records = await readArchiveFile(file);
   records[0].originalRevision = photo.originalRevision;
   const writer = await file.createWritable(); await writer.write(JSON.stringify(records)); await writer.close();
   await storageService.loadPhotos();
@@ -328,7 +329,8 @@ for (const storage of ['browser', 'folder']) {
       if (storage === 'folder') {
         const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('folder');
         const file = await folder.getFileHandle(kind === 'photo' ? 'ancestry_db.json' : 'ancestry_documents.json');
-        const records = JSON.parse(await (await file.getFile()).text()); apply(records[0]);
+        const { readArchiveFile } = await import('/tests/archive-file.mjs');
+        const records = await readArchiveFile(file); apply(records[0]);
         const writer = await file.createWritable(); await writer.write(JSON.stringify(records)); await writer.close();
         return;
       }

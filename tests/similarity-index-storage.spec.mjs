@@ -114,7 +114,8 @@ test('queued similarity cannot write into another folder with the same photo ID'
     release();
     await switched;
     const outcome = await pending;
-    const records = await Promise.all(folders.map(async folder => JSON.parse(await (await (await folder.getFileHandle('ancestry_db.json')).getFile()).text())));
+    const { readArchiveFile } = await import('/tests/archive-file.mjs');
+    const records = await Promise.all(folders.map(async folder => readArchiveFile(await folder.getFileHandle('ancestry_db.json'))));
     return { outcome, indexed: records.map(photos => Boolean(photos[0].similarityIndex)) };
   }, descriptor);
   expect(result).toEqual({ outcome: 'invalidated', indexed: [false, false] });
