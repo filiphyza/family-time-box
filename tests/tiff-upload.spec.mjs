@@ -82,7 +82,7 @@ test('local folder storage writes converted JPEG bytes with a jpg path', async (
       createWritable: async () => ({ write: async data => saved.set(name, data), close: async () => {} }),
     });
     window.showDirectoryPicker = async () => ({
-      getDirectoryHandle: async () => ({ getFileHandle: async name => makeFile(`images/${name}`) }),
+      getDirectoryHandle: async () => ({ getFileHandle: async name => makeFile(`images/${name}`), keys: async function* () {} }),
       getFileHandle: async name => makeFile(name),
     });
     const { storageService } = await import('/services/storageService.ts');

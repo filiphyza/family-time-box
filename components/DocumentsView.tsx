@@ -152,8 +152,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
       </div>
       {api.loadError ? (
         <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
-          <p>{api.loadError === 'denied' ? d.loadDenied : d.loadFailed}</p>
+          <p>{api.loadError === 'denied' ? d.loadDenied : api.loadError === 'lost' ? d.lost : d.loadFailed}</p>
           <button type="button" onClick={() => void api.load()} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{d.retry}</button>
+          {api.loadError === 'lost' && <>
+            <p className="text-sm text-ink-soft">{d.startNewHelp}</p>
+            <button type="button" disabled={api.loading} onClick={() => { if (window.confirm(d.startNewConfirm)) void api.replaceLost(); }} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{d.startNew}</button>
+          </>}
         </div>
       ) : <>
         <ArchiveToolbar filters={filters} onFiltersChange={onFiltersChange} directory={directory} familyGroups={familyGroups} locations={documentLocations} language={language}

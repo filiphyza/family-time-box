@@ -5,6 +5,7 @@ import { describeTreeSuggestion, projectTree, suggestionBranch, suggestionNeeds,
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { translations } from '../utils/translations';
 import { AiSuggestionBadge } from './AiSuggestionBadge';
+import { saveRefusal } from '../utils/familyTree';
 
 interface Props {
   tree: FamilyTreeData;
@@ -61,7 +62,7 @@ export const TreeSuggestionsDialog: React.FC<Props> = ({ tree, suggestions, phot
     setBusyId(suggestion.id);
     setError(null);
     try { await onSuggestion(chosen, confirm); }
-    catch { setError(ai.treeSuggestionSaveFailed); }
+    catch (cause) { const refusal = saveRefusal(cause); setError(refusal ? t.treeErrors[refusal] : ai.treeSuggestionSaveFailed); }
     finally { setBusyId(null); }
   };
   const problemText = (problem: string) => t.treeErrors[problem as keyof typeof t.treeErrors] || t.treeInvalidRelation;

@@ -7,7 +7,7 @@ import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } fro
 import { correspondentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
-import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
+import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
@@ -30,7 +30,8 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>;
 
 interface StorageAdapter {
-  loadFamilyTree(): Promise<FamilyTreeData>;
+  /** `forSave`: read to replace the tree the page shows; fails if the page was told that there is none and there is. */
+  loadFamilyTree(forSave?: boolean): Promise<FamilyTreeData>;
   saveFamilyTree(tree: FamilyTreeData): Promise<void>;
   // Pending family-tree suggestions are stored apart from the tree, so saving the tree never drops them.
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
@@ -97,45 +98,34 @@ const blobToBase64 = (blob: Blob): Promise<string> => {
 // --- File System Adapter (Native Local) ---
 
 class FileSystemAdapter implements StorageAdapter {
-  async loadFamilyTree(): Promise<FamilyTreeData> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    let handle: FileSystemFileHandle;
-    try { handle = await this.dirHandle.getFileHandle(FAMILY_TREE_FILENAME); }
-    catch (error) {
-      if ((error as DOMException)?.name === 'NotFoundError') return emptyFamilyTree();
-      throw error;
-    }
-    const value = await (await handle.getFile()).text();
-    // Empty or invalid existing files are errors, not permission to overwrite them.
-    return validateFamilyTree(JSON.parse(value));
+  private files: { photos: ArchiveFile; tree: ArchiveFile; suggestions: ArchiveFile } | null = null;
+  private treeShownMissing = false;
+
+  private file(name: 'photos' | 'tree' | 'suggestions'): ArchiveFile {
+    if (!this.files) throw new Error('FileSystem not initialized');
+    return this.files[name];
+  }
+
+  async loadFamilyTree(forSave = false): Promise<FamilyTreeData> {
+    const value = await this.file('tree').read();
+    // Nothing else in the folder tells a missing tree from a new one, so it may be back by now.
+    if (!forSave) this.treeShownMissing = value === undefined;
+    else if (value !== undefined && this.treeShownMissing) throw new FamilyTreeError('notLoaded');
+    return value === undefined ? emptyFamilyTree() : validateFamilyTree(value);
   }
 
   async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const value = validateFamilyTree(tree);
-    const handle = await this.dirHandle.getFileHandle(FAMILY_TREE_FILENAME, { create: true });
-    const writable = await handle.createWritable();
-    try { await writable.write(JSON.stringify(value, null, 2)); await writable.close(); }
-    catch (error) { try { await writable.abort(); } catch {} throw error; }
+    await this.file('tree').write(validateFamilyTree(tree));
+    this.treeShownMissing = false;
   }
 
   async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    try {
-      const handle = await this.dirHandle.getFileHandle(TREE_SUGGESTIONS_FILENAME);
-      return validateTreeSuggestions(JSON.parse(await (await handle.getFile()).text()));
-    } catch (error) {
-      if ((error as DOMException)?.name === 'NotFoundError') return emptyTreeSuggestions();
-      throw error;
-    }
+    const value = await this.file('suggestions').read();
+    return value === undefined ? emptyTreeSuggestions() : validateTreeSuggestions(value);
   }
 
   async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const handle = await this.dirHandle.getFileHandle(TREE_SUGGESTIONS_FILENAME, { create: true });
-    const writable = await handle.createWritable();
-    try { await writable.write(JSON.stringify(validateTreeSuggestions(value), null, 2)); await writable.close(); }
-    catch (error) { try { await writable.abort(); } catch {} throw error; }
+    await this.file('suggestions').write(validateTreeSuggestions(value));
   }
 
   documentBackend(): DocumentBackend {
@@ -161,6 +151,16 @@ class FileSystemAdapter implements StorageAdapter {
     this.imagesHandle = images;
     this.dirHandle = handle;
     this.savedHandle = handle;
+    this.treeShownMissing = false;
+    const root = () => handle;
+    const photos = new ArchiveFile(DB_FILENAME, root, () => hasImage(images, PHOTO_ORIGINAL));
+    this.files = {
+      // Someone's own pictures in a new folder do not count.
+      photos,
+      // Ids of people on photos come from a tree. A missing one may have been left out on purpose, an emptied one was not.
+      tree: new ArchiveFile(FAMILY_TREE_FILENAME, root, async empty => empty && (await photos.list<Photo>()).some(photo => photo?.personIds?.length)),
+      suggestions: new ArchiveFile(TREE_SUGGESTIONS_FILENAME, root),
+    };
   }
 
   async pick(): Promise<ArchiveDirectoryHandle | null> {
@@ -225,70 +225,50 @@ class FileSystemAdapter implements StorageAdapter {
   }
 
   async loadPhotos(): Promise<Photo[]> {
-    if (!this.dirHandle) throw new Error("FileSystem not initialized");
-    
-    try {
-        // Read DB file
-        const fileHandle = await this.dirHandle.getFileHandle(DB_FILENAME, { create: true });
-        const file = await fileHandle.getFile();
-        const text = await file.text();
-        
-        let photos: Photo[] = [];
+    const photos = await this.file('photos').list<Photo>();
+
+    // Hydrate blobs
+    // The DB stores 'images/id_original.png'. We need to convert that to a Blob URL for the session.
+    const hydratedPhotos = await Promise.all(photos.map(async (p) => {
+        const copy = { ...p };
         try {
-            if (text.trim()) photos = JSON.parse(text);
-        } catch {
-            photos = [];
+            if (p.originalUrl && !p.originalUrl.startsWith('data:') && !p.originalUrl.startsWith('blob:')) {
+                const filename = p.originalUrl.split('/').pop();
+                if (filename) {
+                    const imgHandle = await this.imagesHandle.getFileHandle(filename);
+                    const imgFile = await imgHandle.getFile();
+                    copy.originalUrl = URL.createObjectURL(imgFile);
+                }
+            }
+            if (p.restoredUrl && !p.restoredUrl.startsWith('data:') && !p.restoredUrl.startsWith('blob:')) {
+                const filename = p.restoredUrl.split('/').pop();
+                if (filename) {
+                     const imgHandle = await this.imagesHandle.getFileHandle(filename);
+                     const imgFile = await imgHandle.getFile();
+                     copy.restoredUrl = URL.createObjectURL(imgFile);
+                     storedAddresses.set(copy.restoredUrl, p.restoredUrl);
+                }
+            }
+        } catch (e) {
+            console.warn(`Failed to load image file for ${p.id}`, e);
         }
-
-        // Hydrate blobs
-        // The DB stores 'images/id_original.png'. We need to convert that to a Blob URL for the session.
-        const hydratedPhotos = await Promise.all(photos.map(async (p) => {
-            const copy = { ...p };
+        if (p.thumbnailUrl && !p.thumbnailUrl.startsWith('data:') && !p.thumbnailUrl.startsWith('blob:')) {
             try {
-                if (p.originalUrl && !p.originalUrl.startsWith('data:') && !p.originalUrl.startsWith('blob:')) {
-                    const filename = p.originalUrl.split('/').pop();
-                    if (filename) {
-                        const imgHandle = await this.imagesHandle.getFileHandle(filename);
-                        const imgFile = await imgHandle.getFile();
-                        copy.originalUrl = URL.createObjectURL(imgFile);
-                    }
-                }
-                if (p.restoredUrl && !p.restoredUrl.startsWith('data:') && !p.restoredUrl.startsWith('blob:')) {
-                    const filename = p.restoredUrl.split('/').pop();
-                    if (filename) {
-                         const imgHandle = await this.imagesHandle.getFileHandle(filename);
-                         const imgFile = await imgHandle.getFile();
-                         copy.restoredUrl = URL.createObjectURL(imgFile);
-                         storedAddresses.set(copy.restoredUrl, p.restoredUrl);
-                    }
-                }
-            } catch (e) {
-                console.warn(`Failed to load image file for ${p.id}`, e);
+                const handle = await this.imagesHandle.getFileHandle(p.thumbnailUrl.split('/').pop()!);
+                copy.thumbnailUrl = URL.createObjectURL(await handle.getFile());
+            } catch {
+                delete copy.thumbnailUrl;
+                delete copy.thumbnailSource;
             }
-            if (p.thumbnailUrl && !p.thumbnailUrl.startsWith('data:') && !p.thumbnailUrl.startsWith('blob:')) {
-                try {
-                    const handle = await this.imagesHandle.getFileHandle(p.thumbnailUrl.split('/').pop()!);
-                    copy.thumbnailUrl = URL.createObjectURL(await handle.getFile());
-                } catch {
-                    delete copy.thumbnailUrl;
-                    delete copy.thumbnailSource;
-                }
-            }
-            return copy;
-        }));
+        }
+        return copy;
+    }));
 
-        return hydratedPhotos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
-
-    } catch (e) {
-        console.error("Failed to load DB from file system", e);
-        return [];
-    }
+    return hydratedPhotos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
   }
 
   async loadPhoto(known: Photo): Promise<Photo | null> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const photos = await this.file('photos').list<Photo>();
     const record = photos.find(item => item.id === known.id);
     if (!record) return null;
     // Images are session URLs here; keep them, with everything that describes them.
@@ -300,16 +280,9 @@ class FileSystemAdapter implements StorageAdapter {
   }
 
   async savePhoto(photo: Photo, replaceOriginal = false, _resetIndexes = false, base?: Photo): Promise<void> {
-      if (!this.dirHandle) throw new Error("FileSystem not initialized");
-
       // 1. Load current DB state (raw paths)
-      let currentPhotos: Photo[] = [];
-      try {
-        const fileHandle = await this.dirHandle.getFileHandle(DB_FILENAME, { create: true });
-        const file = await fileHandle.getFile();
-        const text = await file.text();
-        if (text.trim()) currentPhotos = JSON.parse(text);
-      } catch (error) { if (replaceOriginal || base) throw error; }
+      const file = this.file('photos');
+      const currentPhotos = await file.list<Photo>(!replaceOriginal && !base);
 
       if ((replaceOriginal || base) && !currentPhotos.some(item => item.id === photo.id)) {
         throw new Error('The photo is no longer in this archive.');
@@ -327,9 +300,7 @@ class FileSystemAdapter implements StorageAdapter {
             const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'png';
             const filename = `${photo.id}_${suffix}${revision ? `_${revision}` : ''}.${extension}`;
             const fileHandle = await this.imagesHandle.getFileHandle(filename, { create: true });
-            const writable = await fileHandle.createWritable();
-            try { await writable.write(blob); await writable.close(); }
-            catch (error) { try { await writable.abort(); } catch {} throw error; }
+            await writeFile(fileHandle, blob);
             return `images/${filename}`;
         }
         // If it's a blob url, we probably already saved it or just loaded it. 
@@ -349,9 +320,7 @@ class FileSystemAdapter implements StorageAdapter {
              const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'png';
             const filename = `${photo.id}_${suffix}.${extension}`;
              const fileHandle = await this.imagesHandle.getFileHandle(filename, { create: true });
-             const writable = await fileHandle.createWritable();
-             await writable.write(blob);
-             await writable.close();
+             await writeFile(fileHandle, blob);
              return `images/${filename}`;
         }
 
@@ -380,33 +349,24 @@ class FileSystemAdapter implements StorageAdapter {
       }
 
       // 4. Write DB
-      const dbHandle = await this.dirHandle.getFileHandle(DB_FILENAME, { create: true });
-      const writable = await dbHandle.createWritable();
-      try { await writable.write(JSON.stringify(currentPhotos, null, 2)); await writable.close(); }
-      catch (error) { try { await writable.abort(); } catch {} throw error; }
+      await file.write(currentPhotos);
   }
 
   async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const write = async (handle: FileSystemFileHandle, content: string | Blob) => {
-      const writable = await handle.createWritable();
-      try { await writable.write(content); await writable.close(); }
-      catch (error) { try { await writable.abort(); } catch {} throw error; }
-    };
+    const file = this.file('photos');
     const stored = { ...images };
     for (const [field, name] of [['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']] as const) if (images[field]) {
       const blob = await base64ToBlob(images[field]!);
       const filename = `${id}_${name}_${crypto.randomUUID()}.${({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png'}`;
-      await write(await this.imagesHandle!.getFileHandle(filename, { create: true }), blob);
+      await writeFile(await this.imagesHandle!.getFileHandle(filename, { create: true }), blob);
       stored[field] = `images/${filename}`;
     }
-    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const photos = await file.list<Photo>();
     const position = photos.findIndex(photo => photo.id === id);
     const changes = photoChanges(photos[position], decide(photos[position], stored));
     if (changes.length) {
       photos[position] = applyPhotoChanges(photos[position], changes);
-      await write(handle, JSON.stringify(photos, null, 2));
+      await file.write(photos);
     }
     if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
     return changes;
@@ -414,9 +374,8 @@ class FileSystemAdapter implements StorageAdapter {
 
   async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
     if (!changes.length) return;
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const file = this.file('photos');
+    const photos = await file.list<Photo>();
     for (const change of changes) {
       const photo = photos.find(item => item.id === change.id);
       if (!photo) throw new Error('A photo is no longer in this archive.');
@@ -424,28 +383,22 @@ class FileSystemAdapter implements StorageAdapter {
       if (change.personIds) photo.personIds = change.personIds; else delete photo.personIds;
       if (change.unconfirmed) photo.unconfirmed = change.unconfirmed; else delete photo.unconfirmed;
     }
-    const writer = await handle.createWritable();
-    try { await writer.write(JSON.stringify(photos, null, 2)); await writer.close(); }
-    catch (error) { try { await writer.abort(); } catch {} throw error; }
+    await file.write(photos);
   }
 
   async saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const file = this.file('photos');
+    const photos = await file.list<Photo>();
     const photo = photos.find(item => item.id === id);
     if (!photo) throw new Error('The photo is no longer in this archive.');
     if (index === null) delete photo.faceRecognition;
     else photo.faceRecognition = index;
-    const writer = await handle.createWritable();
-    try { await writer.write(JSON.stringify(photos, null, 2)); await writer.close(); }
-    catch (error) { try { await writer.abort(); } catch {} throw error; }
+    await file.write(photos);
   }
 
   async savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void> {
-    if (!this.dirHandle) throw new Error('FileSystem not initialized');
-    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const file = this.file('photos');
+    const photos = await file.list<Photo>();
     const photo = photos.find(item => item.id === id);
     if (!photo) throw new Error('The photo is no longer in this archive.');
     if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
@@ -453,48 +406,31 @@ class FileSystemAdapter implements StorageAdapter {
     }
     if (index === null) delete photo.similarityIndex;
     else photo.similarityIndex = index;
-    const writer = await handle.createWritable();
-    try { await writer.write(JSON.stringify(photos, null, 2)); await writer.close(); }
-    catch (error) { try { await writer.abort(); } catch {} throw error; }
+    await file.write(photos);
   }
 
   async saveThumbnail(photo: Photo): Promise<void> {
-    if (!this.dirHandle || !this.imagesHandle || !photo.thumbnailUrl) throw new Error('FileSystem not initialized');
-    const dbHandle = await this.dirHandle.getFileHandle(DB_FILENAME);
-    const photos: Photo[] = JSON.parse(await (await dbHandle.getFile()).text());
+    if (!this.imagesHandle || !photo.thumbnailUrl) throw new Error('FileSystem not initialized');
+    const file = this.file('photos');
+    const photos = await file.list<Photo>();
     const existing = photos.find(item => item.id === photo.id);
     if (!existing) return;
     const blob = await base64ToBlob(photo.thumbnailUrl);
     const extension = blob.type === 'image/webp' ? 'webp' : 'png';
     const filename = `${photo.id}_thumbnail.${extension}`;
     const fileHandle = await this.imagesHandle.getFileHandle(filename, { create: true });
-    const imageWriter = await fileHandle.createWritable();
-    await imageWriter.write(blob);
-    await imageWriter.close();
+    await writeFile(fileHandle, blob);
     existing.thumbnailUrl = `images/${filename}`;
     existing.thumbnailSource = photo.thumbnailSource;
-    const writer = await dbHandle.createWritable();
-    await writer.write(JSON.stringify(photos, null, 2));
-    await writer.close();
+    await file.write(photos);
   }
 
   async deletePhoto(id: string): Promise<void> {
-     if (!this.dirHandle) throw new Error("FileSystem not initialized");
-     
-     // Remove from DB file
-     // (Optional: Remove image files. Skipping for safety in this demo)
-     
-     let currentPhotos: Photo[] = [];
-     const dbHandle = await this.dirHandle.getFileHandle(DB_FILENAME, { create: true });
-     const file = await dbHandle.getFile();
-     const text = await file.text();
-     if (text.trim()) currentPhotos = JSON.parse(text);
-
-     const filtered = currentPhotos.filter(p => p.id !== id);
-     
-     const writable = await dbHandle.createWritable();
-     await writable.write(JSON.stringify(filtered, null, 2));
-     await writable.close();
+    // Remove from DB file
+    // (Optional: Remove image files. Skipping for safety in this demo)
+    const file = this.file('photos');
+    const photos = await file.list<Photo>();
+    if (photos.some(photo => photo.id === id)) await file.write(photos.filter(photo => photo.id !== id));
   }
 }
 
@@ -584,6 +520,8 @@ class CloudStorageAdapter implements StorageAdapter {
     try {
       // Photo records are small (the search data lives in photoIndexes) and always come from the server.
       const querySnapshot = await getDocs(collection(this.db, "photos"));
+      // Offline, nothing on this device does not mean that the archive is empty.
+      if (querySnapshot.empty && querySnapshot.metadata.fromCache) throw new Error('The photos could not be read from the server.');
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
         photos.push(doc.data() as Photo);
@@ -847,6 +785,8 @@ class StorageService {
   }
 
   public loadDocuments(): Promise<ArchiveDocument[]> { return this.withDocuments(store => store.load()); }
+  /** Only after the user chose it: an empty list in place of a lost one. */
+  public replaceLostDocuments(): Promise<void> { return this.withDocuments(store => store.replaceLost()); }
   /** Creates the document, or saves what changed since it was last saved. Its page images are stored first. */
   public saveDocument(document: ArchiveDocument): Promise<void> { return this.withDocuments(store => store.save(document)); }
   public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
@@ -1037,17 +977,24 @@ class StorageService {
       return this.fileSystemAdapter.isConnected();
   }
 
+  /** Reads after every earlier write. A file in a folder also holds up the later ones: while the app replaces it, it cannot be read. */
+  private async readInTurn<T>(adapter: StorageAdapter, read: () => Promise<T>): Promise<T> {
+    if (adapter !== this.fileSystemAdapter) { await this.writeQueue; return read(); }
+    const result = this.writeQueue.then(read);
+    this.writeQueue = result.then(() => {}, () => {});
+    return result;
+  }
+
   public async loadFamilyTree(): Promise<FamilyTreeData> {
     const adapter = this.adapter;
-    await this.writeQueue;
-    return adapter.loadFamilyTree();
+    return this.readInTurn(adapter, () => adapter.loadFamilyTree());
   }
 
   /** Saves the tree and, when names changed or became shared, the photos of those people with it. */
   public async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
     const adapter = this.adapter;
     const value = validateFamilyTree(tree);
-    const write = this.writeQueue.then(async () => this.saveTreeAndTags(adapter, await adapter.loadFamilyTree(), value));
+    const write = this.writeQueue.then(async () => this.saveTreeAndTags(adapter, await adapter.loadFamilyTree(true), value));
     this.writeQueue = write.catch(() => {});
     return write;
   }
@@ -1069,8 +1016,7 @@ class StorageService {
 
   public async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
     const adapter = this.adapter;
-    await this.writeQueue;
-    return adapter.loadTreeSuggestions();
+    return this.readInTurn(adapter, () => adapter.loadTreeSuggestions());
   }
 
   public async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
@@ -1085,7 +1031,7 @@ class StorageService {
     const next = validateFamilyTree(tree);
     if (!next.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
     const write = this.writeQueue.then(async () => {
-      const previous = await adapter.loadFamilyTree();
+      const previous = await adapter.loadFamilyTree(true);
       if (!previous.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
       await this.saveTreeAndTags(adapter, previous, next);
     });
@@ -1098,6 +1044,11 @@ class StorageService {
     if (!relink.needed) { await adapter.saveFamilyTree(next); return; }
     const relinkPerson = correspondentRelinker(previous.people, next.people);
     const documents = this.documentStore(adapter);
+    // Without them, the names in the documents would silently stay the old ones.
+    if (adapter === this.fileSystemAdapter && !documents.loaded) {
+      try { await documents.load(); }
+      catch (error) { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); }
+    }
     const originalDocuments = documents.current();
     const photos = await adapter.loadPhotos();
     try {
@@ -1144,7 +1095,7 @@ class StorageService {
   /**
    * Reads one photo again to pick up what was saved elsewhere. Returns the current record, which is
    * the known one itself when nothing changed, or null when the photo is gone. The read does not
-   * hold up saves; those made meanwhile are kept on top of what was read.
+   * hold up saves, except in a folder; those made meanwhile are kept on top of what was read.
    */
   public async refreshPhoto(id: string): Promise<Photo | null> {
     const adapter = this.adapter;
@@ -1152,7 +1103,7 @@ class StorageService {
     await this.writeQueue;
     const base = this.thumbnailCache(adapter).get(id)?.photo;
     if (!base) return null;
-    const latest = await adapter.loadPhoto(base);
+    const latest = await this.readInTurn(adapter, () => adapter.loadPhoto(base));
     const apply = this.writeQueue.then(() => {
       if (adapter !== this.adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed while refreshing a photo.');
       const cache = this.thumbnailCache(adapter);
