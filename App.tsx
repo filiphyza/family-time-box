@@ -16,7 +16,7 @@ import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/Job
 import { translations } from './utils/translations';
 import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto } from './utils/photoChanges';
-import { ArchiveNotOpenError, storageService, storedAddress, type PhotoResultDecision } from './services/storageService';
+import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
@@ -99,7 +99,8 @@ const App: React.FC = () => {
   const [photoLoadError, setPhotoLoadError] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [signInError, setSignInError] = useState(false);
-  const archiveBlocked = fsNeeded || cloudGate !== null;
+  const [archiveProblem, setArchiveProblem] = useState<ArchiveProblem | null>(null);
+  const archiveBlocked = fsNeeded || cloudGate !== null || archiveProblem !== null;
   
   // Initialize language from storage service
   const [language, setLanguage] = useState<Language>(storageService.getSettings().language);
@@ -149,6 +150,9 @@ const App: React.FC = () => {
     setTreeSuggestions([]);
     documents.reset();
     try {
+        const problem = storageService.openArchive();
+        setArchiveProblem(problem);
+        if (problem) { setFsNeeded(false); setCloudGate(null); setCloudEmail(null); return; }
         // If filesystem, we might not be connected yet (e.g. reload)
         const settings = storageService.getSettings();
         if (settings.storageType === 'filesystem' && !await storageService.restoreFileSystem()) {
@@ -697,9 +701,11 @@ const App: React.FC = () => {
 
   const photosUnavailable = (
     <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
-      <p>{t.photosLoadFailed}</p>
+      <p>{archiveProblem ? t.archiveNotOpened : t.photosLoadFailed}</p>
+      {archiveProblem && <p className="text-sm text-ink-soft">{archiveProblem === 'cloud' ? t.archiveCloudHelp : t.archiveSettingsHelp}</p>}
       {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
       <button type="button" onClick={loadData} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
+      {archiveProblem && <button type="button" onClick={() => setShowSettings(true)} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}
     </div>
   );
 
@@ -800,7 +806,7 @@ const App: React.FC = () => {
             </div>
         )}
 
-        {cloudGate ? null : viewMode === 'tree' ? (
+        {cloudGate ? null : archiveProblem ? photosUnavailable : viewMode === 'tree' ? (
           !archiveBlocked && (treeLoadError ? (
             <div role="alert" className="rounded-xl border border-red-800 bg-red-950/30 p-6 space-y-4">
               <p>{t.treeLoadFailed}</p>

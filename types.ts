@@ -139,7 +139,7 @@ export interface FirebaseConfig {
 export interface AppSettings {
   suggestionMode?: 'manual' | 'automatic'; // Existing installations remain manual.
   language: Language;
-  storageType: StorageType;
+  storageType?: StorageType; // Missing: the saved settings could not be read, so no archive may be opened until one is chosen.
   slideSeconds?: number; // Slideshow: seconds per photo (default 10).
   showPlaces?: boolean; // Photos: place next to the date under each photo (default on).
   firebaseConfig?: FirebaseConfig;
