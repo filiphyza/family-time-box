@@ -1,6 +1,7 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
+import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
 
 const LEGACY_KEY = 'ancestry-lens-photos';
 const DB_NAME = 'ancestry-lens-archive';
@@ -11,9 +12,8 @@ export class BrowserPhotoStorage {
   private familyTreeStorage = new BrowserFamilyTreeStorage();
 
   loadFamilyTree(): Promise<FamilyTreeData> { return this.familyTreeStorage.loadFamilyTree(); }
-  saveFamilyTree(tree: FamilyTreeData): Promise<void> { return this.familyTreeStorage.saveFamilyTree(tree); }
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions> { return this.familyTreeStorage.loadTreeSuggestions(); }
-  saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> { return this.familyTreeStorage.saveTreeSuggestions(value); }
+  changeTree(parts: TreePart[], change: TreeChange): Promise<TreeWritten> { return this.familyTreeStorage.changeTree(parts, change); }
   private database?: Promise<IDBDatabase>;
   private migration?: Promise<void>;
 

@@ -1,4 +1,5 @@
 .ft-section { --ft-border: var(--hairline); --ft-muted: var(--ink-soft); --ft-accent: var(--oxblood); flex:1; min-height:0; padding:32px; overflow-y:auto; }
+.ft-notices { flex:none; max-height:45%; overflow-y:auto; padding:8px 16px; display:grid; gap:8px; overflow-wrap:anywhere; background:var(--paper); }
 .ft-section-populated { position:relative; padding:0; overflow:hidden; }
 .ft-heading { margin-bottom:24px; background:var(--paper); }
 .ft-count { display:flex; flex-shrink:0; align-items:center; gap:7px; border:1px solid var(--ft-border); border-radius:0; padding:7px 12px; font-size:12px; line-height:16px; color:var(--ink-soft); white-space:nowrap; }

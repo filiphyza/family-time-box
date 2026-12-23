@@ -4,6 +4,7 @@ import type { AvatarCrop, FamilyTreePerson, Language, Photo } from '../types';
 import { personLabel, personNameKey } from '../utils/people';
 import { displaySource, hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
+import { saveRefusal } from '../utils/familyTree';
 
 const initials = (name: string) => name.split(' ').map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
 
@@ -53,13 +54,13 @@ export const PersonAvatarPicker: React.FC<PickerProps> = ({ person, photos, lang
   const dialog = useRef<HTMLDialogElement>(null);
   const lock = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [editingPhoto, setEditingPhoto] = useState<Photo | null>(null);
   const [crop, setCrop] = useState<AvatarCrop>({ x: 50, y: 50, zoom: 1 });
   const selectPhoto = (photo: Photo) => {
     setEditingPhoto(photo);
     setCrop(person.avatarPhotoId === photo.id && person.avatarCrop ? { ...person.avatarCrop } : defaultCrop(person, photo));
-    setError(false);
+    setError(null);
   };
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -75,9 +76,9 @@ export const PersonAvatarPicker: React.FC<PickerProps> = ({ person, photos, lang
     if (lock.current) return;
     lock.current = true;
     setSaving(true);
-    setError(false);
+    setError(null);
     try { await onSelect(photoId, photoId ? crop : undefined); }
-    catch { setError(true); }
+    catch (cause) { const refusal = saveRefusal(cause); setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed); }
     finally { lock.current = false; setSaving(false); }
   };
 
@@ -95,14 +96,14 @@ export const PersonAvatarPicker: React.FC<PickerProps> = ({ person, photos, lang
           <label>{t.treeAvatarZoom}<output>{crop.zoom.toFixed(1)}×</output><input aria-label={t.treeAvatarZoom} type="range" min="1" max="20" step="0.1" value={crop.zoom} onChange={event => setCrop(current => ({ ...current, zoom: Number(event.target.value) }))} /></label>
           <label>{t.treeAvatarHorizontal}<input aria-label={t.treeAvatarHorizontal} type="range" min="0" max="100" step="0.1" value={crop.x} onChange={event => setCrop(current => ({ ...current, x: Number(event.target.value) }))} /></label>
           <label>{t.treeAvatarVertical}<input aria-label={t.treeAvatarVertical} type="range" min="0" max="100" step="0.1" value={crop.y} onChange={event => setCrop(current => ({ ...current, y: Number(event.target.value) }))} /></label>
-          <div className="ft-edit-buttons"><button type="button" className="ft-action" onClick={() => setCrop(defaultCrop(person, editingPhoto))}>{t.treeAvatarReset}</button><button type="button" className="ft-cancel" onClick={() => { setEditingPhoto(null); setError(false); }}>{t.treeAvatarBack}</button></div>
+          <div className="ft-edit-buttons"><button type="button" className="ft-action" onClick={() => setCrop(defaultCrop(person, editingPhoto))}>{t.treeAvatarReset}</button><button type="button" className="ft-cancel" onClick={() => { setEditingPhoto(null); setError(null); }}>{t.treeAvatarBack}</button></div>
         </fieldset>
       </div> : photos.length ? <div className="ft-avatar-grid">
         {photos.map(photo => <PhotoChoice key={photo.id} photo={photo} person={person} language={language} disabled={saving} onChoose={() => selectPhoto(photo)} />)}
       </div> : <p className="ft-avatar-empty"><ImageIcon size={30} aria-hidden="true" />{t.treeAvatarEmpty}</p>}
     </div>
     <div className="ft-avatar-dialog-footer">
-      {error && <p role="alert" className="ft-error">{t.treeSaveFailed}</p>}
+      {error && <p role="alert" className="ft-error">{error}</p>}
       {saving && <p role="status">{t.treeAvatarSaving}</p>}
       <div className="ft-avatar-footer-buttons">
         <button type="button" className="ft-action" disabled={saving || !person.avatarPhotoId} onClick={() => choose(null)}>{t.treeAvatarInitials}</button>

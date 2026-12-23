@@ -1,8 +1,9 @@
-import type { FamilyTreeData, FamilyTreeFamily } from '../types';
+import type { FamilyTreeArchive, FamilyTreeData, FamilyTreeFamily } from '../types';
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread';
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread'
+  | 'changedElsewhere' | 'goneElsewhere' | 'startedElsewhere' | 'suggestionHandled';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
   invalidName: 'Enter a person name.',
@@ -20,10 +21,16 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   generationConflict: 'This relationship would place a person in conflicting generations.',
   notLoaded: 'The family tree file was missing when the archive was opened and is there now. Nothing was saved.',
   documentsUnread: 'The documents could not be read, so the names in them could not be changed. Nothing was saved.',
+  changedElsewhere: 'The family tree was changed elsewhere and this change no longer fits it. Nothing was saved.',
+  goneElsewhere: 'Someone this change is about was removed from the family tree elsewhere. Nothing was saved.',
+  startedElsewhere: 'The family tree was started elsewhere. Nothing was saved.',
+  suggestionHandled: 'This suggestion was already confirmed or dismissed elsewhere.',
   invalidTree: 'The saved family tree could not be read. Your existing data has been preserved.',
 };
 
 export class FamilyTreeError extends Error {
+  /** What the archive has instead, when a save was refused. */
+  stored?: Partial<FamilyTreeArchive>;
   constructor(public readonly code: FamilyTreeErrorCode) {
     super(messages[code]);
     this.name = 'FamilyTreeError';
@@ -41,7 +48,7 @@ export const getPersonLocations = (person: { locations?: string[]; location?: st
 
 export const emptyFamilyTree = (): FamilyTreeData => ({ rootId: null, people: [], families: [] });
 /** Why the archive refused to save a tree, if that has a text of its own. */
-export const saveRefusal = (error: unknown) => error instanceof FamilyTreeError && (error.code === 'notLoaded' || error.code === 'documentsUnread') ? error.code : null;
+export const saveRefusal = (error: unknown) => error instanceof FamilyTreeError && error.code !== 'invalidTree' ? error.code : null;
 
 const fail = (code: FamilyTreeErrorCode): never => { throw new FamilyTreeError(code); };
 const makeId = () => globalThis.crypto?.randomUUID?.() || `tree-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -158,7 +165,7 @@ const identityOf = (tree: FamilyTreeData, maidenNames: ReturnType<typeof getFami
   const person = tree.people.find(item => item.id === personId)!;
   return [personNameKey(person.name), personNameKey(maidenNames.get(personId)!.value), person.birthDate || ''].join('|');
 };
-const assertUnique = (tree: FamilyTreeData, personId: string) => {
+export const assertUnique = (tree: FamilyTreeData, personId: string) => {
   const maidenNames = getFamilyMaidenNames(tree);
   const identity = identityOf(tree, maidenNames, personId);
   if (tree.people.some(person => person.id !== personId && identityOf(tree, maidenNames, person.id) === identity)) fail('duplicateName');

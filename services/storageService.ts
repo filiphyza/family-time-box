@@ -1,21 +1,23 @@
 
-import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
-import { emptyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
-import { emptyFamilyTree, validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
+import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
+import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
+import { applyTreeEdit, canRepeatTreeEdit, type TreeEdit } from '../utils/treeChanges';
 import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '../utils/thumbnails';
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
-import { correspondentRelinker, relinker } from '../utils/personDirectory';
+import { documentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
-import { BrowserDocumentBackend, CloudDocumentBackend, DocumentsNotHereError, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
+import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, EditRefusedError, FolderDocumentBackend, NotSentError, sendEdit, type DocumentBackend, type ResultChange } from './documentStorage';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
-import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser } from './firebaseApp';
+import { parseTree, treeRecords, type TreeChange, type TreePart, type TreeWritten } from './treeStorage';
+import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser, isPermissionDenied, signedInUser } from './firebaseApp';
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
-import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, type PhotoChange } from '../utils/photoChanges';
+import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, indexesOf, withIndexes, withoutIndexes, type PhotoIndexes } from '../utils/photoIndexes';
 import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 
@@ -28,15 +30,20 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 
 // --- Interfaces ---
 
+/** Called with every answer of the archive. True: the next one may take long, as there is much to read. */
+export type SaveProgress = (long: boolean) => void;
+
 export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>;
 
 interface StorageAdapter {
-  /** `forSave`: read to replace the tree the page shows; fails if the page was told that there is none and there is. */
-  loadFamilyTree(forSave?: boolean): Promise<FamilyTreeData>;
-  saveFamilyTree(tree: FamilyTreeData): Promise<void>;
+  loadFamilyTree(): Promise<FamilyTreeData>;
   // Pending family-tree suggestions are stored apart from the tree, so saving the tree never drops them.
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
-  saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void>;
+  /**
+   * Reads the parts and writes what `change` makes of them, in one step. In the cloud, the photos and documents with
+   * names that change along with the tree are part of that step, and nothing is ever written later: see sendEdit.
+   */
+  changeTree(parts: TreePart[], change: TreeChange, progress: SaveProgress): Promise<TreeWritten>;
   // API keys and AI choices for every device that opens the archive (cloud only).
   loadSharedAiSettings?(): Promise<SharedAiSettings>;
   saveSharedAiSettings?(value: SharedAiSettings): Promise<void>;
@@ -65,7 +72,8 @@ interface StorageAdapter {
    * nothing is replaced before the record is. Fails, without writing later, when the archive cannot be reached.
    */
   saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]>;
-  savePhotoPeople(changes: PhotoPeople[]): Promise<void>;
+  /** Left out where changeTree takes care of the photos. */
+  savePhotoPeople?(changes: PhotoPeople[]): Promise<void>;
   deletePhoto(id: string): Promise<void>;
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
@@ -110,26 +118,33 @@ class FileSystemAdapter implements StorageAdapter {
     return this.files[name];
   }
 
-  async loadFamilyTree(forSave = false): Promise<FamilyTreeData> {
+  async loadFamilyTree(): Promise<FamilyTreeData> {
     const value = await this.file('tree').read();
-    // Nothing else in the folder tells a missing tree from a new one, so it may be back by now.
-    if (!forSave) this.treeShownMissing = value === undefined;
-    else if (value !== undefined && this.treeShownMissing) throw new FamilyTreeError('notLoaded');
-    return value === undefined ? emptyFamilyTree() : validateFamilyTree(value);
-  }
-
-  async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
-    await this.file('tree').write(validateFamilyTree(tree));
-    this.treeShownMissing = false;
+    this.treeShownMissing = value === undefined;
+    return parseTree({ tree: value }).tree;
   }
 
   async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
-    const value = await this.file('suggestions').read();
-    return value === undefined ? emptyTreeSuggestions() : validateTreeSuggestions(value);
+    return { suggestions: parseTree({ suggestions: await this.file('suggestions').read() }).suggestions };
   }
 
-  async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
-    await this.file('suggestions').write(validateTreeSuggestions(value));
+  async changeTree(parts: TreePart[], change: TreeChange): Promise<TreeWritten> {
+    const records: Partial<Record<TreePart, unknown>> = {};
+    for (const part of parts) records[part] = await this.file(part).read();
+    // Nothing else in the folder tells a missing tree from a new one, so it may be back by now.
+    if (records.tree !== undefined && this.treeShownMissing) throw new FamilyTreeError('notLoaded');
+    const before = parseTree(records);
+    const next = change(before);
+    const written: TreePart[] = [];
+    try {
+      for (const [part, record] of treeRecords(next)) { await this.file(part).write(record); written.push(part); }
+    } catch (error) {
+      // A suggestion that stays must not be in the tree already.
+      if (written.includes('tree')) await this.file('tree').write(before.tree).catch(rollbackError => console.error('Could not take back a change of the family tree.', rollbackError));
+      throw error;
+    }
+    if (next.tree) this.treeShownMissing = false;
+    return { before, after: { ...before, ...next } };
   }
 
   documentBackend(): DocumentBackend {
@@ -467,26 +482,100 @@ const firestoreFor = (app: FirebaseApp): Firestore => {
 const INDEX_SYNC_MARGIN_MS = 10 * 60 * 1000;
 
 class CloudStorageAdapter implements StorageAdapter {
-  async loadFamilyTree(): Promise<FamilyTreeData> {
+  private reader?: string; // who the tree was loaded for; another tab can sign someone else in
+  private treeRecord(part: TreePart) { return doc(this.db, 'archive', part === 'tree' ? 'familyTree' : 'treeSuggestions'); }
+  private async loadTreePart(part: TreePart): Promise<FamilyTreeArchive> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
-    const snapshot = await getDoc(doc(this.db, 'archive', 'familyTree'));
-    return snapshot.exists() ? validateFamilyTree(snapshot.data()) : emptyFamilyTree();
+    this.reader = signedInUser();
+    return parseTree({ [part]: (await getDoc(this.treeRecord(part))).data() });
+  }
+  async loadFamilyTree(): Promise<FamilyTreeData> { return (await this.loadTreePart('tree')).tree; }
+  async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> { return { suggestions: (await this.loadTreePart('suggestions')).suggestions }; }
+
+  /** Nothing is sent for anyone but the person the tree was loaded for. */
+  private checkReader() { if (signedInUser() !== this.reader) throw new NotSentError(); }
+
+  /** Everything that can carry a name from the tree, from the server: what this device has may be old. */
+  private async loadTagged(progress: SaveProgress): Promise<{ photos: Photo[]; documents: ArchiveDocument[] }> {
+    progress(true);
+    try {
+      const read = async <T>(name: string) => (await getDocsFromServer(collection(this.db, name))).docs.map(snapshot => snapshot.data() as T);
+      const [photos, documents] = await Promise.all([read<Photo>('photos'), read<ArchiveDocument>('documents').catch(error => {
+        // Without them, the names in the documents would silently stay the old ones.
+        if (!isPermissionDenied(error)) throw error;
+        throw new FamilyTreeError('documentsUnread');
+      })]);
+      return { photos, documents };
+    } finally { progress(false); }
   }
 
-  async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
+  async changeTree(parts: TreePart[], change: TreeChange, progress: SaveProgress): Promise<TreeWritten> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
-    await setDoc(doc(this.db, 'archive', 'familyTree'), validateFamilyTree(tree));
+    this.checkReader();
+    let tagged: { photos: Photo[]; documents: ArchiveDocument[] } | undefined;
+    const needsTagged = new Error('The change affects names on photos and in documents.');
+    let changedTags: { photos: string[]; documents: string[] };
+    const attempt = (report: (stored: FamilyTreeArchive, writes: boolean) => void) => runTransaction(this.db, async transaction => {
+      const records = await Promise.all(parts.map(async part => [part, (await transaction.get(this.treeRecord(part))).data()]));
+      progress(false);
+      this.checkReader();
+      const before = parseTree(Object.fromEntries(records));
+      report(before, false);
+      const next = change(before);
+      const after = { ...before, ...next };
+      const updates: [name: 'photos' | 'documents', id: string, fields: Record<string, unknown>][] = [];
+      const relink = relinker(before.tree.people, after.tree.people);
+      if (relink.needed) {
+        if (!tagged) throw needsTagged;
+        const relinkDocument = documentRelinker(before.tree.people, after.tree.people);
+        // Each record as it is now; one that was deleted meanwhile is left out.
+        const read = async <T>(name: 'photos' | 'documents', id: string, fields: (record: T) => Record<string, unknown> | null) => {
+          const record = (await transaction.get(doc(this.db, name, id))).data() as T | undefined;
+          progress(false);
+          const changed = record && fields(record);
+          if (changed) updates.push([name, id, changed]);
+        };
+        const photoFields = (photo: Photo) => {
+          const relinked = relink(photo);
+          const { people, faceTags, personIds, unconfirmed } = relinked;
+          return relinked === photo ? null : { people, faceTags, personIds: personIds ?? deleteField(), unconfirmed: unconfirmed ?? deleteField() };
+        };
+        const documentFields = (document: ArchiveDocument) => {
+          const { senders, recipients } = relinkDocument(document);
+          return sameValue([senders, recipients], [document.senders || [], document.recipients || []]) ? null : { senders, recipients };
+        };
+        await Promise.all([
+          ...tagged.photos.filter(photoFields).map(({ id }) => read('photos', id, photoFields)),
+          ...tagged.documents.filter(documentFields).map(({ id }) => read('documents', id, documentFields)),
+        ]);
+        this.checkReader();
+      }
+      report(before, Object.keys(next).length > 0);
+      for (const [name, id, fields] of updates) transaction.update(doc(this.db, name, id), fields);
+      for (const [part, record] of treeRecords(next)) transaction.set(this.treeRecord(part), record);
+      const ids = (list: string) => updates.filter(([name]) => name === list).map(([, id]) => id);
+      changedTags = { photos: ids('photos'), documents: ids('documents') };
+      return { before, after };
+    }, { maxAttempts: 1 });
+    for (;;) {
+      try {
+        const written = await sendEdit<FamilyTreeArchive, TreeWritten>(attempt);
+        this.refreshOfflineCopies(parts, changedTags!);
+        return written;
+      } catch (error) {
+        if (!(error instanceof EditRefusedError) || error.cause !== needsTagged) throw error;
+        tagged = await sendEdit(() => this.loadTagged(progress));
+      }
+    }
   }
 
-  async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
-    if (!this.initialized) throw new Error('Cloud storage is not initialized');
-    const snapshot = await getDoc(doc(this.db, 'archive', 'treeSuggestions'));
-    return snapshot.exists() ? validateTreeSuggestions(snapshot.data()) : emptyTreeSuggestions();
-  }
-
-  async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
-    if (!this.initialized) throw new Error('Cloud storage is not initialized');
-    await setDoc(doc(this.db, 'archive', 'treeSuggestions'), validateTreeSuggestions(value));
+  /** Unlike other writes, a transaction leaves the offline copy as it was. */
+  private refreshOfflineCopies(parts: TreePart[], changed: { photos: string[]; documents: string[] }) {
+    const reads: Promise<unknown>[] = parts.map(part => getDocFromServer(this.treeRecord(part)));
+    for (const [name, ids] of Object.entries(changed)) for (let index = 0; index < ids.length; index += 30) {
+      reads.push(getDocsFromServer(query(collection(this.db, name), where(documentId(), 'in', ids.slice(index, index + 30)))));
+    }
+    for (const read of reads) read.catch(() => {});
   }
 
   async loadSharedAiSettings(): Promise<SharedAiSettings> {
@@ -683,15 +772,6 @@ class CloudStorageAdapter implements StorageAdapter {
     return getDownloadURL(imageRef);
   }
 
-  async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
-    if (!this.initialized) throw new Error('Cloud storage is not initialized.');
-    for (let index = 0; index < changes.length; index += 450) {
-      const batch = writeBatch(this.db);
-      for (const change of changes.slice(index, index + 450)) batch.update(doc(this.db, 'photos', change.id), { people: change.people, faceTags: change.faceTags, personIds: change.personIds ?? deleteField(), unconfirmed: change.unconfirmed ?? deleteField() });
-      await batch.commit();
-    }
-  }
-
   async saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     const reference = doc(this.db, 'photos', id);
@@ -755,9 +835,8 @@ class UnopenedArchive implements StorageAdapter {
   constructor(readonly problem: ArchiveProblem) {}
   private fail = async (): Promise<never> => { throw new Error('The archive could not be opened.'); };
   loadFamilyTree = this.fail;
-  saveFamilyTree = this.fail;
   loadTreeSuggestions = this.fail;
-  saveTreeSuggestions = this.fail;
+  changeTree = this.fail;
   loadPhotos = this.fail;
   loadPhoto = this.fail;
   savePhoto = this.fail;
@@ -1062,16 +1141,68 @@ class StorageService {
 
   public async loadFamilyTree(): Promise<FamilyTreeData> {
     const adapter = this.adapter;
-    return this.readInTurn(adapter, () => adapter.loadFamilyTree());
+    const tree = await this.readInTurn(adapter, () => adapter.loadFamilyTree());
+    this.shownTrees.set(adapter, tree);
+    return tree;
   }
 
-  /** Saves the tree and, when names changed or became shared, the photos of those people with it. */
-  public async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
+  private shownTrees = new WeakMap<StorageAdapter, FamilyTreeData>(); // whose names the photos and documents kept here have
+  private showTree(adapter: StorageAdapter, tree: FamilyTreeData): void {
+    const shown = this.shownTrees.get(adapter)?.people || tree.people;
+    this.shownTrees.set(adapter, tree);
+    const relink = relinker(shown, tree.people);
+    const cache = this.thumbnailCache(adapter);
+    for (const [id, entry] of cache) cache.set(id, { ...entry, photo: relink(entry.photo) });
+    this.documentStores.get(adapter)?.relinked(documentRelinker(shown, tree.people));
+  }
+
+  /** In its turn after every earlier write. `archive`: the one the change belongs to; nothing is saved when another one is open by then. */
+  private changeTree(parts: TreePart[], change: TreeChange, { archive, progress = () => {} }: { archive?: string | null; progress?: SaveProgress } = {}): Promise<TreeWritten> {
     const adapter = this.adapter;
-    const value = validateFamilyTree(tree);
-    const write = this.writeQueue.then(async () => this.saveTreeAndTags(adapter, await adapter.loadFamilyTree(true), value));
-    this.writeQueue = write.catch(() => {});
+    const checkFolder = this.folderCheck(adapter);
+    const write = this.writeQueue.then(async () => {
+      checkFolder();
+      const open = this.archiveKey();
+      if (archive && open && open !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      progress(false); // it is its turn
+      let stored: Partial<FamilyTreeArchive> | undefined;
+      const watched: TreeChange = now => { stored = Object.fromEntries(parts.map(part => [part, now[part]])); return change(now); };
+      try {
+        const written = adapter.savePhotoPeople ? await this.changeTreeAndTags(adapter, parts, watched) : await adapter.changeTree(parts, watched, progress);
+        if (parts.includes('tree')) this.showTree(adapter, written.after.tree);
+        return written;
+      } catch (error) {
+        const cause = error instanceof EditRefusedError && error.cause instanceof FamilyTreeError ? error.cause : error;
+        // Whoever made the change shows what the archive has instead.
+        if (cause instanceof FamilyTreeError) cause.stored = stored;
+        if (stored?.tree && (cause instanceof FamilyTreeError || cause instanceof EditRefusedError)) this.showTree(adapter, stored.tree);
+        throw cause;
+      }
+    });
+    this.writeQueue = write.then(() => {}, () => {});
     return write;
+  }
+
+  /** Replaces the whole tree, whatever is stored. The app itself saves edits: see editFamilyTree. */
+  public async saveFamilyTree(tree: FamilyTreeData): Promise<void> {
+    const value = validateFamilyTree(tree);
+    await this.changeTree(['tree'], () => ({ tree: value }));
+  }
+
+  /**
+   * Makes an edit in the family tree as it is stored now. When names change or become shared, the photos and documents
+   * of those people are saved with it. Returns the tree with what others changed meanwhile.
+   * `again`: the same edit was tried before, in this tree, and may have gone through.
+   */
+  public async editFamilyTree(edit: TreeEdit, { again, ...options }: { archive?: string | null; again?: FamilyTreeArchive; progress?: SaveProgress } = {}): Promise<FamilyTreeData> {
+    const { after } = await this.changeTree(['tree'], stored => {
+      const tree = applyTreeEdit(stored.tree, edit);
+      if (sameValue(tree, stored.tree)) return {}; // it is already there
+      // The first try did not arrive, or someone undid it since. Nobody can tell, so it is made again only where that does no harm.
+      if (again && !canRepeatTreeEdit(edit, again.tree, stored.tree)) throw new EditRefusedError(stored);
+      return { tree };
+    }, options);
+    return after.tree;
   }
 
   /** Loads the AI keys and choices shared through the archive; without a cloud archive there are none. */
@@ -1099,72 +1230,73 @@ class StorageService {
     return this.readInTurn(adapter, () => adapter.loadTreeSuggestions());
   }
 
+  /** Replaces all suggestions, whatever is stored. */
   public async saveTreeSuggestions(value: FamilyTreeSuggestions): Promise<void> {
-    const adapter = this.adapter;
-    const write = this.writeQueue.then(() => adapter.saveTreeSuggestions(validateTreeSuggestions(value)));
-    this.writeQueue = write.catch(() => {});
-    return write;
+    await this.changeTree(['suggestions'], () => validateTreeSuggestions(value));
   }
 
-  /** Takes the suggestions that were dealt with out of the archive that is open now, and returns the rest. */
-  public async removeTreeSuggestions(ids: string[]): Promise<FamilyTreeSuggestions> {
-    const adapter = this.adapter;
-    const write = this.writeQueue.then(async () => {
-      const { suggestions } = await adapter.loadTreeSuggestions();
-      const rest = validateTreeSuggestions({ suggestions: suggestions.filter(item => !ids.includes(item.id)) });
-      await adapter.saveTreeSuggestions(rest);
-      return rest;
-    });
-    this.writeQueue = write.then(() => {}, () => {});
-    return write;
+  /**
+   * Confirms or dismisses suggestions as they are stored now, and takes them off the list. Those that someone else has
+   * dealt with meanwhile are never applied again. Returns the new list, and the tree when it was asked to confirm.
+   */
+  public async handleTreeSuggestions(ids: string[], confirm: boolean, archive?: string | null): Promise<Partial<FamilyTreeArchive>> {
+    const { after: { tree, suggestions } } = await this.changeTree(confirm ? ['tree', 'suggestions'] : ['suggestions'], stored => {
+      const chosen = ids.flatMap(id => stored.suggestions.find(item => item.id === id) || []);
+      const rest = { suggestions: stored.suggestions.filter(item => !ids.includes(item.id)) };
+      if (!confirm) return chosen.length ? rest : {};
+      if (!chosen.length) throw new FamilyTreeError('suggestionHandled');
+      return { tree: applyTreeSuggestions(stored.tree, chosen), ...rest };
+    }, { archive });
+    return confirm ? { tree, suggestions } : { suggestions };
   }
 
-  public async savePersonDetails(tree: FamilyTreeData, personId: string): Promise<void> {
-    const adapter = this.adapter;
-    const next = validateFamilyTree(tree);
-    if (!next.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
-    const write = this.writeQueue.then(async () => {
-      const previous = await adapter.loadFamilyTree(true);
-      if (!previous.people.some(person => person.id === personId)) throw new FamilyTreeError('invalidTarget');
-      await this.saveTreeAndTags(adapter, previous, next);
-    });
-    this.writeQueue = write.catch(() => {});
-    return write;
-  }
-
-  private async saveTreeAndTags(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData): Promise<void> {
-    const relink = relinker(previous.people, next.people);
-    if (!relink.needed) { await adapter.saveFamilyTree(next); return; }
-    const relinkPerson = correspondentRelinker(previous.people, next.people);
-    const documents = this.documentStore(adapter);
-    // Without them, the names in the documents would silently stay the old ones.
-    if (!documents.loaded) {
-      try { await documents.load(); }
-      catch (error) {
-        // Offline, an archive without documents has nothing on the device either.
-        if (!(error instanceof DocumentsNotHereError && error.knownEmpty)) { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); }
-      }
+  /** For archives that cannot save the tree, the photos and the documents in one step. */
+  private async changeTreeAndTags(adapter: StorageAdapter, parts: TreePart[], change: TreeChange): Promise<TreeWritten> {
+    for (let tries = 5; ; tries--) {
+      let renaming: { previous: FamilyTreeData; next: FamilyTreeData } | undefined;
+      try {
+        return await adapter.changeTree(parts, stored => {
+          const next = change(stored);
+          if (next.tree && relinker(stored.tree.people, next.tree.people).needed) { renaming = { previous: stored.tree, next: next.tree }; throw new Error('Names on photos and in documents change first.'); }
+          return next;
+        }, () => {});
+      } catch (error) { if (!renaming) throw error; }
+      const { previous, next } = renaming;
+      let outdated = false;
+      try {
+        return await this.saveTags(adapter, previous, next, () => adapter.changeTree(parts, stored => {
+          // Saved elsewhere since the names were changed for it: these are taken back, and all of it is done again.
+          outdated = !sameValue(stored.tree, previous);
+          if (outdated) throw new Error('The family tree changed while it was being saved.');
+          return change(stored);
+        }, () => {}));
+      } catch (error) { if (!outdated || !tries || error instanceof AggregateError) throw error; }
     }
-    const originalDocuments = documents.current();
-    const relinked = originalDocuments.map(document => ({ ...document, senders: document.senders.map(relinkPerson), recipients: document.recipients.map(relinkPerson) }));
+  }
+
+  /** Changes the names on photos and in documents, then saves the tree with `saveTree`. */
+  private async saveTags<T>(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData, saveTree: () => Promise<T>): Promise<T> {
+    const relink = relinker(previous.people, next.people);
+    const documents = this.documentStore(adapter);
+    // Without them, the names in the documents would silently stay the old ones. This device may have read them long ago.
+    const originalDocuments = await documents.records().catch((error): never => { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); });
+    const relinkedDocuments = originalDocuments.map(documentRelinker(previous.people, next.people));
     const photos = await adapter.loadPhotos();
     try {
       const originals = photos.filter(photo => relink(photo) !== photo);
       try {
-        await adapter.savePhotoPeople(originals.map(photo => relink(photo)));
-        for (const [index, document] of relinked.entries()) await documents.save(document, originalDocuments[index]);
-        await adapter.saveFamilyTree(next);
+        await adapter.savePhotoPeople!(originals.map(photo => relink(photo)));
+        await documents.savePeople(originalDocuments, relinkedDocuments);
+        return await saveTree();
       } catch (error) {
         // Keep the old names if either the photo metadata or the tree cannot commit.
         try {
-          await adapter.savePhotoPeople(originals);
-          for (const [index, document] of originalDocuments.entries()) await documents.save(document, relinked[index]);
+          await adapter.savePhotoPeople!(originals);
+          await documents.savePeople(relinkedDocuments, originalDocuments);
         }
         catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
         throw error;
       }
-      const cache = this.thumbnailCache(adapter);
-      for (const [id, entry] of cache) cache.set(id, { ...entry, photo: relink(entry.photo) });
     } finally {
       // Native reads create temporary session URLs; only metadata was needed here.
       if (adapter instanceof FileSystemAdapter) for (const photo of photos) for (const url of [photo.originalUrl, photo.restoredUrl, photo.thumbnailUrl]) if (url?.startsWith('blob:')) URL.revokeObjectURL(url);

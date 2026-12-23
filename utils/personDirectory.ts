@@ -1,4 +1,4 @@
-import type { Correspondent, FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
+import type { ArchiveDocument, Correspondent, FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
 import { getFamilyMaidenNames, getPhotoDescriptionPeople, hasKnownYear, isUnconfirmedPerson, normalizePersonName, personLabel, personNameKey } from './people';
 export { isUnconfirmedPerson } from './people';
 import { getFamilyRelationshipLabels } from './familyRelationships';
@@ -241,8 +241,7 @@ export const resolveCorrespondent = (entry: Correspondent, index: PeopleIndex): 
   return person ? { key: idKey(person.id), name: person.name, personId: person.id } : { key: nameKey(entry.name), name: entry.name };
 };
 
-/** After the family tree changed, keeps senders and recipients pointing at the same people. */
-export const correspondentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
+const correspondentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
   const before = indexPeople(previous);
   const relink = relinker(previous, next);
   return (entry: Correspondent): Correspondent => {
@@ -252,6 +251,11 @@ export const correspondentRelinker = (previous: FamilyTreePerson[], next: Family
     const { personId: _, ...rest } = entry;
     return { ...rest, name: current, ...(next.some(person => person.id === personId) ? { personId } : {}) };
   };
+};
+/** After the family tree changed, keeps the senders and recipients of a document pointing at the same people. */
+export const documentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
+  const person = correspondentRelinker(previous, next);
+  return (document: ArchiveDocument): ArchiveDocument => ({ ...document, senders: (document.senders || []).map(person), recipients: (document.recipients || []).map(person) });
 };
 
 /**

@@ -48,7 +48,9 @@ const saveEverything = page => page.evaluate(async png => {
   await attempt('deletion', () => storageService.deletePhoto('one'));
   await attempt('result', () => storageService.saveAiResult(String(storageService.archiveKey()), 'one', null, photo => photo));
   await attempt('tree', () => storageService.saveFamilyTree(tree));
-  await attempt('person', () => storageService.savePersonDetails(tree, 'a'));
+  const { treeEdit } = await import('/utils/treeChanges.ts');
+  await attempt('edit', () => storageService.editFamilyTree(treeEdit({ rootId: null, people: [], families: [] }, tree)));
+  await attempt('suggestion', () => storageService.handleTreeSuggestions(['a'], false));
   await attempt('suggestions', () => storageService.saveTreeSuggestions({ suggestions: [] }));
   await attempt('page', () => storageService.storeDocumentPage('letter', `data:image/png;base64,${png}`, 'page.png'));
   await attempt('document', () => storageService.saveDocument({ id: 'letter', pages: [], uploadDate: 1, senders: [], recipients: [], date: '', location: '', description: '', notes: '' }));
@@ -241,12 +243,12 @@ test('what belongs to one archive is not kept or saved in one opened meanwhile',
     let answer; const slow = new Promise(resolve => { answer = resolve; });
     const saved = [];
     adapter.saveSharedAiSettings = () => slow;
-    adapter.loadTreeSuggestions = async () => { await slow; return { suggestions: [] }; };
-    adapter.saveTreeSuggestions = async () => { saved.push('suggestions'); };
-    const work = [storageService.saveSharedAiSettings({ keys: { gemini: 'KEY-OF-ONE' } }), storageService.removeTreeSuggestions(['a'])];
+    const written = { tree: null, suggestions: [] };
+    adapter.changeTree = async () => { await slow; saved.push('suggestions'); return { before: written, after: written }; };
+    const work = [storageService.saveSharedAiSettings({ keys: { gemini: 'KEY-OF-ONE' } }), storageService.handleTreeSuggestions(['a'], false)];
     await new Promise(resolve => setTimeout(resolve));
     storageService.saveSettings({ language: 'en', storageType: 'local' });
-    storageService.adapter.saveTreeSuggestions = async () => { saved.push('suggestions in the other archive'); };
+    storageService.adapter.changeTree = async () => { saved.push('suggestions in the other archive'); };
     answer();
     await Promise.all(work);
     const letter = { id: 'letter', pages: [], uploadDate: 1, senders: [], recipients: [], date: '', location: '', description: '', notes: '' };
@@ -411,7 +413,7 @@ test('browser: a person is not renamed while the documents with the name cannot 
   }, renamed)).toEqual(['documentsUnread', 'Anna', 'Anna', 'done', 'Renamed', 'Renamed', 'Renamed']);
 });
 
-for (const cached of [false, true]) test(`cloud, offline: a person is ${cached ? 'renamed as before when' : 'not renamed unless'} the documents are on this device`, async ({ page }) => {
+for (const cached of [false, true]) test(`cloud, offline: nobody is renamed ${cached ? 'with' : 'without'} the documents on this device, and nothing is sent later`, async ({ page }) => {
   await start(page, undefined);
   expect(await page.evaluate(async ({ first, renamed, cached, firebaseConfig }) => {
     const { storageService } = await import('/services/storageService.ts');
@@ -423,28 +425,7 @@ for (const cached of [false, true]) test(`cloud, offline: a person is ${cached ?
     void fs.setDoc(fs.doc(db, 'photos', 'one'), { ...window.newPhoto('one'), people: ['Anna'], personIds: { Anna: 'a' } });
     if (cached) void fs.setDoc(fs.doc(db, 'documents', 'letter'), { id: 'letter', pages: [], senders: [{ name: 'Anna', personId: 'a' }], recipients: [] });
     // Offline, a write is kept on the device and answered only when the server has it.
-    const result = await Promise.race([storageService.saveFamilyTree(renamed).then(() => 'done', error => error.code), new Promise(resolve => setTimeout(resolve, 3000, 'waiting'))]);
-    return [result, (await fs.getDocFromCache(fs.doc(db, 'photos', 'one'))).data().people[0]];
-  }, { first, renamed, cached, firebaseConfig: config('demo-rename') })).toEqual(cached ? ['waiting', 'Renamed'] : ['documentsUnread', 'Anna']);
-});
-
-for (const visited of [true, false]) test(`cloud, offline: without documents a person is ${visited ? 'renamed when the server last said that there are none' : 'not renamed when the server was never asked'}`, async ({ page, context }) => {
-  const server = await serveFirestore(context);
-  await start(page, cloud(config('demo-none')));
-  const load = () => page.evaluate(async () => (await import('/services/storageService.ts')).storageService.loadDocuments().then(value => value.length, () => 'failed'));
-  if (visited) expect(await load()).toBe(0);
-  else await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.includes('no-documents')) localStorage.removeItem(key); });
-  server.online = false;
-  await page.reload();
-  expect(await page.evaluate(async ({ first, renamed }) => {
-    const { storageService } = await import('/services/storageService.ts');
-    const fs = await import((await (await fetch('/services/storageService.ts')).text()).match(/"([^"]*firebase_firestore[^"]*)"/)[1]);
-    const { db } = storageService.adapter;
-    await fs.disableNetwork(db);
-    void fs.setDoc(fs.doc(db, 'archive', 'familyTree'), first);
-    void fs.setDoc(fs.doc(db, 'photos', 'one'), { ...window.newPhoto('one'), people: ['Anna'], personIds: { Anna: 'a' } });
-    const documents = await storageService.loadDocuments().then(() => 'loaded', () => 'failed'); // the page still says that it could not ask
-    const result = await Promise.race([storageService.saveFamilyTree(renamed).then(() => 'done', error => error.code), new Promise(resolve => setTimeout(resolve, 3000, 'waiting'))]);
-    return [documents, result, (await fs.getDocFromCache(fs.doc(db, 'photos', 'one'))).data().people[0]];
-  }, { first, renamed })).toEqual(visited ? ['failed', 'waiting', 'Renamed'] : ['failed', 'documentsUnread', 'Anna']);
+    const result = await Promise.race([storageService.saveFamilyTree(renamed).then(() => 'done', error => error.message), new Promise(resolve => setTimeout(resolve, 3000, 'waiting'))]);
+    return [result, (await fs.getDocFromCache(fs.doc(db, 'photos', 'one'))).data().people[0], (await fs.getDocFromCache(fs.doc(db, 'archive', 'familyTree'))).data().people[0].name];
+  }, { first, renamed, cached, firebaseConfig: config('demo-rename') })).toEqual(['The archive did not answer.', 'Anna', 'Anna']);
 });

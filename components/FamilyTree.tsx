@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X, Sparkles } from 'lucide-react';
-import type { AvatarCrop, FamilyTreeData, FamilyTreeSuggestion, Language, Photo } from '../types';
+import type { AvatarCrop, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestion, Language, Photo } from '../types';
 import { addFamilyMember, saveRefusal, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
@@ -16,6 +16,8 @@ import { layoutFamilyFan, type FanLineage } from '../utils/familyFan';
 import { TreeSuggestionsDialog } from './TreeSuggestions';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { TreeSearch } from './TreeSearch';
+import { TreeNotices } from './TreeNotices';
+import type { LostTreeEdit } from '../hooks/useFamilyTree';
 import { fanNeighbour, treeNeighbour, type Direction } from '../utils/familyNavigation';
 import './FamilyTree.css';
 
@@ -31,10 +33,14 @@ interface Props {
   directory: PeopleDirectory;
   photos: Photo[];
   language: Language;
-  onSave: (tree: FamilyTreeData) => Promise<void>;
-  onPersonSave: (tree: FamilyTreeData, personId: string) => Promise<void>;
+  /** `before` is the tree that the user has changed. */
+  onSave: (tree: FamilyTreeData, before: FamilyTreeData) => Promise<void>;
   suggestions?: FamilyTreeSuggestion[];
   onSuggestion?: (suggestions: FamilyTreeSuggestion[], confirm: boolean) => Promise<void>;
+  /** Some edits are not in the archive yet. */
+  waiting?: boolean;
+  lost?: LostTreeEdit[];
+  onDismissLost?: () => void;
 }
 const clampScale = (scale: number, minimum = 0.01) => Math.min(2, Math.max(minimum, scale));
 // Phones (portrait, or landscape with little height) get floating controls and a smaller start zoom.
@@ -50,7 +56,7 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language, onSave, onPersonSave, suggestions = [], onSuggestion }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -63,7 +69,9 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   const [relation, setRelation] = useState<Relation | null>(null);
   // A new person whose name is taken: their year of birth is asked for.
   const [namesake, setNamesake] = useState<{ name: string; year: string } | null>(null);
-  const [avatarPersonId, setAvatarPersonId] = useState<string | null>(null);
+  const [avatarFor, setAvatarFor] = useState<FamilyTreePerson | null>(null);
+  // The tree as it was when the open form was filled in: only what is changed there since is saved.
+  const [formTree, setFormTree] = useState<FamilyTreeData | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const saveLock = useRef(false);
@@ -128,14 +136,15 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     ? { minX: -fanLayout.radius, minY: -fanLayout.radius, maxX: fanLayout.radius, maxY: fanLayout.radius }
     : layout.bounds;
   const people = useMemo(() => new Map(tree.people.map(person => [person.id, person])), [tree.people]);
-  const selected = people.get(selectedId) || people.get(tree.rootId);
+  // Someone who was removed elsewhere stays while their form is open, so that what was typed is not lost.
+  const selected = people.get(selectedId) || formTree?.people.find(person => person.id === selectedId) || people.get(tree.rootId);
   const parentFamily = tree.families.find(family => family.childIds.includes(selected?.id));
   const ownFamily = tree.families.find(family => family.parentIds.includes(selected?.id));
   const spouse = ownFamily?.parentIds.map(id => people.get(id)).find(person => person.id !== selected?.id);
   const photosOf = (personId: string): Photo[] => directory.photosByPerson.get(idKey(personId)) || [];
   const rankedPeople = useMemo(() => directory.people.map(person => people.get(person.personId)).filter(Boolean), [directory, people]);
   const avatarPhotoFor = (person: FamilyTreeData['people'][number]) => photosOf(person.id).find(photo => photo.id === person.avatarPhotoId);
-  const avatarPerson = people.get(avatarPersonId);
+  const avatarPerson = avatarFor && (people.get(avatarFor.id) || avatarFor);
   const saveAvatar = async (photoId: string | null, crop?: AvatarCrop) => {
     if (saveLock.current || !avatarPerson) throw new Error('Avatar save is unavailable.');
     if (photoId !== null && !photosOf(avatarPerson.id).some(photo => photo.id === photoId)) throw new Error('The tagged photo is no longer available.');
@@ -146,16 +155,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     }) };
     saveLock.current = true;
     try {
-      await onSave(next);
-      setAvatarPersonId(null);
+      await onSave(next, tree);
+      setAvatarFor(null);
     } finally { saveLock.current = false; }
   };
 
   const savePerson = async (details: FamilyTreePersonDetails) => {
     if (saveLock.current || !selected) throw new Error('A person is already being saved.');
-    const next = updateFamilyMember(tree, selected.id, details);
+    const before = formTree || tree;
+    const next = updateFamilyMember(before, selected.id, details);
     saveLock.current = true; setSaving(true);
-    try { await onPersonSave(next, selected.id); }
+    try { await onSave(next, before); }
     finally { saveLock.current = false; setSaving(false); }
   };
   const deletePerson = async () => {
@@ -163,7 +173,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     const next = removeFamilyMember(tree, selected.id);
     saveLock.current = true; setSaving(true);
     try {
-      await onSave(next);
+      await onSave(next, tree);
       setSelectedId(next.rootId);
       setDetailsOpen(false);
       focusAfterSave.current = next.rootId;
@@ -252,8 +262,19 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     } else if (focusAfterSave.current) {
       centerPerson(focusAfterSave.current);
       focusAfterSave.current = null;
+    } else if (selected && shownBox.current?.id === selected.id) {
+      // Others' changes may move everyone: the chosen person stays where they are on the screen.
+      const { x, y } = shownBox.current, box = personBox(selected.id);
+      if (box && (box.x !== x || box.y !== y)) setView(current => ({ ...current, x: current.x + (x - box.x) * current.scale, y: current.y + (y - box.y) * current.scale }));
     }
   }, [layout, size, tree.rootId]);
+
+  // Where the chosen person was drawn last, in the chart that is shown.
+  const shownBox = useRef<{ id: string; x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    const box = selected && personBox(selected.id);
+    shownBox.current = box ? { id: selected.id, x: box.x, y: box.y } : null;
+  });
 
   const switchChartView = (next: ChartView) => {
     if (next === chartViewRef.current) return;
@@ -324,11 +345,16 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     saveLock.current = true;
     setSaving(true);
     try {
-      await onSave(next);
+      await onSave(next, tree);
       const added = next.people.find(person => !people.has(person.id)) || next.people.find(person => choice.personId ? person.id === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
       if (added) { focusAfterSave.current = added.id; setSelectedId(added.id); }
       setRelation(null); setNamesake(null);
-    } catch (cause) { const refusal = saveRefusal(cause); setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed); }
+    } catch (cause) {
+      const refusal = saveRefusal(cause);
+      // Added elsewhere meanwhile.
+      if (refusal === 'duplicateName' && !birthDate) setNamesake({ name: choice.name, year: '' });
+      else setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed);
+    }
     finally { saveLock.current = false; setSaving(false); }
   };
   const labelOf = (id?: string | null) => { const person = people.get(id); return person ? personLabel(person) : ''; };
@@ -436,7 +462,9 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     </header>
   );
 
-  return (
+  return (<>
+    {/* The form is gone when someone else started the tree. */}
+    <TreeNotices refused={tree.rootId && !relation ? error : null} onClose={() => setError(null)} waiting={waiting} lost={lost} onDismiss={onDismissLost} language={language} />
     <section className={`ft-section ${tree.rootId ? 'ft-section-populated' : ''}`} aria-label={t.familyTree}>
       {!tree.rootId && heading}
 
@@ -579,14 +607,14 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 onClick={() => { if (handleDragged.current) handleDragged.current = false; else setSheetExpanded(current => !current); }}><span aria-hidden="true" /></button>
               <button type="button" className="ft-details-close" aria-label={t.close} onClick={closeDetails}><X size={20} /></button>
               <div className="ft-detail-top">
-                <button type="button" className="ft-detail-icon ft-avatar-button" disabled={saving} aria-label={t.treeChangeAvatar.replace('{name}', selected.name)} title={t.treeChangeAvatar.replace('{name}', selected.name)} onClick={() => setAvatarPersonId(selected.id)}>
+                <button type="button" className="ft-detail-icon ft-avatar-button" disabled={saving} aria-label={t.treeChangeAvatar.replace('{name}', selected.name)} title={t.treeChangeAvatar.replace('{name}', selected.name)} onClick={() => setAvatarFor(selected)}>
                   <PersonAvatar person={selected} photo={avatarPhotoFor(selected)} />
                   <span className="ft-avatar-camera" aria-hidden="true"><Camera size={13} /></span>
                 </button>
                 <span className="ft-node-role">{relationshipLabels.get(selected.id)}</span><h2>{personLabel(selected)}</h2>{maidenNames.get(selected.id)?.display && <p className="ft-detail-maiden">{t.treeMaidenName}: {maidenNames.get(selected.id)!.display}</p>}<p>{photosOf(selected.id).length} {t.treePhotos}</p>
               </div>
             </div>
-            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={maidenNames.get(selected.id)!} language={language} disabled={saving} onSave={savePerson} />
+            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={savePerson} />
             <div className="ft-detail-section"><h3>{t.treeParents}</h3>
               {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(personLink)}</div> : <p>{t.treeNoParents}</p>}
               {(!parentFamily || parentFamily.parentIds.length < 2) && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'parent', personId: selected.id })}><Plus size={16} />{t.treeAddParent}</button>}
@@ -604,7 +632,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
           </aside>}
         </div>
       )}
-      {avatarPerson && <PersonAvatarPicker person={avatarPerson} photos={photosOf(avatarPerson.id)} language={language} onSelect={saveAvatar} onClose={() => setAvatarPersonId(null)} />}
+      {avatarPerson && <PersonAvatarPicker person={avatarPerson} photos={photosOf(avatarPerson.id)} language={language} onSelect={saveAvatar} onClose={() => setAvatarFor(null)} />}
       {relation && <dialog ref={dialog} className="ft-dialog" aria-labelledby="tree-dialog-title" aria-describedby="tree-dialog-description" onCancel={event => { event.preventDefault(); closeRelation(); }}>
         <div className="ft-dialog-header"><h2 id="tree-dialog-title">{relationTitle}</h2><button type="button" onClick={closeRelation} disabled={saving} aria-label={t.close}><X size={20} /></button></div>
         <p className="ft-dialog-context">{t.treeRelationFor}: <strong>{relationNames}</strong></p>
@@ -624,7 +652,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       </dialog>}
       {suggestionsOpen && onSuggestion && <TreeSuggestionsDialog tree={tree} suggestions={suggestions} photos={photos} language={language} onSuggestion={onSuggestion} onClose={() => setSuggestionsOpen(false)} />}
     </section>
-  );
+  </>);
 };
 
 
