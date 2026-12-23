@@ -5,6 +5,7 @@ import { ArchiveFileLostError } from '../services/archiveFolder';
 import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
+import { applyDocumentEdit, documentEdit } from '../utils/documentChanges';
 import { correspondentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
@@ -24,6 +25,7 @@ export const useDocuments = () => {
   const [saveErrors, setSaveErrors] = useState<Record<string, boolean>>({});
   const [progress, setProgress] = useState<UploadProgress | null>(null); // pages being added, one batch at a time
   const latest = useRef(documents);
+  const committed = useRef(new Map<string, ArchiveDocument>()); // what `latest` was edited from: the archive as this page knows it
   const version = useRef(0);
   const loadedArchive = useRef<string | null>(null); // where `latest` was read from; null while it is not all there
   const dirty = useRef(new Map<string, { document: ArchiveDocument; archive: string | null }>());
@@ -44,7 +46,7 @@ export const useDocuments = () => {
       setSaveErrors({}); // a save that failed since reset(): its edit is no longer on the page
       const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
       const loaded = await storageService.loadDocuments();
-      if (current === version.current) { show(loaded); loadedArchive.current = archive; setLoadError(null); }
+      if (current === version.current) { show(loaded); committed.current = new Map(loaded.map(document => [document.id, document])); loadedArchive.current = archive; setLoadError(null); }
     } catch (error) {
       if (current !== version.current) return;
       console.error('Failed to load documents', error);
@@ -59,6 +61,19 @@ export const useDocuments = () => {
     await load();
   }, [load]);
 
+  /** Shows what a save brought from the archive, with everything typed since `sent` on top. */
+  const settle = (id: string, sent: ArchiveDocument, saved: ArchiveDocument) => {
+    committed.current.set(id, saved);
+    if (saved === sent) return;
+    const onTop = (mine: ArchiveDocument) => {
+      const edit = documentEdit(sent, mine);
+      return edit ? applyDocumentEdit(saved, edit) : saved;
+    };
+    show(latest.current.map(document => document.id === id ? onTop(document) : document));
+    const typed = dirty.current.get(id);
+    if (typed) dirty.current.set(id, { ...typed, document: onTop(typed.document) });
+  };
+
   // One save at a time per document; edits typed meanwhile are saved together afterwards.
   // `first`, which must not fail, runs before them.
   const flush = (id: string, first?: () => Promise<void>) => {
@@ -69,7 +84,7 @@ export const useDocuments = () => {
         const { document, archive } = dirty.current.get(id)!;
         dirty.current.delete(id);
         let failed = false;
-        try { await storageService.saveDocument(document, archive); }
+        try { settle(id, document, await storageService.saveDocument(document, archive, committed.current.get(id))); }
         catch (error) { console.error('Failed to save document', error); failed = true; }
         if (!dirty.current.has(id)) setSaveErrors(current => ({ ...current, [id]: failed }));
       }
@@ -137,6 +152,7 @@ export const useDocuments = () => {
         return { id: null, failures: [...failures, { fileName: pages[0].fileName, reason: isPermissionDenied(error) ? 'denied' : 'storage' }] };
       }
       if (archive !== version.current) return { id: null, failures };
+      committed.current.set(id, document);
       show([document, ...latest.current]);
       return { id, failures };
     } finally { importing.current = false; setProgress(null); }
@@ -162,6 +178,8 @@ export const useDocuments = () => {
           if (!stored) throw new AiResultUnused('gone');
           check(stored, reference);
         }, change).then(images => {
+          const known = committed.current.get(id);
+          if (known) committed.current.set(id, change(known, images));
           show(latest.current.map(document => document.id === id ? change(document, images) : document));
           const typed = dirty.current.has(id) && get(id);
           if (typed) dirty.current.set(id, { document: typed, archive });
@@ -182,7 +200,9 @@ export const useDocuments = () => {
   /** Storage already updated the senders and recipients after a family tree change; show the same. */
   const relink = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
     const person = correspondentRelinker(previous, next);
-    show(latest.current.map(document => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) })));
+    const relinked = (document: ArchiveDocument) => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) });
+    for (const [id, document] of committed.current) committed.current.set(id, relinked(document));
+    show(latest.current.map(relinked));
   };
 
   // Edits that failed to save exist only on this page.

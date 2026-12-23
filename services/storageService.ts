@@ -815,14 +815,15 @@ class StorageService {
   /** Only after the user chose it: an empty list in place of a lost one. */
   public replaceLostDocuments(): Promise<void> { return this.withDocuments(store => store.replaceLost()); }
   /**
-   * Creates the document, or saves what changed since it was last saved. Its page images are stored first.
+   * Creates the document, or saves what was changed in it since `base`. Its page images are stored first.
    * `archive`: the one it was read from. Nothing is saved when another one is open by now.
+   * Returns it with the pages and people that other devices added or removed meanwhile.
    */
-  public saveDocument(document: ArchiveDocument, archive?: string | null): Promise<void> {
+  public saveDocument(document: ArchiveDocument, archive?: string | null, base?: ArchiveDocument): Promise<ArchiveDocument> {
     return this.withDocuments(store => {
       const open = this.archiveKey();
       if (archive && open && open !== archive) throw new ArchiveNotOpenError('Another archive is open.');
-      return store.save(document);
+      return store.save(document, base);
     });
   }
   public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
@@ -1144,18 +1145,19 @@ class StorageService {
       }
     }
     const originalDocuments = documents.current();
+    const relinked = originalDocuments.map(document => ({ ...document, senders: document.senders.map(relinkPerson), recipients: document.recipients.map(relinkPerson) }));
     const photos = await adapter.loadPhotos();
     try {
       const originals = photos.filter(photo => relink(photo) !== photo);
       try {
         await adapter.savePhotoPeople(originals.map(photo => relink(photo)));
-        for (const document of originalDocuments) await documents.save({ ...document, senders: document.senders.map(relinkPerson), recipients: document.recipients.map(relinkPerson) });
+        for (const [index, document] of relinked.entries()) await documents.save(document, originalDocuments[index]);
         await adapter.saveFamilyTree(next);
       } catch (error) {
         // Keep the old names if either the photo metadata or the tree cannot commit.
         try {
           await adapter.savePhotoPeople(originals);
-          for (const document of originalDocuments) await documents.save(document);
+          for (const [index, document] of originalDocuments.entries()) await documents.save(document, relinked[index]);
         }
         catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
         throw error;
