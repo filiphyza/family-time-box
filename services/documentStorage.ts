@@ -39,6 +39,9 @@ const applyChanges = (record: ArchiveDocument, changes: Partial<ArchiveDocument>
   return next as unknown as ArchiveDocument;
 };
 
+// The same for the whole visit: a page from before the archive was opened again still has its old addresses.
+const visitReferences = new Map<string, string>();
+
 /** `images` are the new addresses of a restored page, or nothing. */
 export type ResultChange = (document: ArchiveDocument, images: Partial<DocumentPage>) => ArchiveDocument;
 
@@ -58,6 +61,7 @@ export class DocumentStore {
     try { url = await this.backend.imageUrl(reference); }
     catch (error) { console.warn('Could not load a document page image.', error); url = `missing:${reference}`; }
     this.references.set(url, reference);
+    visitReferences.set(url, reference);
     return url;
   }
 
@@ -111,8 +115,8 @@ export class DocumentStore {
     if (dropped.length) await this.cleanUp(document.id, dropped);
   }
 
-  /** The stored reference of an image this page shows. */
-  reference(url: string | undefined): string | undefined { return url && (this.references.get(url) ?? url); }
+  /** The stored reference of an image the page shows or showed, to compare it. Saving accepts only this store's own addresses. */
+  reference(url: string | undefined): string | undefined { return url && (visitReferences.get(url) ?? url); }
 
   /**
    * Puts an AI result into the document as it is stored now. `change` makes the same small change to the stored

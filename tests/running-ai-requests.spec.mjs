@@ -425,6 +425,78 @@ for (const storage of ['browser', 'folder']) {
     expect(pages.map(({ fileName, restoredUrl }) => [fileName, Boolean(restoredUrl)])).toEqual([['added.png', false], ['letter-1.png', true]]);
     expect(dialogs).toEqual([]);
   });
+
+  const ways = storage === 'browser' ? ['another archive in between'] : ['another archive in between', 'the same folder chosen again'];
+  for (const way of ways) for (const newer of [false, true]) {
+    test(`${storage}: a page restored before is restored again, ${way}: ${newer ? 'a newer restoration still wins' : 'the result is saved'}`, async ({ page, context }) => {
+      const { calls, dialogs, paid, read, elsewhere } = await setUp(page, context);
+      const openArchive = async name => {
+        await page.evaluate(async name => {
+          const { storageService } = await import('/services/storageService.ts');
+          storageService.saveSettings({ language: 'en', storageType: name === 'browser' ? 'local' : 'filesystem' });
+          if (name === 'browser') return;
+          const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
+          window.showDirectoryPicker = async () => folder;
+          await storageService.connectFileSystem();
+        }, name);
+        await reloadArchive(page);
+      };
+      let editor = await openDocument(page);
+      await editor.getByRole('button', { name: 'Restore page', exact: true }).click();
+      await expect.poll(() => calls.length).toBe(1);
+      calls[0]({ json: restoredImage(PIXEL) });
+      await editor.getByRole('button', { name: 'Restore page again', exact: true }).click();
+      await expect.poll(() => calls.length).toBe(2);
+      await close(page, editor);
+      const before = (await read('document')).pages[0].restoredUrl;
+      expect(before).toBeTruthy();
+      if (way === 'another archive in between') {
+        await openArchive('empty');
+        calls[1]({ json: restoredImage(PIXEL) });
+        await expect.poll(() => dialogs).toEqual([expect.stringContaining('another archive was opened meanwhile')]);
+      }
+      if (newer) await elsewhere('document', { 'pages.0.restoredUrl': 'images/newer.png' });
+      await openArchive(storage);
+      if (way !== 'another archive in between') calls[1]({ json: restoredImage(PIXEL) });
+      editor = await openDocument(page);
+      if (way === 'another archive in between') await editor.getByRole('button', { name: 'Save the result', exact: true }).click();
+      if (newer) {
+        await expect.poll(() => dialogs.at(-1)).toContain('Another restoration was saved meanwhile');
+        expect((await read('document')).pages[0].restoredUrl).toBe('images/newer.png');
+      } else {
+        await expect.poll(async () => (await read('document')).pages[0].restoredUrl).not.toBe(before);
+        await expect(editor.getByRole('button', { name: 'Restore page again', exact: true })).toBeEnabled();
+        await expect(editor.getByRole('alert')).toHaveCount(0);
+        expect(dialogs).toHaveLength(way === 'another archive in between' ? 1 : 0);
+      }
+      expect(paid).toHaveLength(2);
+    });
+  }
+}
+
+// The app checks the archive before it orders the write; these switch it after that.
+for (const kind of ['photo', 'document']) {
+  test(`a result already handed to storage is not written into an archive opened meanwhile: ${kind}`, async ({ page, context }) => {
+    await start(page, context);
+    await useFolder(page, 'folder');
+    const records = async () => [await browserRecord(page, kind), await folderRecord(page, 'folder', kind)];
+    const before = await records();
+    expect(await page.evaluate(async ({ kind, image }) => {
+      const { storageService } = await import('/services/storageService.ts');
+      let release;
+      storageService.writeQueue = new Promise(resolve => { release = resolve; }); // a slow write before it
+      const archive = storageService.archiveKey();
+      const saved = kind === 'photo'
+        ? storageService.saveAiResult(archive, 'photo', null, stored => ({ ...stored, description: 'Wrong place' }))
+        // Switched while the preview of the page is made.
+        : storageService.saveDocumentResult(archive, 'letter', image, () => {}, document => ({ ...document, description: 'Wrong place' }));
+      const outcome = saved.then(() => 'saved', error => error.message);
+      storageService.saveSettings({ language: 'en', storageType: 'local' });
+      release();
+      return outcome;
+    }, { kind, image: `data:image/png;base64,${PIXEL}` })).toBe('Another archive is open.');
+    expect(await records()).toEqual(before);
+  });
 }
 
 test('in a folder archive a result finds its photo after the folder is read again', async ({ page, context }) => {
