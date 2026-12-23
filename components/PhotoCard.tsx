@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Photo, Language } from '../types';
 import { translations } from '../utils/translations';
+import { aiTarget, useAiRequests } from '../services/aiRequests';
 import { hasThumbnail } from '../utils/thumbnails';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { Loader2, Sparkles } from 'lucide-react';
@@ -21,6 +22,7 @@ interface PhotoCardProps {
 export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, showPlace, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
+  const isRestoring = useAiRequests().isRunning(aiTarget('restore', photo.id));
   const label = photo.description || [photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date), people.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || photo.fileName;
   const date = photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date);
   const place = showPlace && markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
@@ -47,17 +49,17 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, 
             if (event.currentTarget.src !== fullImage) event.currentTarget.src = fullImage;
           }}
           alt={photo.description || "Family Photo"}
-          className={`${loaded ? 'is-loaded' : ''} ${photo.isRestoring ? 'is-busy' : ''}`}
+          className={`${loaded ? 'is-loaded' : ''} ${isRestoring ? 'is-busy' : ''}`}
         />
         <span className="rk-badges">
           {hasAiSuggestions(photo) && <AiSuggestionBadge language={language} compact />}
-          {photo.isRestoring && (
+          {isRestoring && (
             <span className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold text-ink-soft">
               <Loader2 size={12} className="animate-spin" aria-hidden="true" />
               {t.restoring}
             </span>
           )}
-          {photo.restoredUrl && !photo.isRestoring && (
+          {photo.restoredUrl && !isRestoring && (
             <span title={t.restoredByAi} className="inline-flex items-center gap-1 border border-river-ink bg-paper px-1.5 py-1 text-xs font-semibold uppercase leading-none tracking-[0.06em] text-river-ink">
               <Sparkles size={12} aria-hidden="true" />
               <span className="sr-only">{t.restoredByAi}</span>

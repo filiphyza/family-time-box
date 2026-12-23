@@ -4,7 +4,8 @@ import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
-import { alertAiError, AppPartError } from '../utils/lazyLoad';
+import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
@@ -43,6 +44,8 @@ interface PhotoEditorProps {
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
   onUpdate: (updatedPhoto: Photo) => void;
+  /** Changes the photo an AI result is for, also when it is not open any more. */
+  onAiResult: (archive: string, source: Photo, change: (current: Photo) => Photo) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
   showFaceTags: boolean;
@@ -53,10 +56,16 @@ interface PhotoEditorProps {
 export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
   <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
 
+export const AiFailure: React.FC<{ message: string | null }> = ({ message }) =>
+  message && <p role="alert" className="whitespace-pre-line border border-oxblood bg-paper p-3 text-sm text-oxblood">{message}</p>;
+
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft }) => {
+  const { isRunning, failure } = useAiRequests();
+  const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
+  const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -67,7 +76,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const replacingRef = useRef(false);
   const replacementInputRef = useRef<HTMLInputElement>(null);
   const [isTaggingMode, setIsTaggingMode] = useState<boolean>(false);
-  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [dismissedFaces, setDismissedFaces] = useState<string[]>([]);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -105,69 +113,48 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const startTagging = () => { setIsTaggingMode(true); onShowFaceTagsChange(true); };
 
   const handleRestore = async () => {
-    // Set loading state
-    onUpdate({ ...photo, isRestoring: true });
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
-
-    try {
-      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider);
-      const current = getCurrentPhoto(photo.id);
-      if (!current || current.originalUrl !== photo.originalUrl) return;
-      const updated = {
-        ...current,
-        restoredUrl: restoredBase64,
-        isRestoring: false 
-      };
-      onUpdate(updated);
-      setViewOriginal(false); // Switch to restored view
-    } catch (err) {
-      console.error("Restoration error", err);
-      // Revert loading state
-      const current = getCurrentPhoto(photo.id);
-      if (!current || current.originalUrl !== photo.originalUrl) return;
-      onUpdate({ ...current, isRestoring: false });
-      alertAiError(err, AiService.getRestorationErrorMessage(err, language, provider), language);
-    }
+    const used = await runAiRequest({
+      target: restoreTarget, name: photo.fileName,
+      work: async archive => {
+        const restoredUrl = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider);
+        await onAiResult(archive, photo, current => ({ ...current, restoredUrl, isRestoring: false }));
+      },
+      explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
+    });
+    if (used) setViewOriginal(false); // Switch to restored view
   };
 
-  const handleAutoAnalyze = async () => {
-     setIsAnalyzing(true);
-     const caption = captionContext(photo, directory.index);
-     try {
-         const analysis = await AiService.analyzePhoto(
-             photo.originalUrl, 
-             caption.faceTags,
-             photo.dateOfPhoto,
-             photo.location,
-             language,
-             caption.people,
-             { notes: photo.notes, unconfirmed: { date: photo.unconfirmed?.date, location: photo.unconfirmed?.location, people: caption.unconfirmedPeople } }
-         );
-         
-         // Use safe checks
-         if (!analysis || !analysis.description) {
-             throw new Error("No analysis data returned");
-         }
-
-         const current = getCurrentPhoto(photo.id);
-         if (!current || current.originalUrl !== photo.originalUrl) return;
-         const updated = {
-             ...current,
-             description: current.description === photo.description ? (analysis.description || current.description) : current.description, 
-             location: current.location === photo.location ? (analysis.location || current.location) : current.location,
-         };
-         onUpdate(updated);
-         
-     } catch (err) {
-         console.error("Analysis failed", err);
-         alertAiError(err, AiService.getCaptionErrorMessage(err, language), language);
-     } finally {
-         setIsAnalyzing(false);
-     }
+  const handleAutoAnalyze = () => {
+    const provider = AiService.getCaptionProvider(); // may be changed in Settings meanwhile
+    const caption = captionContext(photo, directory.index);
+    void runAiRequest({
+      target: describeTarget, name: photo.fileName,
+      work: async archive => {
+        const analysis = await AiService.analyzePhoto(
+          photo.originalUrl, caption.faceTags, photo.dateOfPhoto, photo.location, language, caption.people,
+          { notes: photo.notes, unconfirmed: { date: photo.unconfirmed?.date, location: photo.unconfirmed?.location, people: caption.unconfirmedPeople } },
+          provider,
+        );
+        if (!analysis?.description) throw new Error('No analysis data returned');
+        let kept = false;
+        // Text typed meanwhile is the family's own and wins.
+        await onAiResult(archive, photo, current => {
+          kept = current.description !== photo.description;
+          return {
+            ...current,
+            description: kept ? current.description : analysis.description,
+            location: current.location === photo.location ? (analysis.location || current.location) : current.location,
+          };
+        });
+        if (kept) throw new AiResultUnused('edited', analysis.description);
+      },
+      explain: (error, language) => AiService.getCaptionErrorMessage(error, language, provider),
+    });
   };
 
   const handleReplaceOriginal = (file?: File) => trackWork(async () => {
-    if (!file || replacingRef.current || deletingRef.current || photo.isRestoring || isAnalyzing) return;
+    if (!file || replacingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
     if (!window.confirm(t.replaceOriginalConfirm.replace('{fileName}', photo.fileName))) return;
     replacingRef.current = true;
     setIsReplacing(true);
@@ -194,7 +181,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   });
 
   const handleDelete = async () => {
-    if (deletingRef.current || photo.isRestoring || isAnalyzing) return;
+    if (deletingRef.current || isRestoring || isAnalyzing) return;
     if (!window.confirm(t.deletePhotoConfirm.replace('{fileName}', photo.fileName))) return;
     deletingRef.current = true;
     setIsDeleting(true);
@@ -588,6 +575,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
                   {isAnalyzing ? t.analyzing : t.analyzeBtn}
                 </button>
+                <AiFailure message={failure(describeTarget, language)} />
                 {isAiMetadata(photo, 'description') && <div className="space-y-2">
                   {(photo.aiMetadata?.description?.suggestedBy || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
                     {photo.aiMetadata?.description?.suggestedBy && <>{ai.suggestedBy}: {photo.aiMetadata.description.suggestedBy}. </>}
@@ -645,7 +633,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               photo={photo}
               archivePhotos={archivePhotos}
               language={language}
-              disabled={isDeleting || isReplacing || photo.isRestoring || isAnalyzing}
+              disabled={isDeleting || isReplacing || isRestoring || isAnalyzing}
               getCurrentPhoto={getCurrentPhoto}
               onJobChange={onSimilarityJobChange}
               onCountChange={setSimilarCount}
@@ -663,28 +651,29 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             <EditorSection title={t.sectionImage}>
                  <button 
                     onClick={handleRestore}
-                    disabled={photo.isRestoring}
+                    disabled={isRestoring}
                     type="button"
                     className={`flex w-full items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium transition-all ${
-                        photo.isRestoring 
+                        isRestoring 
                         ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
                         : 'bg-sepia-600 text-on-oxblood hover:bg-sepia-500'
                     }`}
                 >
-                    {photo.isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
+                    {isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
                     {photo.restoredUrl ? t.reRestoreBtn : t.restoreBtn}
                 </button>
+            <AiFailure message={failure(restoreTarget, language)} />
             <RestoreInstructions
               language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
               notes={restoreNotes} onNotesChange={setRestoreNotes}
               rotation={restoreRotation} onRotationChange={setRestoreRotation}
-              disabled={photo.isRestoring}
+              disabled={isRestoring}
             />
 
             <div className="space-y-2">
               <input
                 ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
-                aria-label={t.replaceOriginal} className="hidden" disabled={photo.isRestoring || isAnalyzing}
+                aria-label={t.replaceOriginal} className="hidden" disabled={isRestoring || isAnalyzing}
                 onChange={event => {
                   const file = event.target.files?.[0];
                   event.target.value = '';
@@ -693,7 +682,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               />
               <button
                 type="button" onClick={() => replacementInputRef.current?.click()}
-                disabled={photo.isRestoring || isAnalyzing}
+                disabled={isRestoring || isAnalyzing}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isReplacing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
@@ -706,13 +695,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button
-                type="button" onClick={handleDelete} disabled={isDeleting || photo.isRestoring || isAnalyzing}
+                type="button" onClick={handleDelete} disabled={isDeleting || isRestoring || isAnalyzing}
                 className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
                 {isDeleting ? t.deletingPhoto : t.deletePhoto}
               </button>
-              {(photo.isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
+              {(isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
             </div>
         </div>
         </fieldset>

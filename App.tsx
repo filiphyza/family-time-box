@@ -38,6 +38,7 @@ import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { trackWork } from './utils/unsavedWork';
+import { AiResultUnused, alertIfUnsaved, archiveLoaded } from './services/aiRequests';
 import { useUnsavedInput } from './hooks/useUnsavedInput';
 
 // Simple UUID generator fallback
@@ -51,6 +52,7 @@ const App: React.FC = () => {
   const [treeSuggestions, setTreeSuggestions] = useState<FamilyTreeSuggestion[]>([]);
   const [treeSaving, setTreeSaving] = useState(false);
   const loadVersion = useRef(0);
+  const photosLoaded = useRef(false); // whether photosRef holds the archive's photos
   const renderedArchiveVersion = loadVersion.current;
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
@@ -130,6 +132,7 @@ const App: React.FC = () => {
   // Load photos from Storage Service
   const loadData = async () => {
     const version = ++loadVersion.current;
+    photosLoaded.current = false;
     photosRef.current = [];
     committedPhotos.current.clear();
     setPhotos([]);
@@ -170,6 +173,7 @@ const App: React.FC = () => {
         if (version !== loadVersion.current) return;
         if (photoResult.status === 'fulfilled') {
           photosRef.current = photoResult.value;
+          photosLoaded.current = true;
           committedPhotos.current = new Map(photoResult.value.map(photo => [photo.id, photo]));
           setPhotos(photoResult.value);
           void loadPhotoIndexes(version);
@@ -310,8 +314,9 @@ const App: React.FC = () => {
     }
   });
 
-  const handlePhotoUpdate = async (updated: Photo) => {
-    if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
+  /** Resolves to whether the change is saved. */
+  const handlePhotoUpdate = async (updated: Photo): Promise<boolean> => {
+    if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return false;
     const previous = photosRef.current.find(photo => photo.id === updated.id);
     const committedBaseline = committedPhotos.current.get(updated.id) || previous;
     const archiveVersion = loadVersion.current;
@@ -354,12 +359,23 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: false }));
         }
+        return true;
     } catch (e) {
         console.error("Failed to save update", e);
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: true }));
         }
+        return false;
     }
+  };
+
+  // An AI result belongs to the photo it was ordered for, whatever is open when it arrives. The archive may
+  // have been loaded again meanwhile: in a folder every load gives the originals new addresses.
+  const handleAiResult = async (archive: string, source: Photo, change: (current: Photo) => Photo) => {
+    await archiveLoaded(archive, () => photosLoaded.current && !replacingPhotoIds.current.has(source.id));
+    const current = getCurrentPhoto(source.id);
+    if (!current || similaritySourceRevision(current) !== similaritySourceRevision(source)) throw new AiResultUnused('gone');
+    void alertIfUnsaved(source.fileName, handlePhotoUpdate(change(current)));
   };
 
   const handleFaceIndexSave = async (source: Photo, index: FaceRecognitionIndex | null) => {
@@ -869,6 +885,7 @@ const App: React.FC = () => {
                     language={language}
                     onClose={() => setSelectedPhoto(null)} 
                     onUpdate={handlePhotoUpdate}
+                    onAiResult={handleAiResult}
                     onDelete={handlePhotoDelete}
                     onReplaceOriginal={handleReplaceOriginal}
                     archivePhotos={photos}

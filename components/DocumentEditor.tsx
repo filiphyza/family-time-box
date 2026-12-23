@@ -6,12 +6,12 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
-import { alertAiError } from '../utils/lazyLoad';
+import { AiResultUnused, aiTarget, alertIfUnsaved, runAiRequest, useAiRequests } from '../services/aiRequests';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
-import { EditorSection } from './PhotoEditor';
+import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
 import { UnconfirmedCheckbox } from './Unconfirmed';
 import { RestoreInstructions } from './RestoreInstructions';
@@ -30,7 +30,7 @@ interface DocumentEditorProps {
   onClose: () => void;
   onView: () => void;
   navigation: PhotoNavigationProps;
-  restoringIds: ReadonlySet<string>; // pages of any document being restored
+  restoringIds: ReadonlySet<string>; // pages being restored
   onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
 }
 
@@ -38,7 +38,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
   const t = translations[language];
   const d = documentTranslations[language];
   const id = useId();
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const { isRunning, failure } = useAiRequests();
+  const describeTarget = aiTarget('describe', document.id);
+  const isAnalyzing = isRunning(describeTarget);
   const [isDeleting, setIsDeleting] = useState(false);
   const deletingRef = useRef(false);
   const [error, setError] = useState<string[] | null>(null);
@@ -77,25 +79,30 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
     return { ...current, pages: [...moved, ...current.pages.filter(item => !ids.includes(item.id))] };
   });
 
-  const describe = async () => {
+  const describe = () => {
     if (document.description.trim() && !window.confirm(d.replaceDescription)) return;
-    setIsAnalyzing(true);
+    const provider = AiService.getCaptionProvider(); // may be changed in Settings meanwhile
+    const name = document.name?.trim() || document.pages[0].fileName;
     const named = (entries: Correspondent[]) => entries.map(entry => {
       const person = resolveCorrespondent(entry, directory.index);
       const preferred = person.personId ? normalizePersonName(directory.index.byId.get(person.personId)?.descriptionName || '') : '';
       return { name: person.name, descriptionName: preferred || person.name, unconfirmed: entry.unconfirmed };
     });
-    try {
-      const description = await AiService.analyzeDocument(document.pages.map(item => item.originalUrl), {
-        name: document.name, senders: named(document.senders), recipients: named(document.recipients), date: document.date, location: document.location,
-        notes: document.notes, unconfirmed: document.unconfirmed, totalPages: document.pages.length,
-      }, language);
-      // Text typed meanwhile is the family's own and wins.
-      if (description) update(current => current.description === document.description ? { ...current, description } : current);
-    } catch (reason) {
-      console.error('Document analysis failed', reason);
-      alertAiError(reason, AiService.getCaptionErrorMessage(reason, language), language);
-    } finally { setIsAnalyzing(false); }
+    void runAiRequest({
+      target: describeTarget, name,
+      work: async archive => {
+        const description = await AiService.analyzeDocument(document.pages.map(item => item.originalUrl), {
+          name: document.name, senders: named(document.senders), recipients: named(document.recipients), date: document.date, location: document.location,
+          notes: document.notes, unconfirmed: document.unconfirmed, totalPages: document.pages.length,
+        }, language, provider);
+        if (!description) throw new Error('No analysis data returned');
+        const current = await api.awaitDocument(archive, document.id);
+        // Text typed meanwhile is the family's own and wins.
+        if (current.description !== document.description) throw new AiResultUnused('edited', description);
+        void alertIfUnsaved(name, api.update(document.id, latest => ({ ...latest, description })));
+      },
+      explain: (error, language) => AiService.getCaptionErrorMessage(error, language, provider),
+    });
   };
 
   const remove = async () => {
@@ -177,6 +184,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
                   className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-wait disabled:opacity-60">
                   {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}{isAnalyzing ? t.analyzing : d.describe}
                 </button>
+                <AiFailure message={failure(describeTarget, language)} />
                 {limitNote && <p className="text-xs text-ink-soft">{limitNote}</p>}
               </div>
               <div className="space-y-2">
@@ -191,6 +199,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
               </button>
+              <AiFailure message={failure(aiTarget('restore', document.id, page.id), language)} />
               <p className="text-xs text-ink-soft">{d.restoreHelp}</p>
               <RestoreInstructions language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
                 notes={restoreNotes} onNotesChange={notes => setInstructions({ pageId, notes, rotation: restoreRotation })}

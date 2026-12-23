@@ -197,11 +197,24 @@ test('analysis from the old image cannot change metadata after replacement', asy
   // Returning to the editor remounts it while the previous analysis is pending.
   await editor.getByRole('button', { name: 'View mode', exact: true }).click();
   await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
-  await replace(page, editor, payload(replacement));
-  await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
-  await request.fulfill({ contentType: 'application/json', body: JSON.stringify({
-    candidates: [{ content: { parts: [{ text: JSON.stringify({ description: 'Stale analysis', location: 'Old place', tags: ['stale'] }) }] } }],
+  await expect(editor.getByRole('button', { name: 'Replace original', exact: true })).toBeDisabled();
+  // So only another device can replace it now.
+  await page.evaluate(async image => {
+    const { storageService } = await import('/services/storageService.ts');
+    const [photo] = await storageService.loadPhotos();
+    await storageService.replaceOriginal(photo, image);
+  }, `data:image/png;base64,${payload(replacement).buffer.toString('base64')}`);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /^Close: / }).click();
+  await page.getByRole('img', { name: metadata.description, exact: true }).click();
+  const told = page.waitForEvent('dialog');
+  await request.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ description: 'Stale analysis', location: 'Old place', people_count: 0 }) }] } }],
   }) });
+  const dialog = await told;
+  expect(dialog.message()).toContain('its result could not be used');
+  await dialog.accept();
   await page.unrouteAll({ behavior: 'wait' });
   const { avatarPhotoId, ...saved } = await stored(page);
   expect(details(saved)).toEqual(metadata);

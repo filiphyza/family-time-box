@@ -76,7 +76,8 @@ export interface Photo {
   autoSuggestions?: { faces: boolean; metadata: boolean };
   aiMetadata?: { dateOfPhoto?: AiMetadataValue; location?: AiMetadataValue; description?: AiMetadataValue };
 
-  // State
+  // Not used any more: older versions saved true here while they restored the photo.
+  // What runs now is in services/aiRequests.ts.
   isRestoring: boolean;
 }
 

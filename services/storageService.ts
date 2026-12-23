@@ -855,6 +855,14 @@ class StorageService {
     return this.settings.firebaseConfig?.apiKey ? this.settings.firebaseConfig : hostedFirebaseConfig;
   }
 
+  private folderNumber = 0;
+  /** Names the open archive. The same photo ids can exist in several archives. */
+  public archiveKey(): string {
+    if (this.settings.storageType === 'filesystem') return `folder ${this.folderNumber}`;
+    const config = this.settings.storageType === 'cloud' ? this.cloudConfig() : null;
+    return config ? `cloud ${config.projectId}` : 'browser';
+  }
+
   /** In cloud mode, whether someone is signed in (Firestore/Storage rules require it). */
   public async hasCloudUser(): Promise<boolean> {
     const config = this.cloudConfig();
@@ -882,7 +890,11 @@ class StorageService {
     if (this.settings.storageType !== 'filesystem') return false;
     ++this.recognitionGeneration;
     this.thumbnailCaches.delete(this.fileSystemAdapter);
-    try { return await this.fileSystemAdapter.init(); }
+    try {
+      const chosen = await this.fileSystemAdapter.init();
+      if (chosen) ++this.folderNumber;
+      return chosen;
+    }
     finally {
       // The adapter is reused across folders. Invalidate work queued both before
       // and during the picker, even when the next archive reuses photo IDs.
@@ -1031,10 +1043,7 @@ class StorageService {
       const cache = this.thumbnailCache(adapter);
       const current = cache.get(id)?.photo;
       if (!latest || !current) return null;
-      const photo = adoptPhoto(current, {
-        ...rebasePhoto(latest, base, current),
-        isRestoring: current.isRestoring, // whether this tab is restoring it, not another one
-      });
+      const photo = adoptPhoto(current, rebasePhoto(latest, base, current));
       if (photo !== current) cache.set(id, { source: displaySource(photo), photo });
       return photo;
     });
