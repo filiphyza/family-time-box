@@ -16,6 +16,7 @@ import { PhotoDateField } from './PhotoDateField';
 import { UnconfirmedCheckbox } from './Unconfirmed';
 import { RestoreInstructions } from './RestoreInstructions';
 import { CorrespondentField } from './CorrespondentField';
+import { LostEdits } from './LostEdits';
 import { DocumentPages } from './DocumentPages';
 import { PageOrganizer } from './PageOrganizer';
 
@@ -143,7 +144,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
               </div>
             </div>
             {api.saveErrors[document.id]?.failed && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.saveFailed}</p>}
-            {api.saveErrors[document.id]?.refused && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.changeRefused}</p>}
+            <LostEdits api={api} documentId={document.id} language={language} />
             {api.saveErrors[document.id]?.waiting && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.notSaved}</p>}
             {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
 

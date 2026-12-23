@@ -318,9 +318,9 @@ test.describe('in the app, in the cloud', () => {
     return { ...archive, server, other, dialogs, editor, names, refuseDialogs: () => { answer = 'dismiss'; }, acceptDialogs: () => { answer = 'accept'; },
       letter: () => data[PROJECT].documents.letter, pages: () => show(data[PROJECT].documents.letter),
       move: number => editor.getByRole('button', { name: `Move page later: ${number}`, exact: true }).click(),
-      add: name => editor.getByLabel('Add pages', { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }),
+      add: (...names) => editor.getByLabel('Add pages', { exact: true }).setInputFiles(names.map(name => ({ name, mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }))),
       description: editor.getByRole('textbox', { name: 'Description', exact: true }),
-      waiting: editor.getByText('Not saved yet:'), refused: editor.getByText('could not be saved and is not in the archive') };
+      waiting: editor.getByText('Not saved yet:'), refused: editor.getByRole('alert').filter({ hasText: 'these changes could not be saved' }) };
   };
   const online = async (page, server) => { server.online = true; await page.evaluate(() => window.dispatchEvent(new Event('online'))); };
   const settled = page => expect.poll(() => page.evaluate(async () => (await import('/utils/unsavedWork.ts')).hasUnsavedWork()), { timeout: 30_000 }).toBe(false);
@@ -332,7 +332,7 @@ test.describe('in the app, in the cloud', () => {
     const { one, two, server, dialogs, refuseDialogs, acceptDialogs, names, move, editor, description, waiting, letter, pages } = archive;
     server.online = false;
     await move(1);
-    await expect(waiting).toBeVisible();
+    await expect(waiting).toContainText('keep the page open and on the screen'); // a phone may drop it without asking
     await description.fill('Typed offline');
     await move(2);
     await editor.getByRole('button', { name: 'Remove page: 1', exact: true }).click();
@@ -425,7 +425,7 @@ test.describe('in the app, in the cloud', () => {
   });
 
   test('an edit that waits is not sent or shown when another tab signs in someone else', async ({ context }) => {
-    const { one, server, move, names, waiting, pages } = archive;
+    const { one, server, move, names, description, waiting, pages, letter } = archive;
     server.blocked.add(one);
     await move(1);
     await expect(waiting).toBeVisible();
@@ -433,16 +433,21 @@ test.describe('in the app, in the cloud', () => {
     await tab.goto('/');
     await tab.getByRole('button', { name: /^Sign out/ }).click();
     await expect(tab.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+    // Firebase looks about once a second whether another tab signed out.
+    await expect.poll(() => one.evaluate(async () => (await import('/services/firebaseApp.ts')).signedInUser() ?? null)).toBe(null);
     server.blocked.clear();
+    await description.fill('Typed by Anna');
     await one.waitForTimeout(3000); // nobody is signed in
-    expect(pages()).toBe('1 2 3');
+    expect([pages(), letter().description]).toEqual(['1 2 3', '']);
+    await expect(waiting).toBeVisible();
     const loaded = one.waitForEvent('load');
     await signIn(tab, 'peter');
     await loaded;
     await openLetter(one);
     expect(await names()).toBe('1 2 3');
+    await expect(description).toHaveValue('');
     await one.waitForTimeout(3000);
-    expect([pages(), server.commits]).toEqual(['1 2 3', []]);
+    expect([pages(), letter().description, server.commits]).toEqual(['1 2 3', '', []]);
   });
 
   test('another tab never sends an edit, so the tab that made it does not repeat one', async ({ context }) => {
@@ -471,16 +476,21 @@ test.describe('in the app, in the cloud', () => {
     const { one, server, add, move, names, description, refused, waiting, pages, letter } = archive;
     server.refuse = body => body.includes('"A.png"');
     await add('A.png');
-    await expect(refused).toBeVisible();
+    await expect(refused).toContainText('Added pages: A.png');
     expect(await names()).toBe('1 2 3');
     await one.keyboard.press('Escape');
-    await expect(one.getByText('could not be saved and is not in the archive')).toBeVisible(); // in the list as well
+    await expect(one.getByRole('alert')).toContainText('Added pages: A.png'); // in the list as well
     await one.locator('.doc-tile').click();
     await description.fill('Typed');
     await move(1);
     await expect.poll(() => [pages(), letter().description]).toEqual(['2 1 3', 'Typed']);
-    await expect(refused).toHaveCount(0);
     await expect(waiting).toHaveCount(0);
+    // It stays until the user dismisses it, and leaving asks until then.
+    await expect(refused).toBeVisible();
+    expect(await one.evaluate(async () => (await import('/utils/unsavedWork.ts')).hasUnsavedWork())).toBe(true);
+    await refused.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(refused).toHaveCount(0);
+    await settled(one);
     // Text typed while a refused change waits is saved all the same.
     server.online = false;
     server.refuse = body => body.includes('"pages"');
@@ -488,7 +498,8 @@ test.describe('in the app, in the cloud', () => {
     await expect(waiting).toBeVisible();
     await description.fill('Typed later');
     await online(one, server);
-    await expect(refused).toBeVisible({ timeout: 40_000 });
+    await expect(refused).toContainText('Order of the pages', { timeout: 40_000 });
+    await expect(refused).not.toContainText('Added pages');
     await expect.poll(() => [pages(), letter().description]).toEqual(['2 1 3', 'Typed later']);
     await expect(description).toHaveValue('Typed later');
     expect(await names()).toBe('2 1 3');
@@ -512,6 +523,7 @@ test.describe('in the app, in the cloud', () => {
     await expect(refused).toBeVisible({ timeout: 40_000 });
     expect([await names(), pages()]).toEqual(['1 2 3 B', '1 2 3 B']); // as stored, with what was added meanwhile
     await expectImages(archive);
+    await refused.getByRole('button', { name: 'Dismiss' }).click();
     await settled(one);
   });
 
@@ -531,14 +543,72 @@ test.describe('in the app, in the cloud', () => {
     await expectImages(archive);
   });
 
-  test('a change that was lost on the way is reported instead of made twice', async () => {
-    const { one, server, move, names, refused, pages } = archive;
+  test('a page of a batch that was lost on the way is named until the user dismisses it', async () => {
+    const { one, server, add, names, description, refused, pages, letter } = archive;
+    let lost = false;
+    server.refuse = body => { if (!lost && body.includes('"C.png"')) { lost = true; server.loseCommit = 'before'; } return false; };
+    await add('A.png', 'B.png', 'C.png', 'D.png', 'E.png');
+    await expect.poll(pages, { timeout: 40_000 }).toBe('1 2 3 A.png B.png D.png E.png');
+    await expect(refused.getByRole('listitem')).toHaveText(['Added pages: C.png']);
+    await description.fill('Typed');
+    await expect.poll(() => letter().description).toBe('Typed');
+    await one.keyboard.press('Escape');
+    await one.locator('.doc-tile').click();
+    await expect(refused.getByRole('listitem')).toHaveText(['Added pages: C.png']);
+    expect(await names()).toBe('1 2 3 A.png B.png D.png E.png');
+    await add('C.png');
+    await expect.poll(pages).toBe('1 2 3 A.png B.png D.png E.png C.png');
+    await expect(refused).toBeVisible();
+    await refused.getByRole('button', { name: 'Dismiss' }).click();
+    await settled(one);
+  });
+
+  test('a new order or a removed page that was lost on the way is saved after all', async () => {
+    const { one, server, move, names, editor, refused, pages } = archive;
     server.loseCommit = 'before';
     await move(1);
-    await expect(refused).toBeVisible({ timeout: 30_000 });
-    expect([await names(), pages()]).toEqual(['1 2 3', '1 2 3']);
-    await move(1);
-    await expect.poll(pages).toBe('2 1 3');
+    await expect.poll(pages, { timeout: 30_000 }).toBe('2 1 3');
     await settled(one);
+    server.loseCommit = 'before';
+    await editor.getByRole('button', { name: 'Remove page: 1', exact: true }).click();
+    await expect.poll(pages, { timeout: 30_000 }).toBe('1 3');
+    await settled(one);
+    expect(await names()).toBe('1 3');
+    await expect(refused).toHaveCount(0);
+    await expectImages(archive);
+  });
+
+  test('a new order that was lost on the way does not undo what another device did since', async () => {
+    const { one, two, server, move, names, refused, waiting, pages } = archive;
+    server.loseCommit = 'before';
+    await move(1);
+    await expect(waiting).toBeVisible();
+    server.online = false;
+    await act(two, 'reorder', 'letter', '3 1 2');
+    await online(one, server);
+    await expect(refused.getByRole('listitem')).toHaveText(['Order of the pages'], { timeout: 40_000 });
+    expect([await names(), pages()]).toEqual(['3 1 2', '3 1 2']);
+  });
+
+  test('typing on a slow connection never says that the archive does not answer, but a save without an answer does', async () => {
+    const { one, server, description, waiting, letter } = archive;
+    await one.evaluate(() => {
+      window.warned = 0;
+      new MutationObserver(() => { if (document.body.innerText.includes('Not saved yet')) window.warned++; }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    server.delay = 300;
+    const text = 'Forty letters typed at a steady speed...';
+    await description.pressSequentially(text, { delay: 160 });
+    await expect.poll(() => letter().description, { timeout: 20_000 }).toBe(text);
+    await settled(one);
+    expect(await one.evaluate(() => window.warned)).toBe(0);
+    server.delay = 7000;
+    await description.press('End');
+    await description.pressSequentially('!');
+    await expect(waiting).toBeVisible({ timeout: 6000 });
+    server.delay = 0;
+    await expect(waiting).toHaveCount(0, { timeout: 20_000 });
+    await settled(one);
+    expect(letter().description).toBe(`${text}!`);
   });
 });

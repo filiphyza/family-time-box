@@ -62,6 +62,27 @@ const applyListEdit = (stored: Item[], { list, added, removed, changed, order }:
   return order ? [...order.flatMap(key => next.filter(item => keyOf(item) === key)), ...next.filter(item => !order.includes(keyOf(item)))] : next;
 };
 
+/**
+ * Whether an edit that may have arrived can be made again, now that `stored` does not have it. `seen` is the record it
+ * was made in. An added page never: it may have been removed since, and its scans with it.
+ */
+export const canRepeat = ({ lists }: DocumentEdit, seen: ArchiveDocument, stored: ArchiveDocument): boolean =>
+  lists.every(({ list, added, changed }) => (list !== 'pages' || !added.length && !changed.length) && same(seen[list] || [], stored[list] || []));
+
+/** What of an edit's lists the archive does not have, in words the user knows: names of pages. */
+export interface LostChange { added: string[]; removed: string[]; order: boolean; senders: boolean; recipients: boolean }
+export const lostChange = (stored: ArchiveDocument, edit: DocumentEdit): LostChange | null => {
+  const lists = documentEdit(stored, applyDocumentEdit(stored, { ...edit, fields: {} }))?.lists;
+  if (!lists) return null;
+  const pages = lists.find(({ list }) => list === 'pages');
+  return {
+    added: (pages?.added || []).map(page => (page as unknown as DocumentPage).fileName),
+    removed: stored.pages.filter(page => pages?.removed.includes(page.id)).map(page => page.fileName),
+    order: Boolean(pages?.order || pages?.changed.length),
+    senders: lists.some(({ list }) => list === 'senders'), recipients: lists.some(({ list }) => list === 'recipients'),
+  };
+};
+
 /** `document` with the pages and people of `other`. */
 export const withListsOf = (document: ArchiveDocument, other: ArchiveDocument): ArchiveDocument =>
   ({ ...document, pages: other.pages, senders: other.senders, recipients: other.recipients });

@@ -24,12 +24,12 @@ const archiveOf = data => {
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
  * `online`: false cuts the connection. `denied`: the rules refuse transactions.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
- * done, the next commit loses the connection. `blocked`: pages without a connection. `commits`: who made each one. `sent`: the body of
+ * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `sent`: the body of
  * every request. `files`: the names of the stored images. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, refuse: null, loseCommit: null, blocked: new Set(), commits: [], sent: [], files: archive.files };
+  const server = { online: true, denied: false, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], sent: [], files: archive.files };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
   const stamp = count => new Date(Date.UTC(2026, 0, 1) + count * 1000).toISOString();
@@ -67,6 +67,7 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
     const accounts = writes && url.hostname === 'identitytoolkit.googleapis.com';
     const storage = writes && url.hostname === 'firebasestorage.googleapis.com';
     if (!server.online || server.blocked.has(request.frame().page()) || !storage && !accounts && url.hostname !== 'firestore.googleapis.com') return route.abort();
+    if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
     const headers = { 'access-control-allow-origin': request.headers().origin || '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, DELETE',
       'access-control-allow-headers': request.headers()['access-control-request-headers'] || '*', 'access-control-expose-headers': '*' };
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
@@ -90,8 +91,8 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
       return json(request.postDataJSON().documents.map(name => { const { records, id } = place(name); return records[id] ? { found: document(name), readTime } : { missing: name, readTime }; }));
     }
     if (writes && url.pathname.endsWith(':commit')) {
-      const list = request.postDataJSON().writes || [], lose = list.length ? server.loseCommit : null;
       if (server.refuse?.(request.postData())) return json({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Refused' } }, 400);
+      const list = request.postDataJSON().writes || [], lose = list.length ? server.loseCommit : null;
       if (lose) server.loseCommit = null;
       if (lose === 'before') return route.abort();
       const error = commit(list);

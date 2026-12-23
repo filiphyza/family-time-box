@@ -2,7 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, DocumentPage } from '../types';
-import { applyDocumentEdit, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
+import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
 import { signedInUser } from './firebaseApp';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
@@ -11,8 +11,8 @@ interface Written { before: ArchiveDocument; after: ArchiveDocument }
 
 /** No answer from the server. Nothing waits anywhere: whoever has the edit keeps it and tries again. */
 export class NotSentError extends Error {
-  /** `uncertain`: the write was sent and may have gone through. Trying again then has to say so. */
-  constructor(readonly uncertain: boolean, cause?: unknown) { super('The archive did not answer.', { cause }); }
+  /** `seen`: the write was sent and may have gone through. It was made in this record; trying again has to pass it on. */
+  constructor(readonly seen?: ArchiveDocument, cause?: unknown) { super('The archive did not answer.', { cause }); }
 }
 /** The answer was no, and it will be no again. */
 export class EditRefusedError extends Error {
@@ -35,9 +35,10 @@ export interface DocumentBackend {
   createRecord(record: ArchiveDocument): Promise<void>;
   /**
    * Makes the edit in the record as it is stored now; fails when the document is no longer in the archive.
-   * The record is returned whenever the edit changed a list. `again`: an earlier try may have gone through.
+   * The record is returned whenever the edit changed a list. `again`: an earlier
+   * try, made in this record, may have gone through.
    */
-  editRecord(id: string, edit: DocumentEdit, again?: boolean): Promise<Written | undefined>;
+  editRecord(id: string, edit: DocumentEdit, again?: ArchiveDocument): Promise<Written | undefined>;
   /**
    * Changes the record as it is stored now, whatever this page knows. `change` gets undefined for a missing
    * record, and may throw to leave everything as it is. Nothing is written when the record cannot be read.
@@ -143,7 +144,7 @@ export class DocumentStore {
    * the caller's copy was made from; anything else would pass changes made elsewhere for the caller's own.
    * Returns the document with its lists as they are stored now.
    */
-  async save(document: ArchiveDocument, base = this.saved.get(document.id)?.document, again = false): Promise<ArchiveDocument> {
+  async save(document: ArchiveDocument, base = this.saved.get(document.id)?.document, again?: ArchiveDocument): Promise<ArchiveDocument> {
     const { id } = document;
     const record = this.toRecord(document);
     if (!base) {
@@ -361,29 +362,29 @@ export class CloudDocumentBackend implements DocumentBackend {
    * transaction, and Firestore queues none of those: without an answer it fails with NotSentError. Nothing is sent
    * for anyone but the person the documents were loaded for.
    */
-  async editRecord(id: string, edit: DocumentEdit, again = false) {
-    if (signedInUser() !== this.reader) throw new NotSentError(false);
+  async editRecord(id: string, edit: DocumentEdit, again?: ArchiveDocument) {
+    if (signedInUser() !== this.reader) throw new NotSentError();
     if (!edit.lists.length) { await updateDoc(doc(this.db, 'documents', id), this.fields(edit.fields)); return; }
     for (let tries = 5; ; tries--) {
       let sent = false, now: ArchiveDocument | undefined;
       try {
         return await this.changeRecord(id, stored => {
-          if (signedInUser() !== this.reader) throw new NotSentError(false);
+          if (signedInUser() !== this.reader) throw new NotSentError();
           now = stored;
           const after = editing(edit)(stored);
           sent = Object.keys(changedFields(stored!, after)).length > 0;
-          // The first try did not arrive, or someone undid it since. Nobody can tell, so it is not made a second time.
-          if (again && sent) throw new EditRefusedError(stored);
+          // The first try did not arrive, or someone undid it since. Nobody can tell, so it is made again only where that does no harm.
+          if (again && sent && !canRepeat(edit, again, stored!)) throw new EditRefusedError(stored);
           return after;
         }, 1);
       } catch (error) {
         if (error instanceof NotSentError || error instanceof EditRefusedError) throw error;
         const { code = '', message } = error as { code?: string; message?: string };
-        if (NO_ANSWER.includes(code)) throw new NotSentError(sent, error);
+        if (NO_ANSWER.includes(code)) throw new NotSentError(sent ? now : undefined, error);
         // A new document may itself still wait in Firestore's queue.
-        if (message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false)) throw new NotSentError(false, error);
+        if (message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false)) throw new NotSentError(undefined, error);
         if (!CONFLICT.includes(code)) throw new EditRefusedError(now, error);
-        if (!tries) throw new NotSentError(false, error);
+        if (!tries) throw new NotSentError(undefined, error);
         await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 300));
       }
     }
