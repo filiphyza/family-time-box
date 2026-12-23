@@ -110,6 +110,9 @@ const App: React.FC = () => {
 
   // Filters
   const [filters, setFilters] = useState<FilterState>(emptyFilters);
+  // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
+  // otherwise land after every dated photo, far below the screen.
+  const [newUploadIds, setNewUploadIds] = useState<ReadonlySet<string> | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
 
@@ -159,7 +162,7 @@ const App: React.FC = () => {
         if (opened !== openedArchive.current) {
           // Names, places and files of the archive before.
           openedArchive.current = opened;
-          setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]);
+          setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUploadIds(null);
         }
         if (problem) {
           setFsNeeded(false); setCloudGate(null); setCloudEmail(null);
@@ -295,6 +298,7 @@ const App: React.FC = () => {
     setUploadSummary(null);
     const failures: string[] = [];
     let imported = 0;
+    const importedIds = new Set<string>();
     setUploadProgress({ total: selectedFiles.length, completed: 0, saved: 0, failed: 0, currentFile: selectedFiles[0].name, phase: 'reading' });
     try {
       for (const [index, file] of selectedFiles.entries()) {
@@ -306,12 +310,14 @@ const App: React.FC = () => {
           stage = 'storage';
           setUploadProgress(current => current && ({ ...current, phase: 'saving' }));
           await new Promise<void>(resolve => setTimeout(resolve, 0));
+          const id = generateId();
           await storageService.savePhoto({
-            id: generateId(), originalUrl: prepared.dataUrl, fileName: prepared.fileName,
+            id, originalUrl: prepared.dataUrl, fileName: prepared.fileName,
             uploadDate: Date.now(), description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
             ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}),
           });
           imported++;
+          importedIds.add(id);
         } catch (error) {
           console.error('Photo import failed', file.name, error);
           const name = (error as { name?: string })?.name;
@@ -324,8 +330,12 @@ const App: React.FC = () => {
       }
       if (imported > 0) {
         setUploadProgress(current => current && ({ ...current, currentFile: '', phase: 'refreshing' }));
+        // Filters set before the import would hide photos that have no details yet.
+        setFilters(emptyFilters);
+        setNewUploadIds(importedIds);
         await loadData();
         setViewMode('gallery');
+        window.scrollTo(0, 0);
       }
     } finally {
       setUploadErrors(failures);
@@ -514,10 +524,14 @@ const App: React.FC = () => {
     return createPeopleDirectory(familyTree, photos, language, documents.people.map(entry => resolveCorrespondent(entry, index)));
   }, [familyTree, photos, language, documents.people]);
 
-  const filteredPhotos = useMemo(() => filterArchive<Photo>(photos, filters, photo => ({
-    texts: [photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
+  const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
+  const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
+  // Searching or filtering is about the whole archive, so it leaves the new uploads.
+  const handleFiltersChange: typeof setFilters = next => { setNewUploadIds(null); setFilters(next); };
+  const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
+    texts: [photo.fileName, photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
-  })).sort(comparePhotoDates), [photos, filters, directory]);
+  })).sort(comparePhotoDates), [photos, newUploads, showingNewUploads, filters, directory]);
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
@@ -860,10 +874,16 @@ const App: React.FC = () => {
               </button>}
             </div>
 
-            <ArchiveToolbar filters={filters} onFiltersChange={setFilters} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
+            <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
               isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')} />
 
             <div className="pt-6 sm:pt-8">
+            {showingNewUploads && (
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded border border-hairline bg-vellum px-4 py-2.5 text-sm text-ink">
+                <span>{t.newUploads}: <span className="tabular-nums">{newUploads.length}</span></span>
+                <button type="button" onClick={() => { setNewUploadIds(null); window.scrollTo(0, 0); }} className="min-h-[44px] rounded border border-edge bg-paper px-4 font-semibold hover:border-ink-soft sm:min-h-[36px]">{t.showAllPhotos}</button>
+              </div>
+            )}
             {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
             {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : photoLoadError ? photosUnavailable : !archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
@@ -874,7 +894,7 @@ const App: React.FC = () => {
                 </div>
             ) : (
                 <PhotoGallery
-                  key={JSON.stringify(filters)}
+                  key={`${showingNewUploads}${JSON.stringify(filters)}`}
                   photos={filteredPhotos}
                   onPhotoClick={handlePhotoClick}
                   language={language}
