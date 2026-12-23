@@ -1,6 +1,6 @@
 import type { Language } from '../types';
 import { translations } from './translations';
-import { hasUnsavedWork, settleWork } from './unsavedWork';
+import { hasUnsavedWork, hasUnsentWork, reloadPage, settleWork } from './unsavedWork';
 
 /**
  * A script file of the app could not be loaded: the connection failed, or a deploy after this page
@@ -19,12 +19,23 @@ export const loadOnDemand = <T>(load: () => Promise<T>): (() => Promise<T>) => {
 
 let reloading: Promise<void> | undefined;
 /** Only ever at the user's request. Lets running saves finish, and asks when something would still be lost. `before` runs unless the user refuses. */
-export const reloadApp = (language: Language, before?: () => void): Promise<void> => reloading ??= (async () => {
+export const reloadApp = (language: Language, before?: () => unknown): Promise<void> => reloading ??= (async () => {
   await settleWork();
   if (hasUnsavedWork() && !window.confirm(translations[language].reloadUnsaved)) return;
-  before?.();
-  window.location.reload();
+  await before?.();
+  reloadPage();
 })().finally(() => { reloading = undefined; });
+
+/**
+ * Runs `leave`, which signs out or opens another archive. With edits that can then not be saved any more it asks
+ * first, and reloads the page after it, so that nothing of them is left. False: refused, or the page is reloading.
+ */
+export const leaveArchive = async (language: Language, leave: () => unknown): Promise<boolean> => {
+  if (hasUnsentWork()) await settleWork();
+  if (hasUnsentWork()) { await reloadApp(language, leave); return false; }
+  await leave();
+  return true;
+};
 
 /** Shows why an AI request failed. When its code could not be loaded, offers a reload instead. */
 export const alertAiError = (error: unknown, message: string, language: Language): void => {

@@ -9,10 +9,11 @@ import { comparePhotoDates } from '../utils/photoDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
 import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
-import type { DocumentsApi, ImportFailure } from '../hooks/useDocuments';
+import { documentTitle, type DocumentsApi, type ImportFailure } from '../hooks/useDocuments';
 import { usePageScrollLock } from '../hooks/useOverlay';
 import { ArchiveToolbar } from './ArchiveToolbar';
 import { DocumentEditor } from './DocumentEditor';
+import { LostEdits } from './LostEdits';
 import { DocumentViewer } from './DocumentViewer';
 import { PhotoGallerySkeleton } from './PhotoGallerySkeleton';
 import type { PhotoNavigationProps } from './PhotoNavigation';
@@ -127,6 +128,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
       {failures.map((failure, position) => <p key={position}>{failure.fileName}: {d.importErrors[failure.reason]}</p>)}
     </div>
   );
+  // Also without the document open: a list that looks complete would hide it.
+  const problems = api.documents.flatMap(document => {
+    const { failed, waiting } = api.saveErrors[document.id] || {};
+    const message = failed ? d.saveFailed : waiting ? d.notSaved : null;
+    return message ? [{ id: document.id, name: documentTitle(document), message }] : [];
+  });
   const startAdding = () => { setFailures([]); setAdding(true); };
 
   if (adding) return (
@@ -143,6 +150,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   return (
     <div className="rk-gallery">
       {failureList}
+      {!current && <LostEdits api={api} language={language} />}
+      {!current && problems.length > 0 && <div role="status" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">
+        {problems.map(({ id, name, message }) => <p key={id}>{name}: {message}</p>)}
+      </div>}
       <div className="rk-titleband flex items-center gap-4 sm:gap-5">
         <div className="rk-titleblock"><div className="rk-title-line">
           <h1>{d.title}</h1>

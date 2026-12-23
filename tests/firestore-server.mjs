@@ -1,25 +1,108 @@
-// Stands in for the Firestore server, for tests with the real client: nothing leaves the computer.
+// Stands in for the Firestore and Storage servers, for tests with the real client: nothing leaves the computer.
 const chunk = value => { const text = JSON.stringify(value); return `${text.length}\n${text}`; };
 const encode = value => value === null ? { nullValue: null } : Array.isArray(value) ? { arrayValue: { values: value.map(encode) } }
-  : typeof value === 'object' ? { mapValue: { fields: encodeFields(value) } } : typeof value === 'number' ? { integerValue: String(value) }
+  : typeof value === 'object' ? { mapValue: { fields: encodeFields(value) } } : typeof value === 'number' ? Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value }
   : typeof value === 'boolean' ? { booleanValue: value } : { stringValue: value };
 const encodeFields = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [key, encode(value)]));
+const decode = value => value.mapValue ? decodeFields(value.mapValue.fields) : value.arrayValue ? (value.arrayValue.values || []).map(decode)
+  : 'integerValue' in value ? Number(value.integerValue) : Object.values(value)[0];
+const decodeFields = (fields = {}) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
+const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const idToken = user => `${part({ alg: 'none' })}.${part({ user_id: user, sub: user, email: `${user}@example.invalid`, exp: 4e9, iat: 1 })}.x`;
+const userOf = token => { try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch { return null; } };
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+// Shared by everyone who is served the same data: when each record last changed, and the stored files.
+const archives = new WeakMap();
+const archiveOf = data => {
+  if (!archives.has(data)) archives.set(data, { versions: new Map(), count: 0, files: new Set() });
+  return archives.get(data);
+};
 
 /**
  * Answers reads from `data[project][collection][id]` the way Firestore streams them, and refuses everything else.
- * `online`: false cuts the connection. `sent`: the body of every request.
+ * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
+ * `online`: false cuts the connection. `denied`: the rules refuse transactions.
+ * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
+ * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `sent`: the body of
+ * every request. `files`: the names of the stored images. Any custom token signs in as the user it names.
  */
-export const serveFirestore = async (context, data = {}) => {
-  const server = { online: true, sent: [] };
+export const serveFirestore = async (context, data = {}, { writes = false } = {}) => {
+  const archive = archiveOf(data);
+  const server = { online: true, denied: false, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], sent: [], files: archive.files };
   const channels = new Map();
+  const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
+  const stamp = count => new Date(Date.UTC(2026, 0, 1) + count * 1000).toISOString();
+  const updateTime = name => {
+    const { records, id } = place(name), content = JSON.stringify(records[id]), known = archive.versions.get(name);
+    if (known?.content !== content) archive.versions.set(name, { content, count: ++archive.count });
+    return stamp(archive.versions.get(name).count);
+  };
+  const document = name => { const { records, id } = place(name); return { name, fields: encodeFields(records[id]), createTime: stamp(0), updateTime: updateTime(name) }; };
+  /** All or nothing, like the real one. Returns what is wrong, or null. */
+  const commit = list => {
+    for (const { update, delete: removed, verify, currentDocument } of list) {
+      const name = update?.name || removed || verify, { records, id } = place(name);
+      if (currentDocument?.exists && !records[id]) return { code: 404, status: 'NOT_FOUND', message: 'No document to update' };
+      if (currentDocument?.updateTime && (!records[id] || Date.parse(currentDocument.updateTime) !== Date.parse(updateTime(name)))) return { code: 400, status: 'FAILED_PRECONDITION', message: 'Changed meanwhile' };
+    }
+    for (const { update, updateMask, delete: removed } of list) {
+      const { records, id } = place(update?.name || removed || '/////');
+      if (removed) delete records[id];
+      if (!update) continue;
+      const next = decodeFields(update.fields);
+      if (!updateMask) { records[id] = next; continue; }
+      const record = structuredClone(records[id] || {});
+      for (const path of updateMask.fieldPaths) {
+        const [field, key] = path.split('.');
+        const [target, from, name] = key ? [record[field] ||= {}, next[field] || {}, key] : [record, next, field];
+        if (name in from) target[name] = from[name]; else delete target[name];
+      }
+      records[id] = record;
+    }
+    return null;
+  };
   await context.route(url => url.hostname !== '127.0.0.1' && url.protocol.startsWith('http'), async route => {
     const request = route.request(), url = new URL(request.url());
-    if (!server.online || url.hostname !== 'firestore.googleapis.com') return route.abort();
-    const headers = { 'access-control-allow-origin': request.headers().origin || '*', 'access-control-allow-credentials': 'true',
+    const accounts = writes && url.hostname === 'identitytoolkit.googleapis.com';
+    const storage = writes && url.hostname === 'firebasestorage.googleapis.com';
+    if (!server.online || server.blocked.has(request.frame().page()) || !storage && !accounts && url.hostname !== 'firestore.googleapis.com') return route.abort();
+    if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
+    const headers = { 'access-control-allow-origin': request.headers().origin || '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, DELETE',
       'access-control-allow-headers': request.headers()['access-control-request-headers'] || '*', 'access-control-expose-headers': '*' };
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const json = (body, status = 200) => route.fulfill({ status, headers, json: body });
+    if (accounts) {
+      const { token, idToken: known } = request.postDataJSON();
+      if (url.pathname.endsWith(':signInWithCustomToken')) return json({ idToken: idToken(token), refreshToken: token, expiresIn: '360000' });
+      return json({ users: [{ localId: userOf(known), email: `${userOf(known)}@example.invalid`, emailVerified: true }] });
+    }
+    if (storage) {
+      const name = url.searchParams.get('name') || decodeURIComponent(url.pathname.split('/o/')[1] || '');
+      if (request.method() === 'POST') server.files.add(name);
+      else if (!server.files.has(name)) return json({ error: { code: 404, message: 'Not Found' } }, 404);
+      if (request.method() === 'DELETE') { server.files.delete(name); return route.fulfill({ status: 204, headers }); }
+      return url.searchParams.get('alt') === 'media' ? route.fulfill({ headers: { ...headers, 'content-type': 'image/png' }, body: PIXEL })
+        : json({ name, bucket: 'x', downloadTokens: 'token', contentType: 'image/png', size: '1' });
+    }
+    if (server.denied && /:(batchGet|commit)$/.test(url.pathname)) return json({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } }, 403);
+    if (writes && url.pathname.endsWith(':batchGet')) {
+      const readTime = stamp(archive.count + 1);
+      return json(request.postDataJSON().documents.map(name => { const { records, id } = place(name); return records[id] ? { found: document(name), readTime } : { missing: name, readTime }; }));
+    }
+    if (writes && url.pathname.endsWith(':commit')) {
+      if (server.refuse?.(request.postData())) return json({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Refused' } }, 400);
+      const list = request.postDataJSON().writes || [], lose = list.length ? server.loseCommit : null;
+      if (lose) server.loseCommit = null;
+      if (lose === 'before') return route.abort();
+      const error = commit(list);
+      if (!error && list.length) server.commits.push(userOf((await request.allHeaders()).authorization));
+      if (lose) return route.abort();
+      return error ? json({ error }, error.code) : json({ writeResults: list.map(() => ({ updateTime: stamp(archive.count + 1) })), commitTime: stamp(archive.count + 1) });
+    }
     if (request.postData()) server.sent.push(`${decodeURIComponent(url.search)} ${decodeURIComponent(request.postData().replaceAll('+', ' '))}`);
-    if (!url.pathname.includes('/Listen/')) return route.abort();
+    const writing = writes && url.pathname.includes('/Write/');
+    if (!writing && !url.pathname.includes('/Listen/')) return route.abort();
     const sid = url.searchParams.get('SID');
     const answer = body => route.fulfill({ headers: { ...headers, 'content-type': 'text/plain' }, body });
     if (request.method() === 'POST') {
@@ -27,17 +110,25 @@ export const serveFirestore = async (context, data = {}) => {
       const channel = channels.get(id) || { queue: [], wake: () => {}, next: 1 };
       channels.set(id, channel);
       for (const [key, value] of new URLSearchParams(request.postData() || '')) {
-        const { addTarget, database } = key.endsWith('___data__') ? JSON.parse(value) : {};
-        if (!addTarget?.targetId) continue;
-        const target = addTarget.targetId, readTime = new Date().toISOString(), time = '2026-01-01T00:00:00.000000Z';
+        const message = key.endsWith('___data__') ? JSON.parse(value) : {};
         const put = change => channel.queue.push([channel.next++, [change]]);
+        if (writing && (message.database || message.writes)) {
+          const error = message.writes && commit(message.writes);
+          const commitTime = stamp(archive.count + 1);
+          put(error ? { error } : { streamId: '1', streamToken: 'AA==', ...(message.writes ? { writeResults: message.writes.map(() => ({ updateTime: commitTime })), commitTime } : {}) });
+          channel.wake();
+          continue;
+        }
+        const { addTarget, database } = message;
+        if (!addTarget?.targetId) continue;
+        const target = addTarget.targetId, readTime = stamp(archive.count + 1);
         const records = data[database.split('/')[1]] || {};
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
         const names = collection ? Object.keys(records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
-          const [from, id] = name.split('/').slice(-2), record = records[from]?.[id];
-          put(record ? { documentChange: { document: { name, fields: encodeFields(record), createTime: time, updateTime: time }, targetIds: [target] } }
+          const [from, id] = name.split('/').slice(-2);
+          put(records[from]?.[id] ? { documentChange: { document: document(name), targetIds: [target] } }
             : { documentDelete: { document: name, readTime, removedTargetIds: [target] } });
         }
         put({ targetChange: { targetChangeType: 'CURRENT', targetIds: [target], resumeToken: 'AA==', readTime } });
@@ -48,8 +139,11 @@ export const serveFirestore = async (context, data = {}) => {
     }
     const channel = channels.get(sid);
     if (!channel) return route.abort();
+    // Kept until the client says that it has them: it can drop a request and ask again.
+    const received = Number(url.searchParams.get('AID'));
+    channel.queue = channel.queue.filter(([number]) => number > received);
     if (!channel.queue.length) await new Promise(resolve => { channel.wake = resolve; });
-    return answer(chunk(channel.queue.splice(0))).catch(() => {});
+    return answer(chunk(channel.queue)).catch(() => {});
   });
   return server;
 };

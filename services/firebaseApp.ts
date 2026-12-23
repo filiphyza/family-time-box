@@ -1,6 +1,6 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
-  getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User,
+  type Auth, getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User,
 } from 'firebase/auth';
 import type { FirebaseConfig } from '../types';
 
@@ -46,13 +46,21 @@ export const firebaseAppFor = (config: FirebaseConfig): FirebaseApp => {
   return getApps()[0] ?? initializeApp(config);
 };
 
+let restored: Auth | undefined;
+/** Who is signed in now, also when another tab changed it. Only looks: starting the sign-in here would change what Firestore keeps for whom. */
+export const signedInUser = (): string | undefined => restored?.currentUser?.uid;
+
 /** Resolves once Firebase has restored any persisted session (null when signed out). */
 export const currentFirebaseUser = (config: FirebaseConfig): Promise<User | null> => {
-  const auth = getAuth(firebaseAppFor(config));
+  const auth = restored = getAuth(firebaseAppFor(config));
   return new Promise(resolve => {
     const stop = onAuthStateChanged(auth, user => { stop(); resolve(user); });
   });
 };
+
+/** Calls back when another tab signs in someone else. Returns the function that stops it. */
+export const onOtherUser = (config: FirebaseConfig, uid: string, callback: () => void): (() => void) =>
+  onAuthStateChanged(getAuth(firebaseAppFor(config)), user => { if (user && user.uid !== uid) callback(); });
 
 export const signInWithGoogle = async (config: FirebaseConfig): Promise<User> => {
   const provider = new GoogleAuthProvider();

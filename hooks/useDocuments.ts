@@ -1,18 +1,35 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ArchiveDocument, DocumentPage, FamilyTreePerson } from '../types';
 import { ArchiveNotOpenError, storageService } from '../services/storageService';
 import { ArchiveFileLostError } from '../services/archiveFolder';
 import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
+import { applyDocumentEdit, documentEdit, lostChange, withListsOf, type LostChange } from '../utils/documentChanges';
 import { correspondentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
-import { trackWork } from '../utils/unsavedWork';
-import { useUnsavedInput } from './useUnsavedInput';
-import type { ResultChange } from '../services/documentStorage';
+import { holdUnsent, trackWork } from '../utils/unsavedWork';
+import { EditRefusedError, NotSentError, type ResultChange } from '../services/documentStorage';
 import type { UploadProgress } from '../components/UploadZone';
 
 export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' | 'app' }
+
+/**
+ * What is wrong with the edits of a document. `failed`: they are on this page only, until a later save. `waiting`: they
+ * are saved as soon as the archive answers.
+ */
+export interface SaveProblems { failed?: boolean; waiting?: boolean }
+/** An edit that was given up; the pages and people are shown as stored again. */
+export interface LostEdit extends LostChange { key: string; documentId: string; name: string }
+export const documentTitle = (document: ArchiveDocument): string => document.name?.trim() || document.description.trim().slice(0, 80) || document.pages[0]?.fileName || '';
+
+const RETRY_MS = 2000, RETRY_MAX_MS = 15_000;
+const SLOW_MS = 3000; // a save that takes longer is shown as waiting
+/** What was edited in `mine` since `from`, made in `onto`. */
+const rebase = (from: ArchiveDocument, mine: ArchiveDocument, onto: ArchiveDocument) => {
+  const edit = documentEdit(from, mine);
+  return edit ? applyDocumentEdit(onto, edit) : onto;
+};
 
 const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -21,35 +38,74 @@ export const useDocuments = () => {
   const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<null | 'failed' | 'denied' | 'lost'>(null);
-  const [saveErrors, setSaveErrors] = useState<Record<string, boolean>>({});
+  const [saveErrors, setSaveErrors] = useState<Record<string, SaveProblems>>({});
+  const [lostEdits, setLostEdits] = useState<LostEdit[]>([]);
   const [progress, setProgress] = useState<UploadProgress | null>(null); // pages being added, one batch at a time
   const latest = useRef(documents);
+  const committed = useRef(new Map<string, ArchiveDocument>()); // what `latest` was edited from: the archive as this page knows it
   const version = useRef(0);
   const loadedArchive = useRef<string | null>(null); // where `latest` was read from; null while it is not all there
   const dirty = useRef(new Map<string, { document: ArchiveDocument; archive: string | null }>());
   const saving = useRef(new Map<string, Promise<void>>());
+  const unsent = useRef(new Map<string, { document: ArchiveDocument; archive: string | null }>()); // waiting for an answer
+  /** Edits of lists that were sent, but nobody knows whether they arrived. `seen` is the stored record they were made in. */
+  const uncertain = useRef(new Map<string, { document: ArchiveDocument; seen: ArchiveDocument }>());
+  const holds = useRef(new Map<string, () => void>()); // for every document whose edits are not all in the archive
+  const retry = useRef<{ timer?: number; delay: number }>({ delay: RETRY_MS });
+  const busyLoading = useRef(false);
   const importing = useRef(false);
 
   const show = (next: ArchiveDocument[]) => { latest.current = next; setDocuments(next); };
   const get = useCallback((id: string) => latest.current.find(document => document.id === id), []);
 
-  const reset = useCallback(() => { ++version.current; loadedArchive.current = null; show([]); setLoadError(null); setSaveErrors({}); setLoading(true); }, []);
+  const mark = (id: string, problems: SaveProblems) => setSaveErrors((current): Record<string, SaveProblems> =>
+    Object.entries(problems).every(([key, value]) => Boolean(current[id]?.[key as keyof SaveProblems]) === value) ? current : { ...current, [id]: { ...current[id], ...problems } });
+  /** The page no longer has edits of the document that the archive does not. */
+  const release = (id: string) => { unsent.current.delete(id); uncertain.current.delete(id); holds.current.get(id)?.(); holds.current.delete(id); };
+  /** The same change in every copy of a document that this page keeps apart from `latest`. */
+  const changeCopies = (id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
+    const copy = committed.current.get(id), sent = uncertain.current.get(id), waiting = unsent.current.get(id);
+    if (copy) committed.current.set(id, change(copy));
+    if (sent) uncertain.current.set(id, { ...sent, document: change(sent.document) });
+    if (waiting) unsent.current.set(id, { ...waiting, document: change(waiting.document) });
+  };
+
+  const reset = useCallback(() => {
+    // Edits that wait are shown again when the same archive has been loaded.
+    for (const [id, waiting] of unsent.current) unsent.current.set(id, { ...waiting, document: get(id) ?? waiting.document });
+    ++version.current; loadedArchive.current = null; show([]); setLoadError(null); setLoading(true); }, []);
 
   const load = useCallback(async () => {
     const current = ++version.current;
+    busyLoading.current = true;
     loadedArchive.current = null;
     setLoading(true);
     try {
       await Promise.all(saving.current.values());
-      setSaveErrors({}); // a save that failed since reset(): its edit is no longer on the page
+      // Edits whose save failed are no longer on the page; what waits for an answer is.
+      for (const id of [...holds.current.keys()]) if (!unsent.current.has(id)) release(id);
+      setSaveErrors(problems => Object.fromEntries(Object.entries<SaveProblems>(problems).map(([id, problem]) => [id, { ...problem, failed: false }])));
       const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
       const loaded = await storageService.loadDocuments();
-      if (current === version.current) { show(loaded); loadedArchive.current = archive; setLoadError(null); }
+      if (current === version.current) {
+        const before = committed.current;
+        committed.current = new Map(loaded.map(document => [document.id, document]));
+        for (const [id, waiting] of [...unsent.current]) {
+          const base = before.get(id), stored = committed.current.get(id);
+          if (waiting.archive !== archive || !base || !stored) { release(id); mark(id, { waiting: false }); continue; }
+          unsent.current.set(id, { ...waiting, document: rebase(base, waiting.document, stored) });
+          const sent = uncertain.current.get(id);
+          if (sent) uncertain.current.set(id, { ...sent, document: rebase(base, sent.document, stored) });
+        }
+        show(loaded.map(document => unsent.current.get(document.id)?.document ?? document));
+        loadedArchive.current = archive;
+        setLoadError(null);
+      }
     } catch (error) {
       if (current !== version.current) return;
       console.error('Failed to load documents', error);
       setLoadError(isPermissionDenied(error) ? 'denied' : error instanceof ArchiveFileLostError ? 'lost' : 'failed');
-    } finally { if (current === version.current) setLoading(false); }
+    } finally { if (current === version.current) { busyLoading.current = false; setLoading(false); } }
   }, []);
 
   /** After the user confirmed it. Loading again then shows the new list, the old one if it is back, or what is wrong. */
@@ -58,6 +114,61 @@ export const useDocuments = () => {
     catch (error) { console.error('Could not start a new documents list', error); }
     await load();
   }, [load]);
+
+  /** Shows what a save brought from the archive, with everything edited since `sent` on top. Returns `mine` treated the same way. */
+  const settle = (id: string, sent: ArchiveDocument, saved: ArchiveDocument, mine: ArchiveDocument): ArchiveDocument => {
+    committed.current.set(id, saved);
+    if (saved === sent) return mine;
+    show(latest.current.map(document => document.id === id ? rebase(sent, document, saved) : document));
+    const typed = dirty.current.get(id);
+    if (typed) dirty.current.set(id, { ...typed, document: rebase(sent, typed.document, saved) });
+    return rebase(sent, mine, saved);
+  };
+
+  /**
+   * Saves what `mine` has and the archive has not: the fields first, then the pages and people. Each on its own, so that
+   * one that waits or is refused never takes the other with it, or makes it look saved.
+   */
+  const saveEdits = async (id: string, mine: ArchiveDocument, archive: string | null) => {
+    const problems: SaveProblems = { failed: false, waiting: false };
+    // Each save on its own: steady typing on a slow connection is not an archive that does not answer.
+    const save = async (target: ArchiveDocument, base: ArchiveDocument, again?: ArchiveDocument) => {
+      let slow = false;
+      // Behind a page that is being stored it only waits for its turn.
+      const timer = window.setInterval(() => { if (!importing.current) { slow = true; mark(id, { waiting: true }); } }, SLOW_MS);
+      try {
+        const saved = await storageService.saveDocument(target, archive, base, again);
+        if (slow && !unsent.current.has(id)) mark(id, { waiting: false });
+        return saved;
+      } finally { clearInterval(timer); }
+    };
+    const parts = uncertain.current.has(id) ? ['fields', 'again', 'lists'] as const : ['fields', 'lists'] as const;
+    for (const part of parts) {
+      const base = committed.current.get(id);
+      if (!base) { problems.failed = true; break; }
+      // An edit that may have arrived is asked about exactly as it was sent, before later ones build on it.
+      const sent = part === 'again' ? uncertain.current.get(id)! : undefined;
+      const target = part === 'fields' ? withListsOf(mine, base) : withListsOf(base, sent?.document ?? mine);
+      try {
+        if (documentEdit(base, target)) mine = settle(id, target, await save(target, base, sent?.seen), mine);
+        if (part === 'again') uncertain.current.delete(id);
+      } catch (error) {
+        console.error('Failed to save document', error);
+        if (error instanceof NotSentError) {
+          problems.waiting = true;
+          if (error.seen) uncertain.current.set(id, { document: target, seen: error.seen });
+          break;
+        }
+        if (error instanceof EditRefusedError) {
+          const stored = error.saved ?? base, lost = lostChange(stored, documentEdit(base, target)!);
+          if (lost) setLostEdits(current => [...current, { ...lost, key: crypto.randomUUID(), documentId: id, name: documentTitle(mine) }]);
+          uncertain.current.delete(id);
+          mine = settle(id, target, stored, mine);
+        } else problems.failed = true;
+      }
+    }
+    return { mine, problems };
+  };
 
   // One save at a time per document; edits typed meanwhile are saved together afterwards.
   // `first`, which must not fail, runs before them.
@@ -68,15 +179,40 @@ export const useDocuments = () => {
       while (dirty.current.has(id)) {
         const { document, archive } = dirty.current.get(id)!;
         dirty.current.delete(id);
-        let failed = false;
-        try { await storageService.saveDocument(document, archive); }
-        catch (error) { console.error('Failed to save document', error); failed = true; }
-        if (!dirty.current.has(id)) setSaveErrors(current => ({ ...current, [id]: failed }));
+        const { mine, problems } = await saveEdits(id, document, archive);
+        mark(id, problems); // also while the user goes on typing
+        if (problems.waiting) unsent.current.set(id, { document: mine, archive });
+        else unsent.current.delete(id);
+        if (dirty.current.has(id)) continue;
+        if (problems.waiting) retryLater();
+        else if (!problems.failed) { release(id); retry.current.delay = RETRY_MS; }
       }
       saving.current.delete(id);
     };
     saving.current.set(id, trackWork(run));
   };
+
+  const retryNow = () => {
+    clearTimeout(retry.current.timer);
+    retry.current.timer = undefined;
+    if (!unsent.current.size) return;
+    // What is being loaded may be older than what would be saved now.
+    if (busyLoading.current) { retryLater(); return; }
+    for (const [id, { document, archive }] of unsent.current) {
+      if (!dirty.current.has(id)) dirty.current.set(id, { document: get(id) ?? document, archive });
+      flush(id);
+    }
+  };
+  const retryLater = () => {
+    if (retry.current.timer) return;
+    retry.current.timer = window.setTimeout(retryNow, retry.current.delay);
+    retry.current.delay = Math.min(retry.current.delay * 2, RETRY_MAX_MS);
+  };
+  useEffect(() => {
+    const online = () => { retry.current.delay = RETRY_MS; retryNow(); };
+    window.addEventListener('online', online);
+    return () => { window.removeEventListener('online', online); clearTimeout(retry.current.timer); retry.current.timer = undefined; };
+  }, []);
 
   const update = useCallback((id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
     const current = get(id);
@@ -85,6 +221,7 @@ export const useDocuments = () => {
     if (next === current) return;
     show(latest.current.map(document => document.id === id ? next : document));
     dirty.current.set(id, { document: next, archive: loadedArchive.current });
+    if (!holds.current.has(id)) holds.current.set(id, holdUnsent());
     flush(id);
   }, [get]);
 
@@ -137,6 +274,7 @@ export const useDocuments = () => {
         return { id: null, failures: [...failures, { fileName: pages[0].fileName, reason: isPermissionDenied(error) ? 'denied' : 'storage' }] };
       }
       if (archive !== version.current) return { id: null, failures };
+      committed.current.set(id, document);
       show([document, ...latest.current]);
       return { id, failures };
     } finally { importing.current = false; setProgress(null); }
@@ -162,6 +300,7 @@ export const useDocuments = () => {
           if (!stored) throw new AiResultUnused('gone');
           check(stored, reference);
         }, change).then(images => {
+          changeCopies(id, document => change(document, images));
           show(latest.current.map(document => document.id === id ? change(document, images) : document));
           const typed = dirty.current.has(id) && get(id);
           if (typed) dirty.current.set(id, { document: typed, archive });
@@ -175,20 +314,26 @@ export const useDocuments = () => {
     dirty.current.delete(id);
     await saving.current.get(id);
     await storageService.deleteDocument(id);
+    release(id);
     show(latest.current.filter(document => document.id !== id));
-    setSaveErrors(current => ({ ...current, [id]: false }));
+    setSaveErrors(({ [id]: _, ...rest }) => rest);
+    setLostEdits(current => current.filter(lost => lost.documentId !== id));
   });
 
   /** Storage already updated the senders and recipients after a family tree change; show the same. */
   const relink = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
     const person = correspondentRelinker(previous, next);
-    show(latest.current.map(document => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) })));
+    const relinked = (document: ArchiveDocument) => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) });
+    for (const id of committed.current.keys()) changeCopies(id, relinked);
+    show(latest.current.map(relinked));
   };
 
-  // Edits that failed to save exist only on this page.
-  useUnsavedInput(Object.values(saveErrors).some(Boolean));
+  const dismissLost = (keys: string[]) => setLostEdits(current => current.filter(lost => !keys.includes(lost.key)));
+  // Nothing else says that a change is missing, so leaving asks until the user has dismissed it.
+  const anyLost = lostEdits.length > 0;
+  useEffect(() => anyLost ? holdUnsent() : undefined, [anyLost]);
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, replaceLost, update, create, addPages, saveResult, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, create, addPages, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;
