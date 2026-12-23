@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { drawing, expect, mockSignInLibrary, openEditor, openLocalArchive, PAUSED, test } from './built-site.mjs';
 
@@ -5,16 +6,20 @@ import { drawing, expect, mockSignInLibrary, openEditor, openLocalArchive, PAUSE
 const FIRST_DOWNLOAD_LIMIT = 420_000; // 388,000 when this was written
 const AI_HOSTS = { gemini: 'generativelanguage.googleapis.com', claude: 'api.anthropic.com', fal: 'queue.fal.run' }; // each only in its SDK
 
+// Read from the build that is being served: asking the browser for a script's text can fail when a test reloads or closes the page meanwhile.
+const ASSETS = new URL('../dist-csp/assets/', import.meta.url);
+const readScript = name => readFileSync(new URL(name, ASSETS));
+
 /** The scripts the page has loaded: name, compressed size, and which AI SDK is inside. */
 const watchScripts = page => {
-  const scripts = [];
+  const names = [];
   page.on('response', response => {
-    if (/\/assets\/[^/]+\.js$/.test(response.url()) && response.ok()) scripts.push(response.body().then(body => ({
-      name: response.url().split('/').pop(), size: gzipSync(body).length,
-      sdks: Object.keys(AI_HOSTS).filter(name => body.includes(AI_HOSTS[name])),
-    })));
+    if (/\/assets\/[^/]+\.js$/.test(response.url()) && response.ok()) names.push(response.url().split('/').pop());
   });
-  return () => Promise.all(scripts);
+  return () => names.map(name => {
+    const body = readScript(name);
+    return { name, size: gzipSync(body).length, sdks: Object.keys(AI_HOSTS).filter(sdk => body.includes(AI_HOSTS[sdk])) };
+  });
 };
 const VIEWS = /^(FamilyTree|DocumentsView)-/;
 const missing = route => route.fulfill({ status: 404, contentType: 'text/html', body: 'Not found' });
@@ -25,10 +30,9 @@ const treeStart = page => page.getByRole('combobox', { name: 'Your name', exact:
 /** Only the script with the Gemini SDK is missing; its name says nothing about its content. */
 const withoutGemini = async page => {
   const state = { missing: true };
-  await page.route('**/assets/*.js', async route => {
-    const response = await route.fetch();
-    return state.missing && (await response.text()).includes(AI_HOSTS.gemini) ? missing(route) : route.fulfill({ response });
-  });
+  const names = readdirSync(ASSETS).filter(name => name.endsWith('.js') && readScript(name).includes(AI_HOSTS.gemini));
+  expect(names).toHaveLength(1);
+  await page.route(`**/assets/${names[0]}`, route => state.missing ? missing(route) : route.continue());
   return state;
 };
 /** Answers the page's dialogs in turn and keeps their texts. */
@@ -44,7 +48,7 @@ test('the sign-in page loads one small script, without the AI SDKs and the other
   await page.goto('./');
   await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
   await page.waitForTimeout(3000); // longer than the gallery waits before it fetches the other pages
-  const loaded = await scripts();
+  const loaded = scripts();
   expect(loaded).toHaveLength(1);
   expect(loaded[0].sdks).toEqual([]);
   expect(loaded[0].size).toBeLessThan(FIRST_DOWNLOAD_LIMIT);
@@ -55,13 +59,13 @@ test('the gallery fetches the other pages ahead, and an AI SDK only when it is u
     { text: JSON.stringify({ description: 'Seen by Gemini.', location: '', people_count: 0 }) }] } }] } }));
   const scripts = watchScripts(page);
   await openLocalArchive(page, { ...PAUSED, 'ancestry-lens-gemini-key': 'k' });
-  await expect.poll(async () => (await scripts()).filter(script => VIEWS.test(script.name)).length).toBe(2);
-  expect((await scripts()).flatMap(script => script.sdks)).toEqual([]);
+  await expect.poll(() => scripts().filter(script => VIEWS.test(script.name)).length).toBe(2);
+  expect(scripts().flatMap(script => script.sdks)).toEqual([]);
 
   const editor = await openEditor(page);
   await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Seen by Gemini.');
-  expect((await scripts()).flatMap(script => script.sdks)).toEqual(['gemini']);
+  expect(scripts().flatMap(script => script.sdks)).toEqual(['gemini']);
 });
 
 test('a page whose script is missing says so, leaves the rest working and can be tried again', async ({ page }) => {
