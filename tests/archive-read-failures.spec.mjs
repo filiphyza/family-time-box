@@ -164,6 +164,7 @@ test('an upload that cannot read the file says so and works when it is tried aga
   expect(await page.evaluate(() => window.archive.names())).not.toContain(PHOTOS);
   await page.evaluate(name => window.archive.show(name), PHOTOS);
   await upload(page);
+  await page.getByRole('button', { name: 'Show all photos', exact: true }).click(); // an import opens on its own photos
   await expect(page.locator('main img')).toHaveCount(4);
   expect(await stored(page)).toHaveLength(4);
 });
