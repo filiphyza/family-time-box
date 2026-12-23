@@ -1,5 +1,5 @@
 
-import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { applyTreeEdit, canRepeatTreeEdit, type TreeEdit } from '../utils/treeChanges';
@@ -512,7 +512,9 @@ class CloudStorageAdapter implements StorageAdapter {
   async changeTree(parts: TreePart[], change: TreeChange, progress: SaveProgress): Promise<TreeWritten> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     this.checkReader();
-    let tagged: { photos: Photo[]; documents: ArchiveDocument[] } | undefined;
+    // `people`: in the tree that was stored just before the lists were read.
+    let tagged: { people: FamilyTreePerson[]; photos: Photo[]; documents: ArchiveDocument[] } | undefined;
+    let storedPeople: FamilyTreePerson[] = [];
     const needsTagged = new Error('The change affects names on photos and in documents.');
     let changedTags: { photos: string[]; documents: string[] };
     const attempt = (report: (stored: FamilyTreeArchive, writes: boolean) => void) => runTransaction(this.db, async transaction => {
@@ -526,7 +528,8 @@ class CloudStorageAdapter implements StorageAdapter {
       const updates: [name: 'photos' | 'documents', id: string, fields: Record<string, unknown>][] = [];
       const relink = relinker(before.tree.people, after.tree.people);
       if (relink.needed) {
-        if (!tagged) throw needsTagged;
+        // Names that changed elsewhere since changed on the photos too: the names of this tree are not in those lists.
+        if (!tagged || relinker(tagged.people, before.tree.people).needed) { storedPeople = before.tree.people; throw needsTagged; }
         const relinkDocument = documentRelinker(before.tree.people, after.tree.people);
         // Each record as it is now; one that was deleted meanwhile is left out.
         const read = async <T>(name: 'photos' | 'documents', id: string, fields: (record: T) => Record<string, unknown> | null) => {
@@ -557,14 +560,15 @@ class CloudStorageAdapter implements StorageAdapter {
       changedTags = { photos: ids('photos'), documents: ids('documents') };
       return { before, after };
     }, { maxAttempts: 1 });
-    for (;;) {
+    for (let reads = 5; ; reads--) {
       try {
         const written = await sendEdit<FamilyTreeArchive, TreeWritten>(attempt);
         this.refreshOfflineCopies(parts, changedTags!);
         return written;
       } catch (error) {
         if (!(error instanceof EditRefusedError) || error.cause !== needsTagged) throw error;
-        tagged = await sendEdit(() => this.loadTagged(progress));
+        if (!reads) throw new NotSentError(undefined, error); // others keep renaming people: nothing was written, and it is tried again later
+        tagged = { people: storedPeople, ...await sendEdit(() => this.loadTagged(progress)) };
       }
     }
   }
@@ -1250,8 +1254,16 @@ class StorageService {
     return confirm ? { tree, suggestions } : { suggestions };
   }
 
-  /** For archives that cannot save the tree, the photos and the documents in one step. */
-  private async changeTreeAndTags(adapter: StorageAdapter, parts: TreePart[], change: TreeChange): Promise<TreeWritten> {
+  /**
+   * For archives that cannot save the tree, the photos and the documents in one step. Other tabs wait: they would find
+   * names on the photos that are not in the tree yet.
+   */
+  private changeTreeAndTags(adapter: StorageAdapter, parts: TreePart[], change: TreeChange): Promise<TreeWritten> {
+    const work = () => this.changeTagsThenTree(adapter, parts, change);
+    return navigator.locks ? navigator.locks.request('ancestry-lens-family-tree', work) : work();
+  }
+
+  private async changeTagsThenTree(adapter: StorageAdapter, parts: TreePart[], change: TreeChange): Promise<TreeWritten> {
     for (let tries = 5; ; tries--) {
       let renaming: { previous: FamilyTreeData; next: FamilyTreeData } | undefined;
       try {
@@ -1262,20 +1274,21 @@ class StorageService {
         }, () => {});
       } catch (error) { if (!renaming) throw error; }
       const { previous, next } = renaming;
-      let outdated = false;
+      let outdated = false, current = previous;
       try {
         return await this.saveTags(adapter, previous, next, () => adapter.changeTree(parts, stored => {
-          // Saved elsewhere since the names were changed for it: these are taken back, and all of it is done again.
-          outdated = !sameValue(stored.tree, previous);
+          // Saved elsewhere since the names were changed for it: they become those of that tree, and all of it is done again.
+          current = stored.tree;
+          outdated = !sameValue(current, previous);
           if (outdated) throw new Error('The family tree changed while it was being saved.');
           return change(stored);
-        }, () => {}));
+        }, () => {}), () => current);
       } catch (error) { if (!outdated || !tries || error instanceof AggregateError) throw error; }
     }
   }
 
   /** Changes the names on photos and in documents, then saves the tree with `saveTree`. */
-  private async saveTags<T>(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData, saveTree: () => Promise<T>): Promise<T> {
+  private async saveTags<T>(adapter: StorageAdapter, previous: FamilyTreeData, next: FamilyTreeData, saveTree: () => Promise<T>, current: () => FamilyTreeData): Promise<T> {
     const relink = relinker(previous.people, next.people);
     const documents = this.documentStore(adapter);
     // Without them, the names in the documents would silently stay the old ones. This device may have read them long ago.
@@ -1289,10 +1302,11 @@ class StorageService {
         await documents.savePeople(originalDocuments, relinkedDocuments);
         return await saveTree();
       } catch (error) {
-        // Keep the old names if either the photo metadata or the tree cannot commit.
+        // Keep the names of the stored tree if either the photo metadata or the tree cannot commit.
         try {
-          await adapter.savePhotoPeople!(originals);
-          await documents.savePeople(relinkedDocuments, originalDocuments);
+          const { people } = current(), relinkBack = relinker(previous.people, people);
+          await adapter.savePhotoPeople!(originals.map(photo => relinkBack(photo)));
+          await documents.savePeople(relinkedDocuments, originalDocuments.map(documentRelinker(previous.people, people)));
         }
         catch (rollbackError) { throw new AggregateError([error, rollbackError], 'The family tree could not be saved and some photo tags could not be restored.'); }
         throw error;

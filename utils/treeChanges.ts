@@ -1,5 +1,5 @@
 import type { FamilyTreeData, FamilyTreeFamily, FamilyTreePerson } from '../types';
-import { assertUnique, FamilyTreeError, validateFamilyTree, type FamilyTreeErrorCode } from './familyTree';
+import { assertUnique, FamilyTreeError, personIdentity, validateFamilyTree, type FamilyTreeErrorCode } from './familyTree';
 import { datesInOrder } from './partialDates';
 import { composePersonName, getPersonNameParts, personLabel, type PersonNameParts } from './people';
 import { sameValue } from './photoChanges';
@@ -21,7 +21,8 @@ interface FamilyEdit extends FamilyTreeFamily {
   addedParents: string[];
   addedChildren: string[];
   /** Taken out of the family, but not out of the tree. */
-  unlinked: string[];
+  unlinkedParents: string[];
+  unlinkedChildren: string[];
 }
 
 /**
@@ -88,14 +89,14 @@ export const treeEdit = (before: FamilyTreeData, after: FamilyTreeData): TreeEdi
     const known = oldFamilies.get(family.id);
     oldFamilies.delete(family.id);
     const edit = { ...family, addedParents: family.parentIds.filter(id => !known?.parentIds.includes(id)), addedChildren: family.childIds.filter(id => !known?.childIds.includes(id)),
-      unlinked: known ? [...known.parentIds.filter(id => !family.parentIds.includes(id)), ...known.childIds.filter(id => !family.childIds.includes(id))].filter(id => now.has(id)) : [] };
-    if (edit.addedParents.length || edit.addedChildren.length || edit.unlinked.length) families.push(edit);
+      unlinkedParents: (known?.parentIds || []).filter(id => now.has(id) && !family.parentIds.includes(id)), unlinkedChildren: (known?.childIds || []).filter(id => now.has(id) && !family.childIds.includes(id)) };
+    if (edit.addedParents.length || edit.addedChildren.length || edit.unlinkedParents.length || edit.unlinkedChildren.length) families.push(edit);
   }
   for (const { id, parentIds, childIds } of oldFamilies.values()) {
     const parents = parentIds.filter(id => now.has(id)), children = childIds.filter(id => now.has(id));
     // One that is gone only because someone was removed says nothing about the others in it. (Nobody with children can be.)
-    const unlinked = parents.length === 2 ? [...parents, ...children] : children;
-    if (parentIds.length && unlinked.length) families.push({ id, parentIds: [], childIds: [], addedParents: [], addedChildren: [], unlinked });
+    const unlinkedParents = parents.length === 2 ? parents : [];
+    if (parentIds.length && (unlinkedParents.length || children.length)) families.push({ id, parentIds: [], childIds: [], addedParents: [], addedChildren: [], unlinkedParents, unlinkedChildren: children });
   }
   const edit: TreeEdit = {
     added: after.people.filter(person => !old.has(person.id)), removed, families, labels: {},
@@ -103,7 +104,7 @@ export const treeEdit = (before: FamilyTreeData, after: FamilyTreeData): TreeEdi
     ...(before.rootId !== after.rootId ? { root: { from: before.rootId, to: after.rootId } } : {}),
   };
   if (!edit.added.length && !edit.changed.length && !removed.length && !families.length && !edit.root) return null;
-  for (const id of families.flatMap(family => [...family.parentIds, ...family.childIds, ...family.unlinked])) edit.labels[id] = personLabel(now.get(id)!);
+  for (const id of families.flatMap(family => [...family.parentIds, ...family.childIds, ...family.unlinkedParents, ...family.unlinkedChildren])) edit.labels[id] = personLabel(now.get(id)!);
   return edit;
 };
 
@@ -141,9 +142,9 @@ export const applyTreeEdit = (stored: FamilyTreeData, edit: TreeEdit): FamilyTre
   let families = stored.families.map(family => ({ ...family, parentIds: [...family.parentIds], childIds: [...family.childIds] }));
   let { rootId } = stored;
 
-  for (const { id, unlinked } of edit.families) for (const family of families) if (family.id === id) {
-    family.parentIds = family.parentIds.filter(id => !unlinked.includes(id));
-    family.childIds = family.childIds.filter(id => !unlinked.includes(id));
+  for (const { id, unlinkedParents, unlinkedChildren } of edit.families) for (const family of families) if (family.id === id) {
+    family.parentIds = family.parentIds.filter(id => !unlinkedParents.includes(id));
+    family.childIds = family.childIds.filter(id => !unlinkedChildren.includes(id));
   }
   const removed = new Set(edit.removed.map(person => person.id).filter(id => people.has(id)));
   if (removed.size) {
@@ -155,9 +156,9 @@ export const applyTreeEdit = (stored: FamilyTreeData, edit: TreeEdit): FamilyTre
     }
     if (rootId && removed.has(rootId)) rootId = null;
   }
-  if (removed.size || edit.families.some(family => family.unlinked.length)) families = families.filter(keepsFamily);
+  if (removed.size || edit.families.some(family => family.unlinkedParents.length || family.unlinkedChildren.length)) families = families.filter(keepsFamily);
 
-  const renamed: string[] = []; // people who have to be told apart from everyone else again
+  const renamed: string[] = []; // people who may have to be told apart from everyone else again
   for (const change of edit.changed) {
     const { id } = change.after, known = people.get(id);
     if (!known) return fail('goneElsewhere');
@@ -177,7 +178,9 @@ export const applyTreeEdit = (stored: FamilyTreeData, edit: TreeEdit): FamilyTre
   }
 
   const tree = { rootId, people: [...people.values()], families };
-  for (const id of [...renamed, ...added.map(person => person.id)]) assertUnique(tree, id);
+  // Two people who could not be told apart before are no reason to refuse an edit that leaves that as it was.
+  for (const id of renamed) if (personIdentity(tree, id) !== personIdentity(stored, id)) assertUnique(tree, id);
+  for (const { id } of added) assertUnique(tree, id);
   try { return validateFamilyTree(tree); }
   catch { return fail('changedElsewhere'); }
 };

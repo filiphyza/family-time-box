@@ -219,6 +219,161 @@ for (const [storage, setUp] of Object.entries(devices)) {
   });
 }
 
+/** Everyone who is named on a photo or in a document has that name in the tree. */
+const expectNames = async (stored, name) => {
+  const { tree, photos, documents } = await stored();
+  expect({ tree: tree.people.find(person => person.id === 'c').name, photo: photos.find(photo => photo.id === 'pc').people, sender: documents[0].senders[0].name })
+    .toEqual({ tree: name, photo: [name], sender: name });
+};
+
+test.describe('a rename while another device renames', () => {
+  let archive;
+  test.beforeEach(async ({ context, browser, baseURL }) => {
+    archive = await devices.cloud({ context, browser, baseURL });
+    archive.start = async (content = ARCHIVE) => { await archive.fill(content); await load(archive.one, archive.stored); await load(archive.two, archive.stored); };
+    /** Runs `then` each time when the second device has read the photos and documents. Returns how often that was. */
+    archive.whenListed = async then => {
+      const count = { lists: 0 };
+      await archive.two.exposeFunction('listed', () => then(++count.lists));
+      await archive.two.evaluate(async () => {
+        const { adapter } = (await import('/services/storageService.ts')).storageService, { loadTagged } = adapter;
+        adapter.loadTagged = async progress => { const found = await loadTagged.call(adapter, progress); await window.listed(); return found; };
+      });
+      return count;
+    };
+  });
+  test.afterEach(() => archive.close());
+
+  test('the same person: the photos and documents are looked for under the new name', async () => {
+    const { one, two, stored, start, whenListed } = archive;
+    await start();
+    const count = await whenListed(async number => { if (number === 1) await act(one, 'change', 'c', { firstName: 'Cyprián' }); });
+    await act(two, 'change', 'c', { firstName: 'Cecil' });
+    await expectNames(stored, 'Cecil Starý');
+    expect(count.lists).toBe(2);
+    // Nothing is read again for other changes, and nothing at all when nobody is renamed.
+    await act(two, 'change', 'c', { birthDate: '1970' });
+    expect(count.lists).toBe(2);
+  });
+
+  test('another edit elsewhere is no reason to read everything again', async () => {
+    const { one, two, stored, start, whenListed } = archive;
+    await start();
+    const count = await whenListed(() => act(one, 'change', 'c', { birthDate: '1970' }));
+    await act(two, 'change', 'c', { firstName: 'Cecil' });
+    await expectNames(stored, 'Cecil Starý');
+    expect((await stored()).tree.people.find(person => person.id === 'c').birthDate).toBe('1970');
+    expect(count.lists).toBe(1);
+  });
+
+  test('when the save itself meets the other one', async () => {
+    const { two, stored, start, whenListed, servers, data } = archive;
+    await start();
+    const count = await whenListed(() => {});
+    let done = false;
+    // The other device is done right before this commit, which is then refused and tried again.
+    servers[1].refuse = body => {
+      if (done || !body.includes('Cecil')) return false;
+      done = true;
+      const project = data[PROJECT], person = project.archive.familyTree.people.find(({ id }) => id === 'c');
+      Object.assign(person, { name: 'Cyprián Starý', firstName: 'Cyprián' });
+      project.photos.pc.people = ['Cyprián Starý'];
+      project.documents.dc.senders = [{ name: 'Cyprián Starý', personId: 'c' }];
+      return false;
+    };
+    await act(two, 'change', 'c', { firstName: 'Cecil' });
+    expect(done).toBe(true);
+    await expectNames(stored, 'Cecil Starý');
+    expect(count.lists).toBe(2);
+  });
+
+  test('a different person with the same name', async () => {
+    const { one, two, stored, start, whenListed } = archive;
+    const namesake = { id: 'n', name: 'Cyril Starý', firstName: 'Cyril', lastName: 'Starý', birthDate: '1900' };
+    await start({ ...ARCHIVE, tree: { ...TREE, people: [...TREE.people, namesake] }, photos: [
+      { id: 'pc', people: ['Cyril Starý'], personIds: ['c'] }, { id: 'pn', people: ['Cyril Starý'], personIds: ['n'] }, { id: 'both', people: ['Cyril Starý', 'Cyril Starý'], personIds: ['c', 'n'] }] , documents: [{ id: 'dc', senders: [{ name: 'Cyril Starý', personId: 'c' }], recipients: [{ name: 'Cyril Starý', personId: 'n' }] }] });
+    await whenListed(async number => { if (number === 1) await act(one, 'change', 'n', { firstName: 'Cyprián' }); });
+    await act(two, 'change', 'c', { firstName: 'Cecil' });
+    await expectNames(stored, 'Cecil Starý');
+    const { photos, documents } = await stored();
+    expect(Object.fromEntries(photos.map(({ id, people }) => [id, people]))).toEqual({ pc: ['Cecil Starý'], pn: ['Cyprián Starý'], both: ['Cecil Starý', 'Cyprián Starý'] });
+    expect(documents[0].recipients[0].name).toBe('Cyprián Starý');
+  });
+
+  test('when it never comes to an end, nothing is written', async () => {
+    const { one, two, stored, start, whenListed } = archive;
+    await start();
+    const count = await whenListed(number => act(one, 'change', 'c', { firstName: `Cyprián${'x'.repeat(number)}` }));
+    expect(await attempt(two, 'change', 'c', { firstName: 'Cecil' })).toBe('The archive did not answer.');
+    expect(count.lists).toBe(5);
+    await expectNames(stored, 'Cypriánxxxxx Starý');
+  });
+});
+
+for (const storage of ['browser', 'folder']) {
+  test(`two tabs rename the same person at once: ${storage}`, async ({ context }) => {
+    const { one, two, stored, fill } = await devices[storage]({ context });
+    await fill(ARCHIVE);
+    await load(one, stored); await load(two, stored);
+    // The first one has changed the photos, but not the tree yet.
+    await one.evaluate(async () => {
+      const { adapter } = (await import('/services/storageService.ts')).storageService, { savePhotoPeople } = adapter;
+      window.named = new Promise(resolve => {
+        adapter.savePhotoPeople = async changes => { await savePhotoPeople.call(adapter, changes); resolve(); await new Promise(done => setTimeout(done, 1500)); };
+      });
+    });
+    const first = act(one, 'change', 'c', { firstName: 'Cyprián' });
+    await one.evaluate(() => window.named);
+    await act(two, 'change', 'c', { firstName: 'Cecil' });
+    await first;
+    await expectNames(stored, 'Cecil Starý');
+  });
+
+  for (const endless of [false, true]) test(`the tree is saved by something else ${endless ? 'every time' : 'once'} between the names and the tree: ${storage}`, async ({ context }) => {
+    const { one, two, stored, fill } = await devices[storage]({ context });
+    await fill({ ...ARCHIVE, photos: [{ id: 'pc', people: ['Cyril Starý'], personIds: ['c'] }] });
+    await load(one, stored); await load(two, stored);
+    // Like a tab with an older version, or a synchronised folder: it does not wait for its turn.
+    let times = 0;
+    await one.exposeFunction('namesSaved', () => (endless || !times) && two.evaluate(async lastName => {
+      const { adapter } = (await import('/services/storageService.ts')).storageService;
+      await adapter.changeTree(['tree'], ({ tree }) => ({ tree: { ...tree, people: tree.people.map(person => person.id === 'c' ? { ...person, name: `Cyril ${lastName}`, lastName } : person) } }), () => {});
+    }, `Nový${'x'.repeat(times++)}`));
+    await one.evaluate(async () => {
+      const { adapter } = (await import('/services/storageService.ts')).storageService, { savePhotoPeople } = adapter;
+      let forward = false; // the names are changed, then changed back
+      adapter.savePhotoPeople = async changes => { forward = !forward; await savePhotoPeople.call(adapter, changes); if (forward) await window.namesSaved(); };
+    });
+    if (endless) {
+      expect(await attempt(one, 'change', 'c', { firstName: 'Cyprián' })).toBe('The family tree changed while it was being saved.');
+      expect(times).toBe(6);
+      await expectNames(stored, 'Cyril Novýxxxxx');
+    } else {
+      await act(one, 'change', 'c', { firstName: 'Cyprián' });
+      await expectNames(stored, 'Cyprián Nový');
+    }
+  });
+}
+
+test('two people who could not be told apart before are no reason to refuse other changes of them', async ({ context }) => {
+  const { one, stored, fill } = await devices.browser({ context });
+  // Both daughters inherit the maiden name of their father.
+  const tree = { rootId: 'j', people: [{ id: 'j', name: 'Ján Malý', firstName: 'Ján', lastName: 'Malý', relationshipGender: 'male' },
+    ...['d1', 'd2', 'x'].map(id => ({ id, name: 'Dana Nová', firstName: 'Dana', lastName: 'Nová', ...(id === 'x' ? { maidenName: 'Iná' } : {}) }))],
+  families: [{ id: 'f', parentIds: ['j'], childIds: ['d1', 'd2'] }] };
+  await fill({ tree });
+  await load(one, stored);
+  expect(await attempt(one, 'change', 'd1', { maidenName: 'Malý', locations: ['Nitra'] })).toBe('saved');
+  expect((await stored()).tree.people.find(person => person.id === 'd1')).toMatchObject({ maidenName: 'Malý', locations: ['Nitra'] });
+  // Still refused: this would make two more people the same.
+  await load(one, stored);
+  expect(await one.evaluate(async () => {
+    const { applyTreeEdit, treeEdit } = await import('/utils/treeChanges.ts');
+    const { tree } = window.device, next = { ...tree, people: tree.people.map(person => person.id === 'd1' ? { ...person, maidenName: 'Iná' } : person) };
+    try { applyTreeEdit(tree, treeEdit(tree, next)); return 'saved'; } catch (error) { return error.code; }
+  })).toBe('duplicateName');
+});
+
 test('random edits of two copies of a tree: everything both did is there, or the second is refused', async ({ page, context }) => {
   await offline(context);
   await page.goto('/');
@@ -244,6 +399,11 @@ test('random edits of two copies of a tree: everything both did is there, or the
         () => removeFamilyMember(tree, person.id === tree.rootId && random(10) ? '' : person.id), // without a starting person little else is possible
         () => updateFamilyMember(tree, person.id, { ...person, firstName: `Renamed ${++names}` }),
         () => updateFamilyMember(tree, person.id, { ...person, lastName: `Surname ${++names}` }),
+        // Namesakes, whose maiden name is typed or comes from the father.
+        () => addFamilyMember(tree, `${pick(['Eva', 'Ida'])} ${pick(['Biela', 'Sivá'])}`, { type: 'child', personId: person.id }, { createNew: true }),
+        () => updateFamilyMember(tree, person.id, { ...person, firstName: pick(['Eva', 'Ida']), lastName: pick(['Biela', 'Sivá']), maidenName: pick([undefined, '', 'Biela', 'Sivá']) }),
+        () => updateFamilyMember(tree, person.id, { ...person, maidenName: pick([undefined, '', 'Biela', 'Sivá']) }),
+        () => updateFamilyMember(tree, person.id, { ...person, relationshipGender: pick(['male', 'female']) }),
         () => updateFamilyMember(tree, person.id, { ...person, birthDate: String(1900 + random(50)), locations: [`Place ${random(4)}`, ...(person.locations || [])] }),
         () => updateFamilyMember(tree, person.id, { ...person, living: undefined, deathDate: String(1950 + random(50)) }),
         // The app has no button for it, but a tree without the link is a valid one.
@@ -255,15 +415,17 @@ test('random edits of two copies of a tree: everything both did is there, or the
     const links = ({ families }) => families.flatMap(({ parentIds, childIds }) => childIds.flatMap(child => parentIds.map(parent => `${parent}>${child}`)));
     const couples = ({ families }) => families.filter(({ parentIds }) => parentIds.length === 2).map(({ parentIds }) => [...parentIds].sort().join('+'));
     const count = { merged: 0, nothing: 0 }, wrong = [];
-    for (let round = 0; round < 3000 && wrong.length < 3; round++) {
+    for (let round = 0; round < 6000 && wrong.length < 3; round++) {
       const base = several(addFamilyMember({ rootId: null, people: [], families: [] }, 'First Person', { type: 'self' }), 3 + random(12));
-      const one = several(base, 1 + random(4)), two = several(base, 1 + random(4));
+      const steps = 1 + random(4), one = several(base, 1 + random(4)), two = several(base, steps);
       const edit = treeEdit(base, two);
       const problem = text => wrong.push({ text, base, one, two });
-      if (!edit) { count.nothing++; if (!sameValue(base, two)) problem('missed'); continue; }
       // On the copy it was made in, an edit gives exactly what the user saw. The order may differ.
       const sorted = tree => ({ ...tree, people: [...tree.people].sort((a, b) => a.id < b.id ? -1 : 1), families: tree.families.map(({ parentIds, childIds }) => [[...parentIds].sort(), [...childIds].sort()].join(';')).sort() });
-      try { if (!sameValue(sorted(applyTreeEdit(base, edit)), sorted(two))) problem('not the same'); } catch (error) { problem(`refused: ${error}`); }
+      if (!edit) { count.nothing++; if (!sameValue(sorted(base), sorted(two))) problem('missed'); continue; }
+      try { if (!sameValue(sorted(applyTreeEdit(base, edit)), sorted(two))) problem('not the same'); }
+      // Several steps in one may end with namesakes that a father's new surname made alike in between. The app sends each step by itself.
+      catch (error) { if (steps === 1 || error.code !== 'duplicateName') problem(`refused: ${error}`); }
       let merged;
       const before = JSON.stringify(one);
       try { merged = applyTreeEdit(one, edit); } catch (error) { if (!error.code || error.code === 'invalidTree') problem(String(error)); count[error.code] = (count[error.code] || 0) + 1; }
@@ -296,7 +458,7 @@ test('random edits of two copies of a tree: everything both did is there, or the
   });
   expect(result.wrong.map(({ text }) => text)).toEqual([]);
   console.log('random edits:', JSON.stringify(result.count));
-  expect(result.count.merged).toBeGreaterThan(1500);
+  expect(result.count.merged).toBeGreaterThan(4000);
 });
 
 test('a large tree is saved as fast as before', async ({ page, context }) => {
@@ -396,6 +558,43 @@ test.describe('in the app, in the cloud', () => {
     await expect(one.getByText(/^1 photos/)).toBeVisible();
     await search.fill('Boris');
     await expect(one.getByText(/^0 photos/)).toBeVisible();
+  });
+
+  test('a form saves only what was typed in it, also when others changed that person while it was open', async () => {
+    const { one, two, server, add, edit, form, save, waiting, stored, card } = archive;
+    server.online = false;
+    await add('child', 'Boris Starý', 'Gita Stará');
+    await expect(waiting).toBeVisible({ timeout: 15_000 });
+    await edit('Cyril Starý');
+    await form.getByRole('textbox', { name: 'Location 1', exact: true }).fill('Košice');
+    await act(two, 'change', 'c', { firstName: 'Cyprián', birthDate: '1970' });
+    await online(one, server);
+    await expect(card('Cyprián Starý')).toBeVisible({ timeout: 20_000 });
+    await expect(waiting).toHaveCount(0);
+    await expect(form.getByRole('textbox', { name: 'Location 1', exact: true })).toHaveValue('Košice');
+    await save();
+    await expect(form).toHaveCount(0);
+    expect((await stored()).tree.people.find(person => person.id === 'c')).toEqual({ id: 'c', name: 'Cyprián Starý', firstName: 'Cyprián', lastName: 'Starý', birthDate: '1970', locations: ['Košice'] });
+  });
+
+  test('opened offline after a rename, the app shows the tree, the photos and the documents as they were saved', async () => {
+    const { one, server, edit, form, save, card, details } = archive;
+    await edit('Cyril Starý');
+    await form.getByRole('textbox', { name: 'First name', exact: true }).fill('Cyprián');
+    await save();
+    await expect(form).toHaveCount(0);
+    const kept = () => one.evaluate(async () => {
+      const { storageService } = await import('/services/storageService.ts');
+      const fs = await import((await (await fetch('/services/storageService.ts')).text()).match(/"([^"]*firebase_firestore[^"]*)"/)[1]);
+      const read = async (...path) => (await fs.getDocFromCache(fs.doc(storageService.adapter.db, ...path))).data();
+      return [(await read('archive', 'familyTree')).people.find(person => person.id === 'c').name, (await read('photos', 'pc')).people[0], (await read('documents', 'dc')).senders[0].name];
+    });
+    await expect.poll(kept).toEqual(Array(3).fill('Cyprián Starý')); // copied after the save, without holding it up
+    server.online = false;
+    await one.reload();
+    await openTree(one);
+    await card('Cyprián Starý').click({ timeout: 20_000 });
+    await expect(details.getByText(/^1 tagged photo/)).toBeVisible();
   });
 
   test('what was typed about someone who was removed elsewhere stays, with the reason', async () => {

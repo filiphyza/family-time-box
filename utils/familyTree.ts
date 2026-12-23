@@ -165,6 +165,8 @@ const identityOf = (tree: FamilyTreeData, maidenNames: ReturnType<typeof getFami
   const person = tree.people.find(item => item.id === personId)!;
   return [personNameKey(person.name), personNameKey(maidenNames.get(personId)!.value), person.birthDate || ''].join('|');
 };
+/** What tells a person apart from everyone else. */
+export const personIdentity = (tree: FamilyTreeData, personId: string): string => identityOf(tree, getFamilyMaidenNames(tree), personId);
 export const assertUnique = (tree: FamilyTreeData, personId: string) => {
   const maidenNames = getFamilyMaidenNames(tree);
   const identity = identityOf(tree, maidenNames, personId);
@@ -260,7 +262,7 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
   const tree = validateFamilyTree(current);
   const person = tree.people.find(item => item.id === personId);
   if (!person) fail('invalidTarget');
-  const identity = identityOf(tree, getFamilyMaidenNames(tree), personId);
+  const identity = personIdentity(tree, personId);
   let parts = getPersonNameParts(person);
   if (details.firstName !== undefined || details.lastName !== undefined) {
     if (typeof details.firstName !== 'string' || typeof details.lastName !== 'string') fail('invalidName');
@@ -300,7 +302,7 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
   if (details.deathDate) person.deathDate = details.deathDate;
   else if (details.living) person.living = true;
   if (details.relationshipGender) person.relationshipGender = details.relationshipGender;
-  if (identityOf(tree, getFamilyMaidenNames(tree), personId) !== identity) assertUnique(tree, personId);
+  if (personIdentity(tree, personId) !== identity) assertUnique(tree, personId);
   return tree;
 };
 
