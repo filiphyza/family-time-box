@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ArrowLeft, Files, Loader2, PlusCircle, Sparkles } from 'lucide-react';
 import type { ArchiveDocument, DocumentPage, FilterState, Language } from '../types';
 import { documentTranslations } from '../utils/documentTranslations';
@@ -8,7 +8,7 @@ import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { comparePhotoDates } from '../utils/photoDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
-import { alertAiError } from '../utils/lazyLoad';
+import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import type { DocumentsApi, ImportFailure } from '../hooks/useDocuments';
 import { usePageScrollLock } from '../hooks/useOverlay';
 import { ArchiveToolbar } from './ArchiveToolbar';
@@ -68,9 +68,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   const [openId, setOpenId] = useState<string | null>(null);
   const [sequence, setSequence] = useState<string[]>([]); // stays the same while the open document is edited
   const [pageId, setPageId] = useState('');
-  // Kept here, so a restoration goes on while other documents are open.
-  const [restoringIds, setRestoringIds] = useState<ReadonlySet<string>>(new Set());
-  const restoring = useRef(new Set<string>());
+  const { isRunning } = useAiRequests();
   usePageScrollLock(Boolean(openId));
 
   const names = (entries: ArchiveDocument['senders']) => entries.map(entry => markUnconfirmed(resolveCorrespondent(entry, directory.index).name, entry.unconfirmed)).join(', ');
@@ -107,22 +105,21 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     open(api.get(result.id)!, [result.id, ...shown.map(document => document.id)]);
   };
 
-  const restore = async (documentId: string, page: DocumentPage, options: AiService.RestorationOptions) => {
-    if (restoring.current.has(page.id)) return;
-    const mark = (busy: boolean) => { if (busy) restoring.current.add(page.id); else restoring.current.delete(page.id); setRestoringIds(new Set(restoring.current)); };
-    mark(true);
+  // Goes on when this page of the app is left; everything it needs lives in `api`.
+  const restore = (document: ArchiveDocument, page: DocumentPage, options: AiService.RestorationOptions) => {
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
-    let restored: string;
-    try { restored = await AiService.restorePhoto(page.originalUrl, options, provider); }
-    catch (error) {
-      console.error('Page restoration failed', error);
-      mark(false);
-      alertAiError(error, AiService.getRestorationErrorMessage(error, language, provider), language);
-      return;
-    }
-    try { if (api.get(documentId)) await api.setRestored(documentId, page.id, restored); }
-    catch (error) { console.error('Could not save the restored page', error); alert(d.saveFailed); }
-    finally { mark(false); }
+    const name = document.name?.trim() || page.fileName;
+    void runAiRequest({
+      target: aiTarget('restore', document.id, page.id), name,
+      order: () => AiService.restorePhoto(page.originalUrl, options, provider),
+      deliver: (archive, image) => api.saveResult(archive, document.id, image, (stored, reference) => {
+        const current = stored.pages.find(item => item.id === page.id);
+        if (!current) throw new AiResultUnused('gone');
+        if (current.restoredUrl !== reference(page.restoredUrl)) throw new AiResultUnused('newer');
+      }, (target, images) => ({ ...target, pages: target.pages.map(item => item.id === page.id ? { ...item, ...images } : item) })),
+      keep: image => ({ image }),
+      explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
+    });
   };
 
   const failureList = failures.length > 0 && (
@@ -141,6 +138,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     </div>
   );
 
+  const restoringIds = new Set((current?.pages || []).filter(page => isRunning(aiTarget('restore', current!.id, page.id))).map(page => page.id));
   const pageProps = { language, directory, pageId, onPageChange: setPageId, onClose: () => setOpenId(null), navigation, restoringIds };
   return (
     <div className="rk-gallery">
@@ -174,7 +172,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
         </div>
       </>}
       {current && (isEditing
-        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => void restore(current.id, page, options)} />
+        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => restore(current, page, options)} />
         : <DocumentViewer key={current.id} {...pageProps} document={current} onEdit={() => onEditingChange(true)} />)}
     </div>
   );

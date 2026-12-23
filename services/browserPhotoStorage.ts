@@ -1,5 +1,5 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
-import { applyPhotoChanges, photoChanges } from '../utils/photoChanges';
+import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 
 const LEGACY_KEY = 'ancestry-lens-photos';
@@ -111,6 +111,27 @@ export class BrowserPhotoStorage {
         };
       }
       transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save the photo.'));
+      transaction.onerror = () => {};
+    });
+  }
+
+  /** Reads, decides and writes in one transaction, so nothing another tab saves can come in between. */
+  async saveResult(id: string, images: Partial<Photo>, decide: (stored: Photo | undefined, images: Partial<Photo>) => Photo): Promise<PhotoChange[]> {
+    const db = await this.ready();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(STORE_NAME);
+      const request = store.get(id);
+      let failure: unknown, changes: PhotoChange[] = [];
+      request.onsuccess = () => {
+        try {
+          const next = decide(request.result, images);
+          changes = photoChanges(request.result, next);
+          if (changes.length) store.put(applyPhotoChanges(request.result, changes));
+        } catch (error) { failure = error; transaction.abort(); }
+      };
+      transaction.oncomplete = () => resolve(changes);
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save the photo.'));
       transaction.onerror = () => {};
     });

@@ -7,12 +7,11 @@ export type { CaptionProvider, RestorationProvider } from './aiKeys';
 import type { RestorationOptions } from './restorationPrompt';
 export type { RestorationOptions, QuarterTurns } from './restorationPrompt';
 export { MAX_RESTORATION_NOTES } from './restorationPrompt';
-import { trackWork } from '../utils/unsavedWork';
 import * as Gemini from './geminiService';
 import * as Claude from './claudeService';
 import * as Flux from './fluxService';
 
-// The three requests below cost money and take a while, so a reload asks before dropping one.
+// The three requests below cost money: start them only inside runAiRequest() (aiRequests.ts).
 
 // Which LLM writes photo captions. Claude does not generate images, so it is not a restoration option.
 // The archive's shared choice comes first, then this browser's.
@@ -40,11 +39,11 @@ export const analyzePhoto = (
   context: CaptionContext = {},
   provider: CaptionProvider = getCaptionProvider(),
 ): Promise<PhotoAnalysis> =>
-  trackWork(() => (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople, context));
+  (provider === 'claude' ? Claude.analyzePhoto : Gemini.analyzePhoto)(image, faceTags, dateContext, locationContext, language, descriptionPeople, context);
 
 /** Describes a document from its first pages (MAX_DOCUMENT_PAGES at most). */
 export const analyzeDocument = (pages: string[], document: DocumentCaptionContext, language: Language, provider: CaptionProvider = getCaptionProvider()): Promise<string> =>
-  trackWork(() => (provider === 'claude' ? Claude.analyzeDocument : Gemini.analyzeDocument)(pages.slice(0, MAX_DOCUMENT_PAGES), document, language));
+  (provider === 'claude' ? Claude.analyzeDocument : Gemini.analyzeDocument)(pages.slice(0, MAX_DOCUMENT_PAGES), document, language);
 
 export const getCaptionErrorMessage = (error: unknown, language: Language, provider: CaptionProvider = getCaptionProvider()): string =>
   provider === 'claude' ? Claude.getClaudeErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);
@@ -62,7 +61,7 @@ export const setRestorationProvider = (provider: RestorationProvider): void => {
 };
 
 export const restorePhoto = (image: string, options: RestorationOptions = {}, provider: RestorationProvider = getRestorationProvider()): Promise<string> =>
-  trackWork(() => (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image, options));
+  (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image, options);
 
 export const getRestorationErrorMessage = (error: unknown, language: Language, provider: RestorationProvider = getRestorationProvider()): string =>
   provider === 'flux' ? Flux.getFluxErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);

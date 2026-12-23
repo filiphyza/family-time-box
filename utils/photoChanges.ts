@@ -75,6 +75,20 @@ export function applyPhotoChanges(photo: Photo, changes: PhotoChange[]): Photo {
   return result as Photo;
 }
 
+/** `after` as edited by hand: values that were changed are the family's own, not suggestions any more. */
+export function asManualEdit(before: Photo, after: Photo): Photo {
+  const next = { ...after };
+  const metadataChanged = before.dateOfPhoto !== after.dateOfPhoto || before.location !== after.location;
+  const facesChanged = JSON.stringify(before.faceTags) !== JSON.stringify(after.faceTags) || JSON.stringify(before.people) !== JSON.stringify(after.people) || JSON.stringify(before.personIds) !== JSON.stringify(after.personIds);
+  if (next.autoSuggestions && (metadataChanged || facesChanged)) next.autoSuggestions = { ...next.autoSuggestions,
+    ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false } : {}) };
+  for (const field of AI_FIELDS) if (before[field] !== after[field] && next.aiMetadata?.[field]) {
+    next.aiMetadata = { ...next.aiMetadata };
+    delete next.aiMetadata[field];
+  }
+  return next;
+}
+
 /** `latest`, plus whatever `mine` changed since `base`. */
 export const rebasePhoto = (latest: Photo, base: Photo, mine: Photo): Photo => applyPhotoChanges(latest, photoChanges(base, mine));
 

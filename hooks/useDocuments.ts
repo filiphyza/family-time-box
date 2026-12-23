@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ArchiveDocument, DocumentPage, FamilyTreePerson } from '../types';
-import { storageService } from '../services/storageService';
+import { ArchiveNotOpenError, storageService } from '../services/storageService';
+import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
 import { correspondentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { useUnsavedInput } from './useUnsavedInput';
+import type { ResultChange } from '../services/documentStorage';
 import type { UploadProgress } from '../components/UploadZone';
 
 export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' | 'app' }
@@ -22,6 +24,7 @@ export const useDocuments = () => {
   const [progress, setProgress] = useState<UploadProgress | null>(null); // pages being added, one batch at a time
   const latest = useRef(documents);
   const version = useRef(0);
+  const loadedArchive = useRef<string | null>(null); // where `latest` was read from; null while it is not all there
   const dirty = useRef(new Map<string, ArchiveDocument>());
   const saving = useRef(new Map<string, Promise<void>>());
   const importing = useRef(false);
@@ -29,16 +32,18 @@ export const useDocuments = () => {
   const show = (next: ArchiveDocument[]) => { latest.current = next; setDocuments(next); };
   const get = useCallback((id: string) => latest.current.find(document => document.id === id), []);
 
-  const reset = useCallback(() => { ++version.current; show([]); setLoadError(null); setSaveErrors({}); setLoading(true); }, []);
+  const reset = useCallback(() => { ++version.current; loadedArchive.current = null; show([]); setLoadError(null); setSaveErrors({}); setLoading(true); }, []);
 
   const load = useCallback(async () => {
     const current = ++version.current;
+    loadedArchive.current = null;
     setLoading(true);
     try {
       await Promise.all(saving.current.values());
       setSaveErrors({}); // a save that failed since reset(): its edit is no longer on the page
+      const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
       const loaded = await storageService.loadDocuments();
-      if (current === version.current) { show(loaded); setLoadError(null); }
+      if (current === version.current) { show(loaded); loadedArchive.current = archive; setLoadError(null); }
     } catch (error) {
       if (current !== version.current) return;
       console.error('Failed to load documents', error);
@@ -47,9 +52,11 @@ export const useDocuments = () => {
   }, []);
 
   // One save at a time per document; edits typed meanwhile are saved together afterwards.
-  const flush = (id: string) => {
+  // `first`, which must not fail, runs before them.
+  const flush = (id: string, first?: () => Promise<void>) => {
     if (saving.current.has(id)) return;
     const run = async () => {
+      await first?.();
       while (dirty.current.has(id)) {
         const document = dirty.current.get(id)!;
         dirty.current.delete(id);
@@ -134,10 +141,27 @@ export const useDocuments = () => {
     finally { importing.current = false; setProgress(null); }
   });
 
-  const setRestored = (id: string, pageId: string, dataUrl: string): Promise<void> => trackWork(async () => {
-    const restored = await storageService.storeRestoredPage(id, pageId, dataUrl);
-    update(id, document => ({ ...document, pages: document.pages.map(page => page.id === pageId ? { ...page, ...restored } : page) }));
-  });
+  /**
+   * Puts an AI result into the stored document, changing nothing else there, and shows it. It takes its turn with the
+   * saves of this document: one that had started before would write the old pages back.
+   */
+  const saveResult = async (archive: string, id: string, restored: string | null, check: (stored: ArchiveDocument, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange): Promise<void> => {
+    for (;;) {
+      await archiveLoaded(archive, () => loadedArchive.current === archive);
+      if (saving.current.has(id)) { await saving.current.get(id); continue; }
+      try {
+        return await new Promise<void>((resolve, reject) => flush(id, () => storageService.saveDocumentResult(archive, id, restored, (stored, reference) => {
+          if (!stored) throw new AiResultUnused('gone');
+          check(stored, reference);
+        }, change).then(images => {
+          show(latest.current.map(document => document.id === id ? change(document, images) : document));
+          const typed = dirty.current.has(id) && get(id);
+          if (typed) dirty.current.set(id, typed);
+          resolve();
+        }).catch(reject)));
+      } catch (error) { if (!(error instanceof ArchiveNotOpenError)) throw error; }
+    }
+  };
 
   const remove = (id: string): Promise<void> => trackWork(async () => {
     dirty.current.delete(id);
@@ -157,6 +181,6 @@ export const useDocuments = () => {
   useUnsavedInput(Object.values(saveErrors).some(Boolean));
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, setRestored, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;

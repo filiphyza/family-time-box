@@ -275,15 +275,13 @@ async function fakeSceneDescriptors(page, deviation = 50) {
 
 test('Jobs clears a visual comparison error after a successful scene comparison', async ({ page }) => {
   await fakeSceneDescriptors(page);
-  await page.route('**/services/photoSimilarity.ts*', async route => {
-    const response = await route.fetch();
-    const original = await response.text();
-    await route.fulfill({ response, body: original + '\n' +
-      'findSimilarPhotos = async () => {\n' +
-      '  window.visualComparisonAttempts = (window.visualComparisonAttempts || 0) + 1;\n' +
-      '  throw new Error("Test visual comparison failure");\n' +
-      '};\n' });
-  });
+  // Read ahead: a handler that reads it itself fails when seed() reloads the page meanwhile.
+  const original = await (await page.request.get('/services/photoSimilarity.ts')).text();
+  await page.route('**/services/photoSimilarity.ts*', route => route.fulfill({ contentType: 'text/javascript', body: original + '\n' +
+    'findSimilarPhotos = async () => {\n' +
+    '  window.visualComparisonAttempts = (window.visualComparisonAttempts || 0) + 1;\n' +
+    '  throw new Error("Test visual comparison failure");\n' +
+    '};\n' }));
   const editor = await seed(page);
   await editor.getByRole('button', { name: 'Jobs', exact: true }).click();
   const jobs = page.getByRole('dialog', { name: 'Jobs', exact: true });
