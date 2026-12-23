@@ -127,6 +127,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
       {failures.map((failure, position) => <p key={position}>{failure.fileName}: {d.importErrors[failure.reason]}</p>)}
     </div>
   );
+  // Also without the document open: a list that looks complete would hide it.
+  const problems = api.documents.flatMap(document => {
+    const { failed, refused, waiting } = api.saveErrors[document.id] || {};
+    const message = failed ? d.saveFailed : refused ? d.changeRefused : waiting ? d.notSaved : null;
+    return message ? [{ id: document.id, name: document.name?.trim() || document.description.trim().slice(0, 80) || document.pages[0].fileName, message }] : [];
+  });
   const startAdding = () => { setFailures([]); setAdding(true); };
 
   if (adding) return (
@@ -143,6 +149,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   return (
     <div className="rk-gallery">
       {failureList}
+      {!current && problems.length > 0 && <div role="status" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">
+        {problems.map(({ id, name, message }) => <p key={id}>{name}: {message}</p>)}
+      </div>}
       <div className="rk-titleband flex items-center gap-4 sm:gap-5">
         <div className="rk-titleblock"><div className="rk-title-line">
           <h1>{d.title}</h1>

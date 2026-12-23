@@ -1,13 +1,25 @@
 import type { Firestore } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
 import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, DocumentPage } from '../types';
 import { applyDocumentEdit, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
+import { signedInUser } from './firebaseApp';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
 /** A record before and after a change, both as the archive had them at that moment. */
 interface Written { before: ArchiveDocument; after: ArchiveDocument }
+
+/** No answer from the server. Nothing waits anywhere: whoever has the edit keeps it and tries again. */
+export class NotSentError extends Error {
+  /** `uncertain`: the write was sent and may have gone through. Trying again then has to say so. */
+  constructor(readonly uncertain: boolean, cause?: unknown) { super('The archive did not answer.', { cause }); }
+}
+/** The answer was no, and it will be no again. */
+export class EditRefusedError extends Error {
+  /** The document with the pages and people the archive has instead, if it could be read. */
+  saved?: ArchiveDocument;
+  constructor(readonly stored?: ArchiveDocument, cause?: unknown) { super('The archive refused the change.', { cause }); }
+}
 
 /**
  * Where documents are kept. Unlike photos, page images are stored on their own and a record holds
@@ -23,9 +35,9 @@ export interface DocumentBackend {
   createRecord(record: ArchiveDocument): Promise<void>;
   /**
    * Makes the edit in the record as it is stored now; fails when the document is no longer in the archive.
-   * The record is returned whenever the edit changed a list.
+   * The record is returned whenever the edit changed a list. `again`: an earlier try may have gone through.
    */
-  editRecord(id: string, edit: DocumentEdit): Promise<Written | undefined>;
+  editRecord(id: string, edit: DocumentEdit, again?: boolean): Promise<Written | undefined>;
   /**
    * Changes the record as it is stored now, whatever this page knows. `change` gets undefined for a missing
    * record, and may throw to leave everything as it is. Nothing is written when the record cannot be read.
@@ -50,9 +62,9 @@ const droppedImages = ({ before, after }: Written) => {
   const kept = new Set((after.pages || []).flatMap(pageImages));
   return (before.pages || []).flatMap(pageImages).filter(reference => !kept.has(reference));
 };
-const editing = (...edits: DocumentEdit[]) => (stored: ArchiveDocument | undefined): ArchiveDocument => {
+const editing = (edit: DocumentEdit) => (stored: ArchiveDocument | undefined): ArchiveDocument => {
   if (!stored) throw new Error(MISSING);
-  return edits.reduce(applyDocumentEdit, stored);
+  return applyDocumentEdit(stored, edit);
 };
 
 // The same for the whole visit: a page from before the archive was opened again still has its old addresses.
@@ -131,7 +143,7 @@ export class DocumentStore {
    * the caller's copy was made from; anything else would pass changes made elsewhere for the caller's own.
    * Returns the document with its lists as they are stored now.
    */
-  async save(document: ArchiveDocument, base = this.saved.get(document.id)?.document): Promise<ArchiveDocument> {
+  async save(document: ArchiveDocument, base = this.saved.get(document.id)?.document, again = false): Promise<ArchiveDocument> {
     const { id } = document;
     const record = this.toRecord(document);
     if (!base) {
@@ -142,14 +154,20 @@ export class DocumentStore {
     const baseRecord = this.toRecord(base);
     const edit = documentEdit(baseRecord, record);
     if (!edit) return document;
-    const written = await this.backend.editRecord(id, edit);
+    const listsOf = async (stored: ArchiveDocument) => {
+      const lists = Object.fromEntries(DOCUMENT_LISTS.map(list => [list, stored[list] || []])) as Pick<ArchiveDocument, ListEdit['list']>;
+      const urls = new Map([...base.pages, ...document.pages].flatMap(pageImages).map(url => [this.references.get(url)!, url]));
+      return { lists, shown: { ...lists, pages: await this.openPages(lists.pages, urls) } };
+    };
+    const written = await this.backend.editRecord(id, edit, again).catch(async error => {
+      if (error instanceof EditRefusedError && error.stored) error.saved = { ...base, ...(await listsOf(error.stored)).shown };
+      throw error;
+    });
     const known = this.saved.get(id) ?? { document: base, record: baseRecord };
     const next = { document: applyDocumentEdit(known.document, documentEdit(base, document) ?? edit), record: applyDocumentEdit(known.record, edit) };
     let result = document;
     if (written && edit.lists.length) {
-      const lists = Object.fromEntries(DOCUMENT_LISTS.map(list => [list, written.after[list] || []])) as Pick<ArchiveDocument, ListEdit['list']>;
-      const urls = new Map([...base.pages, ...document.pages].flatMap(pageImages).map(url => [this.references.get(url)!, url]));
-      const shown = { ...lists, pages: await this.openPages(lists.pages, urls) };
+      const { lists, shown } = await listsOf(written.after);
       Object.assign(next.record, lists);
       Object.assign(next.document, shown);
       result = { ...document, ...shown };
@@ -303,13 +321,9 @@ export class FolderDocumentBackend implements DocumentBackend {
 
 const NO_DOCUMENTS_KEY = 'ancestry-lens-no-documents'; // the project whose server last answered that it has none
 
-// Waits for a connection, as Firestore does with its own writes. Anything else is an answer.
-const NO_ANSWER = ['unavailable', 'deadline-exceeded', 'aborted', 'cancelled', 'internal', 'unknown', 'resource-exhausted', 'unauthenticated'];
-const connection = () => new Promise<void>(resolve => {
-  const done = () => { clearTimeout(timer); removeEventListener('online', done); resolve(); };
-  const timer = setTimeout(done, 5000);
-  addEventListener('online', done);
-});
+// Another device was faster: the write certainly did not happen.
+const CONFLICT = ['aborted', 'failed-precondition', 'already-exists'];
+const NO_ANSWER = ['unavailable', 'deadline-exceeded', 'cancelled', 'internal', 'unknown', 'resource-exhausted', 'unauthenticated'];
 
 export class CloudDocumentBackend implements DocumentBackend {
   constructor(private db: Firestore, private storage: FirebaseStorage) {}
@@ -322,17 +336,12 @@ export class CloudDocumentBackend implements DocumentBackend {
   }
 
   async loadRecords() {
+    this.reader = signedInUser();
     const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
     // Offline, nothing on this device does not mean that the archive has none.
     if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError(this.wasEmpty());
     if (!metadata.fromCache) this.rememberEmpty(!docs.length);
-    return docs.map(snapshot => {
-      const record = snapshot.data() as ArchiveDocument;
-      const edits = this.keptEdits(record.id);
-      if (!edits.length) return record;
-      void this.sendKept(record.id);
-      return editing(...edits.map(([, edit]) => edit))(record);
-    });
+    return docs.map(snapshot => snapshot.data() as ArchiveDocument);
   }
   async imageUrl(reference: string) { return reference; }
   async putImage(documentId: string, name: string, image: Blob) {
@@ -345,89 +354,43 @@ export class CloudDocumentBackend implements DocumentBackend {
     return Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value]));
   }
 
+  private reader?: string; // who the documents were loaded for; another tab can sign someone else in
+
   /**
-   * Fields go through Firestore's own queue. An edit of a list has to see the stored list, so it needs a transaction,
-   * and Firestore queues none of those: until the server has it, the edit is kept on this device, also when the page
-   * is closed, and loading shows it. One localStorage entry per edit, so tabs never overwrite each other's.
+   * Fields alone go through Firestore's own queue. An edit of a list has to see the stored list, so it needs a
+   * transaction, and Firestore queues none of those: without an answer it fails with NotSentError. Nothing is sent
+   * for anyone but the person the documents were loaded for.
    */
-  async editRecord(id: string, { fields, lists }: DocumentEdit) {
-    const user = this.user;
-    const key = lists.length ? this.keep(id, lists) : null;
-    const update = Object.keys(fields).length ? updateDoc(doc(this.db, 'documents', id), this.fields(fields)) : undefined;
-    update?.catch(() => {}); // reported below
-    try {
-      const written = key ? await this.send(id) : undefined;
-      await update;
-      return written;
-    } catch (error) {
-      // Reported, and part of the next save. After signing out it waits for the next visit, as Firestore's own writes do.
-      if (key && this.user === user) this.forget([key]);
-      throw error;
-    }
-  }
-
-  private get user() { return getAuth(this.db.app).currentUser?.uid; }
-  private unsent = new Map<string, DocumentEdit>(); // of this page, in case localStorage is blocked or full
-  private keptPrefix(id: string) { return `ancestry-lens-document-edit ${this.project} ${id} `; }
-  private keep(id: string, lists: ListEdit[]): string {
-    const key = `${this.keptPrefix(id)}${Date.now()} ${crypto.randomUUID()}`;
-    const edit = { fields: {}, lists };
-    this.unsent.set(key, edit);
-    try { localStorage.setItem(key, JSON.stringify(edit)); }
-    catch (error) { console.warn('An edit is lost if the page is closed before it is sent.', error); }
-    return key;
-  }
-  private forget(keys: string[]) {
-    for (const key of keys) {
-      this.unsent.delete(key);
-      try { localStorage.removeItem(key); } catch { /* blocked: it was never there */ }
-    }
-  }
-  /** The edits of a document that the server does not have yet, oldest first. */
-  private keptEdits(id: string): [string, DocumentEdit][] {
-    const edits = new Map(this.unsent), prefix = this.keptPrefix(id);
-    try {
-      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) edits.set(key, JSON.parse(localStorage.getItem(key)!));
-    } catch (error) { console.warn('Could not read the edits kept on this device.', error); }
-    return [...edits].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a < b ? -1 : 1);
-  }
-
-  /** Sends the kept edits of a document, those of other tabs too, as soon as there is a connection. */
-  private async send(id: string): Promise<Written> {
-    for (;;) {
-      let sent: string[] = [];
+  async editRecord(id: string, edit: DocumentEdit, again = false) {
+    if (signedInUser() !== this.reader) throw new NotSentError(false);
+    if (!edit.lists.length) { await updateDoc(doc(this.db, 'documents', id), this.fields(edit.fields)); return; }
+    for (let tries = 5; ; tries--) {
+      let sent = false, now: ArchiveDocument | undefined;
       try {
-        const written = await this.changeRecord(id, stored => {
-          const edits = this.keptEdits(id); // each time: another tab may have sent some
-          sent = edits.map(([key]) => key);
-          return editing(...edits.map(([, edit]) => edit))(stored);
-        });
-        this.forget(sent);
-        return written;
+        return await this.changeRecord(id, stored => {
+          if (signedInUser() !== this.reader) throw new NotSentError(false);
+          now = stored;
+          const after = editing(edit)(stored);
+          sent = Object.keys(changedFields(stored!, after)).length > 0;
+          // The first try did not arrive, or someone undid it since. Nobody can tell, so it is not made a second time.
+          if (again && sent) throw new EditRefusedError(stored);
+          return after;
+        }, 1);
       } catch (error) {
-        const { code, message } = error as { code?: string; message?: string };
+        if (error instanceof NotSentError || error instanceof EditRefusedError) throw error;
+        const { code = '', message } = error as { code?: string; message?: string };
+        if (NO_ANSWER.includes(code)) throw new NotSentError(sent, error);
         // A new document may itself still wait in Firestore's queue.
-        const coming = message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false);
-        if (!coming && !NO_ANSWER.includes(code!)) throw error;
-        await connection();
+        if (message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false)) throw new NotSentError(false, error);
+        if (!CONFLICT.includes(code)) throw new EditRefusedError(now, error);
+        if (!tries) throw new NotSentError(false, error);
+        await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 300));
       }
     }
   }
 
-  private sending = new Set<string>();
-  /** What an earlier visit could not send. */
-  private async sendKept(id: string) {
-    if (this.sending.has(id)) return;
-    this.sending.add(id);
-    try { await this.deleteImages(id, droppedImages(await this.send(id))); }
-    catch (error) {
-      console.error('Could not save an edit kept on this device', error);
-      if ((error as Error).message === MISSING) this.forget(this.keptEdits(id).map(([key]) => key));
-    } finally { this.sending.delete(id); }
-  }
-
   // A transaction reads from the server and is written only if the record is still the same. Offline it fails; nothing is queued.
-  async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument) {
+  async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument, maxAttempts = 5) {
     const reference = doc(this.db, 'documents', id);
     const written = await runTransaction(this.db, async transaction => {
       const before = (await transaction.get(reference)).data() as ArchiveDocument;
@@ -435,15 +398,12 @@ export class CloudDocumentBackend implements DocumentBackend {
       const changes = changedFields(before, after);
       if (Object.keys(changes).length) transaction.update(reference, this.fields(changes));
       return { before, after };
-    });
+    }, { maxAttempts });
     // Unlike other writes, a transaction leaves the offline copy as it was.
     void getDocFromServer(reference).catch(() => {});
     return written;
   }
-  async deleteRecord(id: string) {
-    await deleteDoc(doc(this.db, 'documents', id));
-    this.forget(this.keptEdits(id).map(([key]) => key));
-  }
+  async deleteRecord(id: string) { await deleteDoc(doc(this.db, 'documents', id)); }
   async deleteImages(documentId: string, references: string[] | 'all') {
     const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));
     await Promise.all(files.map(file => deleteObject(file)));

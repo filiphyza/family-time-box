@@ -7,7 +7,7 @@ import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
-import { reloadApp } from '../utils/lazyLoad';
+import { leaveArchive, reloadApp } from '../utils/lazyLoad';
 import { aiKeySource, getAiKey, getEnteredAiKey, getSharedAiSettings, setBrowserAiKey, type AiKeyName, type SharedAiSettings } from '../services/aiKeys';
 import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
@@ -159,12 +159,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
         firebaseConfig: parsedConfig
       };
 
-      if (storageService.needsReload(newSettings)) {
-        // Asks first when something is not saved yet; then nothing changes unless the user agrees.
-        await reloadApp(currentLanguage, () => storageService.saveSettings(newSettings));
-        return;
-      }
-      storageService.saveSettings(newSettings);
+      const save = () => storageService.saveSettings(newSettings);
+      // Both ask first when something is not saved yet; then nothing changes unless the user agrees.
+      if (storageService.needsReload(newSettings)) { await reloadApp(currentLanguage, save); return; }
+      if (newSettings.storageType === storageService.getSettings().storageType) save();
+      else if (!await leaveArchive(currentLanguage, save)) return;
       setSettings(newSettings);
       
       if (newSettings.language !== currentLanguage) {
@@ -180,7 +179,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
 
   const handleConnectFileSystem = async () => {
       // Must save setting first to ensure service uses FS adapter
-      storageService.saveSettings({ ...settings, storageType: 'filesystem' });
+      if (!await leaveArchive(currentLanguage, () => storageService.saveSettings({ ...settings, storageType: 'filesystem' }))) return;
       const success = await storageService.connectFileSystem();
       setFsConnected(success);
       if(success) setSaveStatus(t.folderSelected);

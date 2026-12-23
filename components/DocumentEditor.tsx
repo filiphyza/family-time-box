@@ -142,7 +142,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
                 <button type="button" onClick={onClose} aria-label={t.close} className="rounded-full p-2 text-ink-soft transition-colors hover:bg-hairline hover:text-ink"><X size={24} /></button>
               </div>
             </div>
-            {api.saveErrors[document.id] && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.saveFailed}</p>}
+            {api.saveErrors[document.id]?.failed && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.saveFailed}</p>}
+            {api.saveErrors[document.id]?.refused && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.changeRefused}</p>}
+            {api.saveErrors[document.id]?.waiting && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.notSaved}</p>}
             {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
 
             <div className="space-y-2">

@@ -2,7 +2,7 @@ import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 
 /**
  * What an edit did to a document, instead of what the document looked like afterwards: applied to the record as it is
- * stored by then, it leaves alone what another device changed. Plain JSON, and safe to apply twice.
+ * stored by then, it leaves alone what another device changed.
  */
 export interface DocumentEdit {
   /** New values, `unconfirmed.date` for one mark; undefined removes the field. */
@@ -61,6 +61,10 @@ const applyListEdit = (stored: Item[], { list, added, removed, changed, order }:
   // What was added elsewhere is not in `order` and stays at the end.
   return order ? [...order.flatMap(key => next.filter(item => keyOf(item) === key)), ...next.filter(item => !order.includes(keyOf(item)))] : next;
 };
+
+/** `document` with the pages and people of `other`. */
+export const withListsOf = (document: ArchiveDocument, other: ArchiveDocument): ArchiveDocument =>
+  ({ ...document, pages: other.pages, senders: other.senders, recipients: other.recipients });
 
 /** What turned `before` into `after`; null when nothing did. */
 export const documentEdit = (before: ArchiveDocument, after: ArchiveDocument): DocumentEdit | null => {

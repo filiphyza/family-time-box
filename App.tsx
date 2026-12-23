@@ -17,7 +17,7 @@ import { translations } from './utils/translations';
 import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
-import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
+import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
@@ -37,8 +37,8 @@ import { withIndexes } from './utils/photoIndexes';
 import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
-import { trackWork } from './utils/unsavedWork';
-import { reloadApp } from './utils/lazyLoad';
+import { reloadPage, trackWork } from './utils/unsavedWork';
+import { leaveArchive, reloadApp } from './utils/lazyLoad';
 import { AiResultUnused, archiveLoaded } from './services/aiRequests';
 import { useUnsavedInput } from './hooks/useUnsavedInput';
 
@@ -100,6 +100,7 @@ const App: React.FC = () => {
   const [cloudGate, setCloudGate] = useState<null | 'signin' | 'denied'>(null);
   const [photoLoadError, setPhotoLoadError] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
+  const [cloudUser, setCloudUser] = useState<string | null>(null);
   const [signInError, setSignInError] = useState(false);
   const [archiveProblem, setArchiveProblem] = useState<ArchiveProblem | null>(null);
   const archiveBlocked = fsNeeded || cloudGate !== null || archiveProblem !== null;
@@ -162,7 +163,7 @@ const App: React.FC = () => {
           setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]);
         }
         if (problem) {
-          setFsNeeded(false); setCloudGate(null); setCloudEmail(null);
+          setFsNeeded(false); setCloudGate(null); setCloudEmail(null); setCloudUser(null);
           if (problem === 'reload') void reloadApp(storageService.getSettings().language);
           return;
         }
@@ -180,8 +181,9 @@ const App: React.FC = () => {
           const user = await currentFirebaseUser(cloudConfig);
           if (version !== loadVersion.current) return;
           setCloudEmail(user?.email || null);
+          setCloudUser(user?.uid || null);
           if (!user) { setCloudGate('signin'); setIsLoading(false); return; }
-        } else setCloudEmail(null);
+        } else { setCloudEmail(null); setCloudUser(null); }
         setCloudGate(null);
 
         // On its own: documents that cannot be read must not hold up or hide the photos.
@@ -260,9 +262,13 @@ const App: React.FC = () => {
 
   const handleSignOut = async () => {
     const config = storageService.cloudConfig();
-    if (config) await signOutOfFirebase(config);
-    loadData();
+    if (await leaveArchive(language, () => config && signOutOfFirebase(config))) loadData();
   };
+  // Someone else signed in in another tab: what is on this page, saved or not, is not theirs.
+  useEffect(() => {
+    const config = cloudUser && storageService.cloudConfig();
+    return config ? onOtherUser(config, cloudUser, reloadPage) : undefined;
+  }, [cloudUser]);
 
   const handleReconnectDrive = async () => {
       const success = await storageService.reconnectFileSystem();

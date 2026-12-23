@@ -817,13 +817,14 @@ class StorageService {
   /**
    * Creates the document, or saves what was changed in it since `base`. Its page images are stored first.
    * `archive`: the one it was read from. Nothing is saved when another one is open by now.
-   * Returns it with the pages and people that other devices added or removed meanwhile.
+   * Returns it with the pages and people that other devices added or removed meanwhile. `again`: the same edit was
+   * tried before and may have gone through.
    */
-  public saveDocument(document: ArchiveDocument, archive?: string | null, base?: ArchiveDocument): Promise<ArchiveDocument> {
+  public saveDocument(document: ArchiveDocument, archive?: string | null, base?: ArchiveDocument, again?: boolean): Promise<ArchiveDocument> {
     return this.withDocuments(store => {
       const open = this.archiveKey();
       if (archive && open && open !== archive) throw new ArchiveNotOpenError('Another archive is open.');
-      return store.save(document, base);
+      return store.save(document, base, again);
     });
   }
   public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }

@@ -189,42 +189,7 @@ for (const [storage, setUp] of Object.entries(devices)) test.describe(storage, (
   });
 });
 
-test.describe('cloud, offline', () => {
-  const kept = page => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('ancestry-lens-document-edit')).length);
-
-  for (const closed of [false, true]) test(`page edits made offline ${closed ? 'survive closing the page and ' : ''}join what others saved meanwhile`, async ({ context, browser, baseURL }) => {
-    test.setTimeout(120_000);
-    const archive = await devices.cloud({ context, browser, baseURL });
-    const { one, two, servers: [server], stored } = archive;
-    await act(one, 'create', 'letter', 4);
-    for (const page of [one, two]) await act(page, 'load');
-    server.online = false;
-    await one.evaluate(() => {
-      window.ended = 'waiting';
-      window.device.save('letter', document => { const [first, second, third] = document.pages; return { ...document, notes: 'Typed offline', pages: [third, first, second] }; })
-        .then(pages => { window.ended = pages; }, error => { window.ended = `refused: ${error.message}`; });
-    });
-    await one.waitForTimeout(500);
-    await act(two, 'add', 'letter', 'B');
-    await act(two, 'restore', 'letter', '1');
-    await act(two, 'remove', 'letter', '2');
-    if (closed) {
-      await start(one);
-      await act(one, 'open', 'cloud', PROJECT);
-      await act(one, 'load');
-      expect(await act(one, 'show', 'letter')).toBe('3 1 2'); // as it was left
-    } else expect(await one.evaluate(() => window.ended)).toBe('waiting');
-    expect((await stored()).records.map(show)).toEqual(['1* 3 4 B']);
-    server.online = true;
-    await one.evaluate(() => window.dispatchEvent(new Event('online')));
-    await expect.poll(async () => (await stored()).records.map(show), { timeout: 40_000 }).toEqual(['3 1* B']);
-    await expect.poll(async () => (await stored()).records[0].notes, { timeout: 40_000 }).toBe('Typed offline');
-    if (!closed) await expect.poll(() => one.evaluate(() => window.ended)).toBe('3 1* B');
-    await expect.poll(() => kept(one)).toBe(0);
-    await expect(async () => expectImages(archive)).toPass({ timeout: 10_000 });
-    await archive.close();
-  });
-
+test.describe('cloud', () => {
   test('a refused edit is reported and not sent later', async ({ context, browser, baseURL }) => {
     const archive = await devices.cloud({ context, browser, baseURL });
     const { one, servers: [server], stored } = archive;
@@ -232,7 +197,6 @@ test.describe('cloud, offline', () => {
     await act(one, 'load');
     server.denied = true;
     expect(await attempt(one, 'reorder', 'letter', '2 1')).toBe('refused');
-    expect(await kept(one)).toBe(0);
     server.denied = false;
     await act(one, 'load');
     expect(await act(one, 'show', 'letter')).toBe('1 2');
@@ -320,5 +284,259 @@ test.describe('in the app', () => {
     const { records } = await stored();
     expect(records.map(show)).toEqual(['1 2 B']);
     expect(records[0].senders).toEqual([{ name: 'Anna', personId: 'a' }]);
+  });
+});
+
+test.describe('in the app, in the cloud', () => {
+  test.describe.configure({ timeout: 60_000 });
+  const signIn = (page, user) => page.evaluate(async user => {
+    const { firebaseAppFor } = await import('/services/firebaseApp.ts');
+    const { storageService } = await import('/services/storageService.ts');
+    const auth = await import((await (await fetch('/services/firebaseApp.ts')).text()).match(/"([^"]*firebase_auth[^"]*)"/)[1]);
+    await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
+  }, user);
+  const openLetter = async page => {
+    await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+    await page.locator('.doc-tile').click();
+  };
+  /** The editor open on a document with the pages 1 2 3, and another device that knows it too. */
+  const setUp = async ({ context, browser, baseURL }) => {
+    const archive = await devices.cloud({ context, browser, baseURL });
+    const { one, two, servers: [server, other], data } = archive;
+    const dialogs = [];
+    let answer = 'accept';
+    one.on('dialog', dialog => { dialogs.push(dialog.type() === 'beforeunload' ? 'leave?' : dialog.message()); return dialog[answer](); });
+    await signIn(one, 'anna');
+    await signIn(two, 'eva');
+    await act(one, 'create', 'letter', 3);
+    await act(two, 'load');
+    await one.reload();
+    await openLetter(one);
+    server.commits.length = 0;
+    const editor = one.getByRole('dialog', { name: 'Document details', exact: true });
+    const names = () => editor.getByRole('list', { name: 'Pages' }).getByRole('listitem').getByRole('button', { name: /^Go to page/ }).evaluateAll(buttons => buttons.map(button => button.title).join(' '));
+    return { ...archive, server, other, dialogs, editor, names, refuseDialogs: () => { answer = 'dismiss'; }, acceptDialogs: () => { answer = 'accept'; },
+      letter: () => data[PROJECT].documents.letter, pages: () => show(data[PROJECT].documents.letter),
+      move: number => editor.getByRole('button', { name: `Move page later: ${number}`, exact: true }).click(),
+      add: name => editor.getByLabel('Add pages', { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }),
+      description: editor.getByRole('textbox', { name: 'Description', exact: true }),
+      waiting: editor.getByText('Not saved yet:'), refused: editor.getByText('could not be saved and is not in the archive') };
+  };
+  const online = async (page, server) => { server.online = true; await page.evaluate(() => window.dispatchEvent(new Event('online'))); };
+  const settled = page => expect.poll(() => page.evaluate(async () => (await import('/utils/unsavedWork.ts')).hasUnsavedWork()), { timeout: 30_000 }).toBe(false);
+  let archive;
+  test.beforeEach(async ({ context, browser, baseURL }) => { archive = await setUp({ context, browser, baseURL }); });
+  test.afterEach(() => archive.close());
+
+  test('edits made offline are shown as not saved, and all join what others saved meanwhile', async () => {
+    const { one, two, server, dialogs, refuseDialogs, acceptDialogs, names, move, editor, description, waiting, letter, pages } = archive;
+    server.online = false;
+    await move(1);
+    await expect(waiting).toBeVisible();
+    await description.fill('Typed offline');
+    await move(2);
+    await editor.getByRole('button', { name: 'Remove page: 1', exact: true }).click();
+    expect(await names()).toBe('3 1');
+    await act(two, 'add', 'letter', 'B');
+    await act(two, 'restore', 'letter', '1');
+    // Closing the page asks first.
+    dialogs.length = 0;
+    refuseDialogs();
+    await one.close({ runBeforeUnload: true });
+    await expect.poll(() => dialogs).toEqual(['leave?']);
+    acceptDialogs();
+    await one.keyboard.press('Escape');
+    await expect(one.getByText('Typed offline: Not saved yet:')).toBeVisible();
+    expect([pages(), letter().description]).toEqual(['1* 2 3 B', '']);
+    await online(one, server);
+    await expect.poll(() => [pages(), letter().description], { timeout: 40_000 }).toEqual(['3 1* B', 'Typed offline']);
+    await settled(one);
+    await expect(one.getByText('Not saved yet:')).toHaveCount(0);
+    await one.locator('.doc-tile').click();
+    expect(await names()).toBe('3 1 B');
+    await expectImages(archive);
+  });
+
+  test('left offline all the same: what was typed first is kept, moved pages are as stored, and nothing is sent later', async () => {
+    const { one, server, names, move, description, waiting, letter, pages } = archive;
+    server.online = false;
+    await description.fill('Typed offline');
+    await move(1);
+    await expect(waiting).toBeVisible();
+    await one.reload();
+    await openLetter(one);
+    expect(await names()).toBe('1 2 3');
+    await expect(description).toHaveValue('Typed offline');
+    await online(one, server);
+    await expect.poll(() => letter().description, { timeout: 40_000 }).toBe('Typed offline');
+    expect(pages()).toBe('1 2 3');
+  });
+
+  test('closing Settings offline keeps an edit that waits', async () => {
+    const { one, server, names, move, waiting, pages } = archive;
+    server.online = false;
+    await move(1);
+    await expect(waiting).toBeVisible();
+    await one.keyboard.press('Escape');
+    await one.getByRole('button', { name: 'Settings', exact: true }).click();
+    await one.getByRole('button', { name: /^Close: / }).click();
+    await expect(one.locator('.doc-tile')).toBeVisible({ timeout: 30_000 });
+    await one.locator('.doc-tile').click();
+    expect(await names()).toBe('2 1 3');
+    await online(one, server);
+    await expect.poll(pages, { timeout: 40_000 }).toBe('2 1 3');
+    await settled(one);
+  });
+
+  for (const leaving of ['signing out', 'choosing another storage']) test(`${leaving} asks, and then discards an edit that waits`, async () => {
+    const { one, server, dialogs, refuseDialogs, acceptDialogs, move, names, waiting, pages } = archive;
+    server.online = false;
+    await move(1);
+    await expect(waiting).toBeVisible();
+    await one.keyboard.press('Escape');
+    if (leaving !== 'signing out') {
+      await one.getByRole('button', { name: 'Settings', exact: true }).click();
+      await one.getByRole('dialog').getByRole('button', { name: 'Data Storage', exact: true }).click();
+      await one.getByRole('dialog').getByText('Browser Storage (IndexedDB)', { exact: true }).click();
+    }
+    const leave = () => leaving === 'signing out' ? one.getByRole('button', { name: /^Sign out/ }).click() : one.getByRole('dialog').getByRole('button', { name: 'Save', exact: false }).click();
+    dialogs.length = 0;
+    refuseDialogs();
+    await leave();
+    await expect.poll(() => dialogs).toEqual([expect.stringContaining('Not everything is saved yet')]);
+    expect(await one.evaluate(async () => (await import('/services/storageService.ts')).storageService.archiveKey())).toBe(`cloud ${PROJECT}`);
+    acceptDialogs();
+    const loaded = one.waitForEvent('load');
+    await leave();
+    await loaded;
+    expect(dialogs).toHaveLength(2); // asked once each time
+    server.online = true;
+    if (leaving === 'signing out') {
+      await expect(one.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+      await signIn(one, 'peter');
+      await one.reload();
+      await openLetter(one);
+      expect(await names()).toBe('1 2 3');
+    }
+    await one.waitForTimeout(4000);
+    expect([pages(), server.commits]).toEqual(['1 2 3', []]);
+  });
+
+  test('an edit that waits is not sent or shown when another tab signs in someone else', async ({ context }) => {
+    const { one, server, move, names, waiting, pages } = archive;
+    server.blocked.add(one);
+    await move(1);
+    await expect(waiting).toBeVisible();
+    const tab = await context.newPage();
+    await tab.goto('/');
+    await tab.getByRole('button', { name: /^Sign out/ }).click();
+    await expect(tab.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+    server.blocked.clear();
+    await one.waitForTimeout(3000); // nobody is signed in
+    expect(pages()).toBe('1 2 3');
+    const loaded = one.waitForEvent('load');
+    await signIn(tab, 'peter');
+    await loaded;
+    await openLetter(one);
+    expect(await names()).toBe('1 2 3');
+    await one.waitForTimeout(3000);
+    expect([pages(), server.commits]).toEqual(['1 2 3', []]);
+  });
+
+  test('another tab never sends an edit, so the tab that made it does not repeat one', async ({ context }) => {
+    const { one, server, move, waiting, pages } = archive;
+    server.blocked.add(one);
+    await move(1);
+    await expect(waiting).toBeVisible();
+    const tab = await context.newPage();
+    await start(tab);
+    await act(tab, 'open', 'cloud', PROJECT);
+    await act(tab, 'load');
+    expect(await act(tab, 'show', 'letter')).toBe('1 2 3');
+    await tab.waitForTimeout(3000);
+    expect(pages()).toBe('1 2 3');
+    server.blocked.clear();
+    await online(one, server);
+    await expect.poll(pages, { timeout: 30_000 }).toBe('2 1 3');
+    await settled(one);
+    await act(tab, 'load');
+    await act(tab, 'reorder', 'letter', '1 2 3');
+    await one.waitForTimeout(4000);
+    expect(pages()).toBe('1 2 3');
+  });
+
+  test('a change that is refused is reported and taken back, and does not hold up others', async () => {
+    const { one, server, add, move, names, description, refused, waiting, pages, letter } = archive;
+    server.refuse = body => body.includes('"A.png"');
+    await add('A.png');
+    await expect(refused).toBeVisible();
+    expect(await names()).toBe('1 2 3');
+    await one.keyboard.press('Escape');
+    await expect(one.getByText('could not be saved and is not in the archive')).toBeVisible(); // in the list as well
+    await one.locator('.doc-tile').click();
+    await description.fill('Typed');
+    await move(1);
+    await expect.poll(() => [pages(), letter().description]).toEqual(['2 1 3', 'Typed']);
+    await expect(refused).toHaveCount(0);
+    await expect(waiting).toHaveCount(0);
+    // Text typed while a refused change waits is saved all the same.
+    server.online = false;
+    server.refuse = body => body.includes('"pages"');
+    await move(1);
+    await expect(waiting).toBeVisible();
+    await description.fill('Typed later');
+    await online(one, server);
+    await expect(refused).toBeVisible({ timeout: 40_000 });
+    await expect.poll(() => [pages(), letter().description]).toEqual(['2 1 3', 'Typed later']);
+    await expect(description).toHaveValue('Typed later');
+    expect(await names()).toBe('2 1 3');
+    server.refuse = null;
+    await one.reload();
+    await openLetter(one);
+    expect(await names()).toBe('2 1 3');
+  });
+
+  test('an added page whose answer was lost is not added again after someone removed it', async () => {
+    const { one, two, server, add, names, refused, waiting, pages } = archive;
+    server.loseCommit = 'after';
+    await add('A.png');
+    await expect(waiting).toBeVisible();
+    server.online = false;
+    await expect.poll(pages).toBe('1 2 3 A.png');
+    await act(two, 'load');
+    await act(two, 'remove', 'letter', 'A.png');
+    await act(two, 'add', 'letter', 'B');
+    await online(one, server);
+    await expect(refused).toBeVisible({ timeout: 40_000 });
+    expect([await names(), pages()]).toEqual(['1 2 3 B', '1 2 3 B']); // as stored, with what was added meanwhile
+    await expectImages(archive);
+    await settled(one);
+  });
+
+  test('a lost answer alone changes nothing, also when the page is edited before it is known', async () => {
+    const { one, server, add, move, names, editor, waiting, refused, pages } = archive;
+    server.loseCommit = 'after';
+    await add('A.png');
+    await expect(waiting).toBeVisible();
+    server.online = false;
+    await editor.getByRole('button', { name: 'Remove page: 4', exact: true }).click(); // it is in the archive by now
+    await move(1);
+    await online(one, server);
+    await expect.poll(pages, { timeout: 40_000 }).toBe('2 1 3');
+    await settled(one);
+    expect(await names()).toBe('2 1 3');
+    await expect(refused).toHaveCount(0);
+    await expectImages(archive);
+  });
+
+  test('a change that was lost on the way is reported instead of made twice', async () => {
+    const { one, server, move, names, refused, pages } = archive;
+    server.loseCommit = 'before';
+    await move(1);
+    await expect(refused).toBeVisible({ timeout: 30_000 });
+    expect([await names(), pages()]).toEqual(['1 2 3', '1 2 3']);
+    await move(1);
+    await expect.poll(pages).toBe('2 1 3');
+    await settled(one);
   });
 });
