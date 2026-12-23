@@ -6,7 +6,7 @@ import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '.
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
 import { correspondentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
-import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend } from './documentStorage';
+import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
 import { loadArchiveHandle, saveArchiveHandle, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
 import {
@@ -58,10 +58,25 @@ interface StorageAdapter {
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void>;
+  /**
+   * Changes the photo as it is stored now, not as this page knows it. New images get names of their own, so
+   * nothing is replaced before the record is. Fails, without writing later, when the archive cannot be reached.
+   */
+  saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]>;
   savePhotoPeople(changes: PhotoPeople[]): Promise<void>;
   deletePhoto(id: string): Promise<void>;
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
+
+/** The archive that is open now is not the one the work belongs to. Nothing was written. */
+export class ArchiveNotOpenError extends Error {}
+
+/** Gets the photo as it is stored now, or undefined, and the new images as stored. Returns what it should become, or throws to change nothing. */
+export type PhotoResultDecision = (stored: Photo | undefined, images: Partial<Photo>) => Photo;
+
+// Images are stored under an address other than the one the page shows: page address to stored address.
+const storedAddresses = new Map<string, string>();
+export const storedAddress = (url: string | undefined): string => url ? storedAddresses.get(url) ?? url : '';
 
 // --- Helper for Base64 <-> Blob ---
 
@@ -134,6 +149,8 @@ class FileSystemAdapter implements StorageAdapter {
   private savedHandle: ArchiveDirectoryHandle | undefined;
   private restorePromise?: Promise<boolean>;
 
+  get folder(): ArchiveDirectoryHandle | null { return this.dirHandle; }
+
   public isConnected(): boolean {
     return !!this.dirHandle && !!this.imagesHandle;
   }
@@ -146,21 +163,24 @@ class FileSystemAdapter implements StorageAdapter {
     this.savedHandle = handle;
   }
 
-  async init(): Promise<boolean> {
+  async pick(): Promise<ArchiveDirectoryHandle | null> {
     try {
       // Explicit folder selection in Settings can replace the remembered archive.
       // @ts-ignore - picker is not yet declared in all DOM typings
-      const handle: ArchiveDirectoryHandle = await window.showDirectoryPicker({
-        id: 'ancestry-lens-root', mode: 'readwrite',
-      });
-      await this.attach(handle);
-      try { await saveArchiveHandle(handle); }
-      catch (error) { console.warn('Could not remember the archive folder for next time.', error); }
-      return true;
+      return await window.showDirectoryPicker({ id: 'ancestry-lens-root', mode: 'readwrite' });
     } catch (error) {
       console.error('File System Access denied or failed', error);
-      return false;
+      return null;
     }
+  }
+
+  /** Opens a picked folder and remembers it for next time. */
+  async open(handle: ArchiveDirectoryHandle): Promise<boolean> {
+    try { await this.attach(handle); }
+    catch (error) { console.error('File System Access denied or failed', error); return false; }
+    try { await saveArchiveHandle(handle); }
+    catch (error) { console.warn('Could not remember the archive folder for next time.', error); }
+    return true;
   }
 
   async restore(): Promise<boolean> {
@@ -188,7 +208,10 @@ class FileSystemAdapter implements StorageAdapter {
   async reconnect(): Promise<boolean> {
     if (this.isConnected()) return true;
     // restore() preloads this handle before the reconnect button is displayed.
-    if (!this.savedHandle) return this.init();
+    if (!this.savedHandle) {
+      const handle = await this.pick();
+      return !!handle && this.open(handle);
+    }
     try {
       let permission = await this.savedHandle.queryPermission({ mode: 'readwrite' });
       if (permission !== 'granted') permission = await this.savedHandle.requestPermission({ mode: 'readwrite' });
@@ -236,6 +259,7 @@ class FileSystemAdapter implements StorageAdapter {
                          const imgHandle = await this.imagesHandle.getFileHandle(filename);
                          const imgFile = await imgHandle.getFile();
                          copy.restoredUrl = URL.createObjectURL(imgFile);
+                         storedAddresses.set(copy.restoredUrl, p.restoredUrl);
                     }
                 }
             } catch (e) {
@@ -360,6 +384,32 @@ class FileSystemAdapter implements StorageAdapter {
       const writable = await dbHandle.createWritable();
       try { await writable.write(JSON.stringify(currentPhotos, null, 2)); await writable.close(); }
       catch (error) { try { await writable.abort(); } catch {} throw error; }
+  }
+
+  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    if (!this.dirHandle) throw new Error('FileSystem not initialized');
+    const write = async (handle: FileSystemFileHandle, content: string | Blob) => {
+      const writable = await handle.createWritable();
+      try { await writable.write(content); await writable.close(); }
+      catch (error) { try { await writable.abort(); } catch {} throw error; }
+    };
+    const stored = { ...images };
+    for (const [field, name] of [['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']] as const) if (images[field]) {
+      const blob = await base64ToBlob(images[field]!);
+      const filename = `${id}_${name}_${crypto.randomUUID()}.${({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png'}`;
+      await write(await this.imagesHandle!.getFileHandle(filename, { create: true }), blob);
+      stored[field] = `images/${filename}`;
+    }
+    const handle = await this.dirHandle.getFileHandle(DB_FILENAME);
+    const photos: Photo[] = JSON.parse(await (await handle.getFile()).text());
+    const position = photos.findIndex(photo => photo.id === id);
+    const changes = photoChanges(photos[position], decide(photos[position], stored));
+    if (changes.length) {
+      photos[position] = applyPhotoChanges(photos[position], changes);
+      await write(handle, JSON.stringify(photos, null, 2));
+    }
+    if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
+    return changes;
   }
 
   async savePhotoPeople(changes: PhotoPeople[]): Promise<void> {
@@ -514,11 +564,13 @@ class CloudStorageAdapter implements StorageAdapter {
   private db: any;
   private storage: any;
   private initialized = false;
+  readonly projectId: string | undefined; // of the app in use, which a changed configuration replaces only after a reload
 
   constructor(config: FirebaseConfig) {
     try {
       const app = firebaseAppFor(config);
       this.db = firestoreFor(app);
+      this.projectId = app.options.projectId;
       this.storage = getStorage(app);
       this.initialized = true;
     } catch (e) {
@@ -651,6 +703,34 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
+  /** The transaction reads from the server and commits only if the record is still the same; offline it fails and nothing is queued. */
+  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    const stored = { ...images };
+    const uploaded: ReturnType<typeof ref>[] = [];
+    try {
+      for (const [field, name] of [['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']] as const) if (images[field]) {
+        const imageRef = ref(this.storage, `photos/${id}/${name}-${crypto.randomUUID()}`);
+        await uploadString(imageRef, images[field]!, 'data_url');
+        uploaded.push(imageRef);
+        stored[field] = await getDownloadURL(imageRef);
+      }
+      const reference = doc(this.db, 'photos', id);
+      const changes = await runTransaction(this.db, async transaction => {
+        const before = (await transaction.get(reference)).data() as Photo | undefined;
+        const changes = photoChanges(before!, decide(before, stored)) as { path: string[]; value: unknown }[];
+        for (const { path, value } of changes) transaction.update(reference, new FieldPath(...path), value === undefined ? deleteField() : value);
+        return changes;
+      });
+      if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
+      return changes;
+    } catch (error) {
+      // Only when nothing can point to them: a commit whose answer was lost may have gone through.
+      if (typeof (error as { code?: unknown }).code !== 'string') await Promise.all(uploaded.map(image => deleteObject(image))).catch(cleanupError => console.warn('Could not remove an unused image.', cleanupError));
+      throw error;
+    }
+  }
+
   /** Images are uploaded first and stored as their address. */
   private async storedValue(id: string, change: Extract<PhotoChange, { value: unknown }>): Promise<unknown> {
     const file = ({ originalUrl: 'original', restoredUrl: 'restored', thumbnailUrl: 'thumbnail' } as Record<string, string>)[change.path[0]];
@@ -759,7 +839,7 @@ class StorageService {
     const adapter = this.adapter;
     const generation = this.recognitionGeneration;
     const run = this.writeQueue.then(async () => {
-      if (adapter !== this.adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed.');
+      if (adapter !== this.adapter || generation !== this.recognitionGeneration) throw new ArchiveNotOpenError('The archive changed.');
       return work(this.documentStore(adapter));
     });
     this.writeQueue = run.then(() => {}, () => {});
@@ -781,13 +861,24 @@ class StorageService {
     }));
   }
 
-  /** Stores a restored version of a page and returns what changes on that page. */
-  public async storeRestoredPage(documentId: string, pageId: string, dataUrl: string): Promise<Pick<DocumentPage, 'restoredUrl' | 'thumbnailUrl' | 'aspect'>> {
-    const { thumbnail, aspect } = await pagePreview(dataUrl);
-    return this.withDocuments(async store => ({
-      aspect, restoredUrl: await store.putImage(documentId, `${pageId}_restored`, dataUrl),
-      thumbnailUrl: await store.putImage(documentId, `${pageId}_thumbnail`, thumbnail),
-    }));
+  /**
+   * Puts an AI result into the document as it is stored now, in `archive` or nowhere. `restored` is the new image of
+   * a page. `check` gets the stored record and the reference of an image the page shows; it throws to change nothing.
+   * Returns the new images as the page can show them.
+   */
+  public async saveDocumentResult(
+    archive: string, id: string, restored: string | null,
+    check: (stored: ArchiveDocument | undefined, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange,
+  ): Promise<Partial<DocumentPage>> {
+    const preview = restored && await pagePreview(restored);
+    return this.withDocuments(async store => {
+      if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      const images: Partial<DocumentPage> = preview ? {
+        aspect: preview.aspect, restoredUrl: await store.putImage(id, 'restored', restored), thumbnailUrl: await store.putImage(id, 'thumbnail', preview.thumbnail),
+      } : {};
+      await store.saveResult(id, images, stored => check(stored, url => store.reference(url)), change);
+      return images;
+    });
   }
 
   private thumbnailCache(adapter: StorageAdapter) {
@@ -855,12 +946,19 @@ class StorageService {
     return this.settings.firebaseConfig?.apiKey ? this.settings.firebaseConfig : hostedFirebaseConfig;
   }
 
-  private folderNumber = 0;
-  /** Names the open archive. The same photo ids can exist in several archives. */
-  public archiveKey(): string {
-    if (this.settings.storageType === 'filesystem') return `folder ${this.folderNumber}`;
-    const config = this.settings.storageType === 'cloud' ? this.cloudConfig() : null;
-    return config ? `cloud ${config.projectId}` : 'browser';
+  private folders: ArchiveDirectoryHandle[] = []; // chosen on this visit; one chosen again keeps its number
+  private folderNumber = 0; // changes only inside the write queue, together with the folder itself
+  private choosingFolder = 0;
+  /** Names the open archive, as the same photo ids can exist in several. Null while a folder is being chosen: it may become another one. */
+  public archiveKey(): string | null {
+    if (this.adapter === this.fileSystemAdapter) return this.choosingFolder ? null : `folder ${this.folderNumber}`;
+    return this.adapter instanceof CloudStorageAdapter ? `cloud ${this.adapter.projectId}` : 'browser';
+  }
+
+  /** For a write that waits in the queue: throws if the folder was changed for another one after it was ordered. */
+  private folderCheck(adapter: StorageAdapter): () => void {
+    const ordered = this.folderNumber;
+    return () => { if (adapter === this.fileSystemAdapter && ordered !== this.folderNumber) throw new ArchiveNotOpenError('Another folder is open.'); };
   }
 
   /** In cloud mode, whether someone is signed in (Firestore/Storage rules require it). */
@@ -882,6 +980,8 @@ class StorageService {
     if (storageChanged) {
       ++this.recognitionGeneration;
       this.adapter = this.createAdapter();
+      // What an earlier visit to this archive loaded says nothing about the photos on the page.
+      this.thumbnailCaches.delete(this.adapter);
     }
   }
 
@@ -889,17 +989,32 @@ class StorageService {
   public async connectFileSystem(): Promise<boolean> {
     if (this.settings.storageType !== 'filesystem') return false;
     ++this.recognitionGeneration;
-    this.thumbnailCaches.delete(this.fileSystemAdapter);
+    ++this.choosingFolder;
     try {
-      const chosen = await this.fileSystemAdapter.init();
-      if (chosen) ++this.folderNumber;
-      return chosen;
+      const handle = await this.fileSystemAdapter.pick();
+      if (!handle) return false;
+      // In the queue, so that no write starts in one folder and ends in the other.
+      const opened = this.writeQueue.then(async () => {
+        const { folder } = this.fileSystemAdapter;
+        if (folder && !this.folders.length) this.folders.push(folder);
+        let number = 0;
+        while (number < this.folders.length && !await this.folders[number].isSameEntry(handle).catch(() => false)) number++;
+        if (!await this.fileSystemAdapter.open(handle)) return false;
+        this.folders[number] = handle;
+        this.folderNumber = number;
+        ++this.recognitionGeneration;
+        this.thumbnailCaches.delete(this.fileSystemAdapter);
+        this.documentStores.delete(this.fileSystemAdapter);
+        return true;
+      });
+      this.writeQueue = opened.then(() => {}, () => {});
+      return await opened;
     }
     finally {
       // The adapter is reused across folders. Invalidate work queued both before
       // and during the picker, even when the next archive reuses photo IDs.
       ++this.recognitionGeneration;
-      this.thumbnailCaches.delete(this.fileSystemAdapter);
+      --this.choosingFolder;
     }
   }
 
@@ -1077,10 +1192,14 @@ class StorageService {
 
   public async savePhoto(photo: Photo, baseline?: Photo, committedBaseline?: Photo): Promise<Photo> {
     const adapter = this.adapter;
+    const checkFolder = this.folderCheck(adapter);
     const write = this.writeQueue.then(async () => {
+      checkFolder();
       // Recognition is patched independently. A metadata edit queued during a
       // scan must neither erase a new index nor resurrect one that was cleared.
       const cached = this.thumbnailCache(adapter).get(photo.id)?.photo;
+      // An edit may only change a record that was loaded from this archive; otherwise it would write all of it.
+      if (baseline && !cached) throw new ArchiveNotOpenError('This photo was not loaded from the open archive.');
       let current = { ...photo };
       if (baseline && cached && baseline.originalUrl === photo.originalUrl) {
         // Compare both the previous optimistic view and last successful save:
@@ -1112,6 +1231,36 @@ class StorageService {
       await adapter.savePhoto(prepared, false, newOriginal, newOriginal ? undefined : cached);
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;
+    });
+    this.writeQueue = write.then(() => {}, () => {});
+    return write;
+  }
+
+  /**
+   * Puts an AI result into the photo as it is stored now, in `archive` or nowhere: another task cannot change the
+   * folder meanwhile, and the other archives have an adapter each. Returns the changes for the page's copy.
+   */
+  public async saveAiResult(archive: string, id: string, restoredUrl: string | null, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    const write = this.writeQueue.then(async () => {
+      if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      const adapter = this.adapter;
+      const images: Partial<Photo> = {};
+      if (restoredUrl) {
+        Object.assign(images, { restoredUrl, thumbnailUrl: undefined, thumbnailSource: undefined });
+        // A failed preview must not cost the restoration.
+        try { Object.assign(images, { thumbnailUrl: await createThumbnail(restoredUrl), thumbnailSource: 'restored' }); }
+        catch (error) { console.warn(`Could not create thumbnail for ${id}`, error); }
+        if (this.adapter !== adapter) throw new ArchiveNotOpenError('Another archive is open.');
+      }
+      const changes = (await adapter.saveResult(id, images, decide)).map(change =>
+        change.path.length === 1 && change.path[0] in images ? { path: change.path, value: images[change.path[0] as keyof Photo] } : change);
+      const cache = this.thumbnailCache(adapter);
+      const cached = cache.get(id)?.photo;
+      if (cached) {
+        const photo = applyPhotoChanges(cached, changes);
+        cache.set(id, { source: displaySource(photo), photo });
+      }
+      return changes;
     });
     this.writeQueue = write.then(() => {}, () => {});
     return write;
@@ -1205,7 +1354,9 @@ class StorageService {
     delete replacement.faceRecognition;
     delete replacement.similarityIndex;
     delete replacement.autoSuggestions;
+    const checkFolder = this.folderCheck(adapter);
     const write = this.writeQueue.then(async () => {
+      checkFolder();
       const prepared = await this.prepareThumbnail(replacement, adapter);
       this.indexesTouched.add(photo.id);
       await adapter.savePhoto(prepared, true, true);
@@ -1242,7 +1393,9 @@ class StorageService {
 
   public async deletePhoto(id: string): Promise<void> {
     const adapter = this.adapter;
+    const checkFolder = this.folderCheck(adapter);
     const write = this.writeQueue.then(async () => {
+      checkFolder();
       await adapter.deletePhoto(id);
       this.thumbnailCache(adapter).delete(id);
     });

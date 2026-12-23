@@ -8,7 +8,7 @@ import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { comparePhotoDates } from '../utils/photoDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
-import { aiTarget, alertIfUnsaved, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import type { DocumentsApi, ImportFailure } from '../hooks/useDocuments';
 import { usePageScrollLock } from '../hooks/useOverlay';
 import { ArchiveToolbar } from './ArchiveToolbar';
@@ -111,11 +111,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     const name = document.name?.trim() || page.fileName;
     void runAiRequest({
       target: aiTarget('restore', document.id, page.id), name,
-      work: async archive => {
-        const restored = await AiService.restorePhoto(page.originalUrl, options, provider);
-        const { saved } = await api.setRestored(archive, document.id, page.id, restored);
-        void alertIfUnsaved(name, saved);
-      },
+      order: () => AiService.restorePhoto(page.originalUrl, options, provider),
+      deliver: (archive, image) => api.saveResult(archive, document.id, image, (stored, reference) => {
+        const current = stored.pages.find(item => item.id === page.id);
+        if (!current) throw new AiResultUnused('gone');
+        if (current.restoredUrl !== reference(page.restoredUrl)) throw new AiResultUnused('newer');
+      }, (target, images) => ({ ...target, pages: target.pages.map(item => item.id === page.id ? { ...item, ...images } : item) })),
+      keep: image => ({ image }),
       explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
     });
   };

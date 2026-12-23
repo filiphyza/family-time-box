@@ -2,17 +2,27 @@ import { useSyncExternalStore } from 'react';
 import type { Language } from '../types';
 import { alertAiError, AppPartError } from '../utils/lazyLoad';
 import { translations } from '../utils/translations';
-import { trackWork } from '../utils/unsavedWork';
+import { holdInput, trackWork } from '../utils/unsavedWork';
 import { storageService } from './storageService';
 
 /**
  * Paid AI requests, kept outside the components: a view that is closed and opened again still knows that
  * its request runs, or why it failed. Every paid request starts here, so none runs twice for one target.
  */
-type Failure = Record<Language, string>; // as it was then: keys and settings may change later
+interface Failure {
+  message: Record<Language, string>; // as it was then: keys and settings may change later
+  /** A result that was paid for but is not in the archive. */
+  text?: string;
+  image?: string;
+  /** Tries to save that result again, without a new request. */
+  retry?: () => void;
+  release?: () => void;
+}
 let requests: ReadonlyMap<string, 'running' | Failure> = new Map();
 const listeners = new Set<() => void>();
 const set = (target: string, state?: 'running' | Failure) => {
+  const before = requests.get(target);
+  if (typeof before === 'object') before.release?.();
   const next = new Map(requests);
   if (state) next.set(target, state); else next.delete(target);
   requests = next;
@@ -29,64 +39,68 @@ export const useAiRequests = () => {
   return {
     isRunning: (target: string) => current.get(target) === 'running',
     /** Why the last request for the target failed, until the next one starts. */
-    failure: (target: string, language: Language) => { const state = current.get(target); return typeof state === 'object' ? state[language] : null; },
+    failure: (target: string): Failure | null => { const state = current.get(target); return typeof state === 'object' ? state : null; },
   };
 };
 
-/** The request was paid for, but its result is not in the archive. */
+const REASONS = { gone: 'aiResultGone', replaced: 'aiResultReplaced', newer: 'aiResultNewer', edited: 'aiTextKept', 'edited here': 'aiTextKept', archive: 'aiResultArchive', unsaved: 'aiResultUnsaved' } as const;
+/** The request was paid for, but its result was not put into the archive. */
 export class AiResultUnused extends Error {
-  constructor(readonly reason: 'gone' | 'unsaved' | 'edited', readonly text = '') { super(`AI result not used: ${reason}`); }
+  constructor(readonly reason: keyof typeof REASONS) { super(`AI result not used: ${reason}`); }
 }
 
-const currentLanguage = () => storageService.getSettings().language;
-const alertAbout = (name: string, error: unknown, message: string) => alertAiError(error, `${name}\n\n${message}`, currentLanguage());
-
-interface AiRequest {
+interface AiRequest<Result> {
   target: string;
   name: string; // of the photo or document, for messages shown while something else is open
-  /** The request and putting its result into `archive`, the one it was started in. Must not depend on the component that started it. */
-  work: (archive: string) => Promise<void>;
+  /** The paid request. */
+  order: () => Promise<Result>;
+  /** Saves the result in `archive`, the one it was ordered in. Must not depend on the component that started it. */
+  deliver: (archive: string, result: Result) => Promise<void>;
+  /** What to show of a result that could not be saved. */
+  keep: (result: Result) => Pick<Failure, 'text' | 'image'>;
   explain: (error: unknown, language: Language) => string;
 }
 
-/** Resolves to whether the result was used. Refused while a request for the same target runs. */
-export const runAiRequest = async ({ target, name, work, explain }: AiRequest): Promise<boolean> => {
-  if (requests.get(target) === 'running') return false;
-  const archive = storageService.archiveKey();
+/** Resolves to whether the result was saved. Refused while a request for the same target runs. */
+export const runAiRequest = async <Result>(request: AiRequest<Result>, archive = storageService.archiveKey(), paid?: { result: Result }): Promise<boolean> => {
+  const { target, name, order, deliver, keep, explain } = request;
+  if (!archive || requests.get(target) === 'running') return false;
   set(target, 'running');
   try {
-    await trackWork(() => work(archive));
+    await trackWork(async () => {
+      paid ??= { result: await order() };
+      await deliver(archive, paid.result);
+    });
     set(target);
     return true;
   } catch (error) {
     console.error('AI request failed', error);
-    const describeFailure = (language: Language) => {
+    const reason = !paid ? null : error instanceof AiResultUnused ? error.reason : 'unsaved';
+    const message = (language: Language) => {
       const t = translations[language];
-      if (error instanceof AppPartError) return `${t.partFailed} ${t.partFailedHelp}`;
-      if (!(error instanceof AiResultUnused)) return explain(error, language);
-      return error.reason === 'edited' ? `${t.aiTextKept} ${error.text}` : error.reason === 'unsaved' ? t.photoSaveFailed : t.aiResultUnused;
+      if (reason) return t[REASONS[reason]];
+      return error instanceof AppPartError ? `${t.partFailed} ${t.partFailedHelp}` : explain(error, language);
     };
-    const failure: Failure = { en: describeFailure('en'), sk: describeFailure('sk') };
+    const failure: Failure = { message: { en: message('en'), sk: message('sk') }, ...(paid ? keep(paid.result) : {}) };
+    // Can still be saved, so a reload asks before losing it.
+    if (reason === 'unsaved' || reason === 'archive') Object.assign(failure, { retry: () => void runAiRequest(request, archive, paid), release: holdInput() });
     set(target, failure);
     // Someone who typed a text of their own is not interrupted.
-    if (!(error instanceof AiResultUnused && error.reason === 'edited')) alertAbout(name, error, failure[currentLanguage()]);
+    const { language } = storageService.getSettings();
+    if (reason !== 'edited here') alertAiError(paid ? null : error, [name, failure.message[language], failure.text].filter(Boolean).join('\n\n'), language);
     return false;
   }
 };
 
-/** A paid result is on the page, but saving it may fail when its editor is closed. */
-export const alertIfUnsaved = async (name: string, saved: Promise<boolean>): Promise<void> => {
-  if (!await saved) alertAbout(name, null, translations[currentLanguage()].photoSaveFailed);
-};
-
 /**
- * Waits until the archive a result belongs to is loaded: it may be loading again, or someone may be signed out.
- * Throws when another archive has been opened instead.
+ * Waits until the archive a result belongs to is loaded: it may be loading again, someone may be signed out, or
+ * be choosing a folder. Throws when another archive has been opened instead.
  */
 export const archiveLoaded = async (archive: string, isLoaded: () => boolean): Promise<void> => {
   for (;;) {
-    if (storageService.archiveKey() !== archive) throw new AiResultUnused('gone');
-    if (isLoaded()) return;
+    const open = storageService.archiveKey();
+    if (open && open !== archive) throw new AiResultUnused('archive');
+    if (open && isLoaded()) return;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 };

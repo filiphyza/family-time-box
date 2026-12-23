@@ -213,7 +213,7 @@ test('analysis from the old image cannot change metadata after replacement', asy
     candidates: [{ content: { parts: [{ text: JSON.stringify({ description: 'Stale analysis', location: 'Old place', people_count: 0 }) }] } }],
   }) });
   const dialog = await told;
-  expect(dialog.message()).toContain('its result could not be used');
+  expect(dialog.message()).toContain('the original of this photo was replaced meanwhile');
   await dialog.accept();
   await page.unrouteAll({ behavior: 'wait' });
   const { avatarPhotoId, ...saved } = await stored(page);

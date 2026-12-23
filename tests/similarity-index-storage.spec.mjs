@@ -110,8 +110,9 @@ test('queued similarity cannot write into another folder with the same photo ID'
     let release;
     storageService.writeQueue = new Promise(resolve => { release = resolve; });
     const pending = storageService.savePhotoSimilarity(source, index).then(() => 'saved', () => 'invalidated');
-    await connect(folders[1]);
+    const switched = connect(folders[1]); // takes its turn after the writes that were queued before it
     release();
+    await switched;
     const outcome = await pending;
     const records = await Promise.all(folders.map(async folder => JSON.parse(await (await (await folder.getFileHandle('ancestry_db.json')).getFile()).text())));
     return { outcome, indexed: records.map(photos => Boolean(photos[0].similarityIndex)) };

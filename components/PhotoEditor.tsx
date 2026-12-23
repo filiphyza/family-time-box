@@ -4,7 +4,7 @@ import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
-import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
@@ -17,6 +17,7 @@ import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
 import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
 import { prepareImageUpload } from '../utils/imageUpload';
+import type { PhotoAnalysis } from '../services/captionPrompt';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
 import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceMatching';
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
@@ -27,6 +28,8 @@ import { ReviewPanel } from './ReviewPanel';
 import { reviewItems, type ReviewItem } from '../utils/photoReview';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
+
+export type PhotoAiResult = { restoredUrl: string } | Pick<PhotoAnalysis, 'description' | 'location'>;
 
 interface PhotoEditorProps {
   photo: Photo;
@@ -44,8 +47,8 @@ interface PhotoEditorProps {
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
   onUpdate: (updatedPhoto: Photo) => void;
-  /** Changes the photo an AI result is for, also when it is not open any more. */
-  onAiResult: (archive: string, source: Photo, change: (current: Photo) => Photo) => Promise<void>;
+  /** Saves a result into the photo it was ordered for, also when that is not open any more. */
+  onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
   showFaceTags: boolean;
@@ -56,14 +59,27 @@ interface PhotoEditorProps {
 export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
   <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
 
-export const AiFailure: React.FC<{ message: string | null }> = ({ message }) =>
-  message && <p role="alert" className="whitespace-pre-line border border-oxblood bg-paper p-3 text-sm text-oxblood">{message}</p>;
+/** Why the last request failed, with a result that was paid for but not saved. */
+export const AiFailure: React.FC<{ target: string; language: Language }> = ({ target, language }) => {
+  const failure = useAiRequests().failure(target);
+  const t = translations[language];
+  if (!failure) return null;
+  return <div role="alert" className="space-y-2 border border-oxblood bg-paper p-3 text-sm text-oxblood">
+    <p>{failure.message[language]}</p>
+    {failure.text && <p className="whitespace-pre-line text-ink">{failure.text}</p>}
+    {failure.image && <img src={failure.image} alt={t.aiResultImage} className="max-h-60 max-w-full" />}
+    <div className="flex flex-wrap gap-4 font-semibold underline">
+      {failure.retry && <button type="button" onClick={failure.retry}>{t.aiResultSave}</button>}
+      {failure.image && <a href={failure.image} download="family-time-box-restored.png">{t.download}</a>}
+    </div>
+  </div>;
+};
 
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
 export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft }) => {
-  const { isRunning, failure } = useAiRequests();
+  const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
   const [viewOriginal, setViewOriginal] = useState<boolean>(false);
@@ -116,10 +132,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
     const used = await runAiRequest({
       target: restoreTarget, name: photo.fileName,
-      work: async archive => {
-        const restoredUrl = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider);
-        await onAiResult(archive, photo, current => ({ ...current, restoredUrl, isRestoring: false }));
-      },
+      order: () => AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider),
+      deliver: (archive, restoredUrl) => onAiResult(archive, photo, { restoredUrl }),
+      keep: image => ({ image }),
       explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
     });
     if (used) setViewOriginal(false); // Switch to restored view
@@ -130,25 +145,17 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     const caption = captionContext(photo, directory.index);
     void runAiRequest({
       target: describeTarget, name: photo.fileName,
-      work: async archive => {
+      order: async () => {
         const analysis = await AiService.analyzePhoto(
           photo.originalUrl, caption.faceTags, photo.dateOfPhoto, photo.location, language, caption.people,
           { notes: photo.notes, unconfirmed: { date: photo.unconfirmed?.date, location: photo.unconfirmed?.location, people: caption.unconfirmedPeople } },
           provider,
         );
         if (!analysis?.description) throw new Error('No analysis data returned');
-        let kept = false;
-        // Text typed meanwhile is the family's own and wins.
-        await onAiResult(archive, photo, current => {
-          kept = current.description !== photo.description;
-          return {
-            ...current,
-            description: kept ? current.description : analysis.description,
-            location: current.location === photo.location ? (analysis.location || current.location) : current.location,
-          };
-        });
-        if (kept) throw new AiResultUnused('edited', analysis.description);
+        return analysis;
       },
+      deliver: (archive, analysis) => onAiResult(archive, photo, analysis),
+      keep: analysis => ({ text: analysis.description }),
       explain: (error, language) => AiService.getCaptionErrorMessage(error, language, provider),
     });
   };
@@ -575,7 +582,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
                   {isAnalyzing ? t.analyzing : t.analyzeBtn}
                 </button>
-                <AiFailure message={failure(describeTarget, language)} />
+                <AiFailure target={describeTarget} language={language} />
                 {isAiMetadata(photo, 'description') && <div className="space-y-2">
                   {(photo.aiMetadata?.description?.suggestedBy || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
                     {photo.aiMetadata?.description?.suggestedBy && <>{ai.suggestedBy}: {photo.aiMetadata.description.suggestedBy}. </>}
@@ -662,7 +669,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     {isRestoring ? <RotateCcw className="animate-spin" size={18} /> : <Wand2 size={18} />}
                     {photo.restoredUrl ? t.reRestoreBtn : t.restoreBtn}
                 </button>
-            <AiFailure message={failure(restoreTarget, language)} />
+            <AiFailure target={restoreTarget} language={language} />
             <RestoreInstructions
               language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
               notes={restoreNotes} onNotesChange={setRestoreNotes}

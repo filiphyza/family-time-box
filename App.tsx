@@ -5,7 +5,7 @@ import { applyTreeSuggestions } from './utils/treeSuggestions';
 import { DocumentsView, FamilyTree } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
-import { PhotoEditor } from './components/PhotoEditor';
+import { PhotoEditor, type PhotoAiResult } from './components/PhotoEditor';
 import { PhotoPresentation } from './components/PhotoPresentation';
 import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
@@ -15,8 +15,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
 import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
-import { adoptPhoto, rebasePhoto } from './utils/photoChanges';
-import { storageService } from './services/storageService';
+import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto } from './utils/photoChanges';
+import { ArchiveNotOpenError, storageService, storedAddress, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
@@ -38,7 +38,7 @@ import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { trackWork } from './utils/unsavedWork';
-import { AiResultUnused, alertIfUnsaved, archiveLoaded } from './services/aiRequests';
+import { AiResultUnused, archiveLoaded } from './services/aiRequests';
 import { useUnsavedInput } from './hooks/useUnsavedInput';
 
 // Simple UUID generator fallback
@@ -52,7 +52,7 @@ const App: React.FC = () => {
   const [treeSuggestions, setTreeSuggestions] = useState<FamilyTreeSuggestion[]>([]);
   const [treeSaving, setTreeSaving] = useState(false);
   const loadVersion = useRef(0);
-  const photosLoaded = useRef(false); // whether photosRef holds the archive's photos
+  const loadedArchive = useRef<string | null>(null); // where photosRef was read from; null while it is not all there
   const renderedArchiveVersion = loadVersion.current;
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
@@ -132,7 +132,7 @@ const App: React.FC = () => {
   // Load photos from Storage Service
   const loadData = async () => {
     const version = ++loadVersion.current;
-    photosLoaded.current = false;
+    loadedArchive.current = null;
     photosRef.current = [];
     committedPhotos.current.clear();
     setPhotos([]);
@@ -167,13 +167,14 @@ const App: React.FC = () => {
 
         // On its own: documents that cannot be read must not hold up or hide the photos.
         void documents.load();
+        const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
         const [photoResult, treeResult, suggestionResult, aiSettingsResult] = await Promise.allSettled([
           storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(), storageService.loadSharedAiSettings(),
         ]);
         if (version !== loadVersion.current) return;
         if (photoResult.status === 'fulfilled') {
           photosRef.current = photoResult.value;
-          photosLoaded.current = true;
+          loadedArchive.current = archive;
           committedPhotos.current = new Map(photoResult.value.map(photo => [photo.id, photo]));
           setPhotos(photoResult.value);
           void loadPhotoIndexes(version);
@@ -314,27 +315,13 @@ const App: React.FC = () => {
     }
   });
 
-  /** Resolves to whether the change is saved. */
-  const handlePhotoUpdate = async (updated: Photo): Promise<boolean> => {
-    if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return false;
+  const handlePhotoUpdate = async (updated: Photo) => {
+    if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
     const previous = photosRef.current.find(photo => photo.id === updated.id);
     const committedBaseline = committedPhotos.current.get(updated.id) || previous;
     const archiveVersion = loadVersion.current;
     if (previous && previous.originalUrl === updated.originalUrl) {
-      updated = { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex };
-      const metadataChanged = previous.dateOfPhoto !== updated.dateOfPhoto || previous.location !== updated.location;
-      const facesChanged = JSON.stringify(previous.faceTags) !== JSON.stringify(updated.faceTags) || JSON.stringify(previous.people) !== JSON.stringify(updated.people) || JSON.stringify(previous.personIds) !== JSON.stringify(updated.personIds);
-      if (updated.autoSuggestions && (metadataChanged || facesChanged)) updated.autoSuggestions = { ...updated.autoSuggestions,
-        ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false } : {}) };
-      if (metadataChanged && updated.aiMetadata) {
-        updated.aiMetadata = { ...updated.aiMetadata };
-        if (previous.dateOfPhoto !== updated.dateOfPhoto) delete updated.aiMetadata.dateOfPhoto;
-        if (previous.location !== updated.location) delete updated.aiMetadata.location;
-      }
-      if (previous.description !== updated.description && updated.aiMetadata?.description) {
-        updated.aiMetadata = { ...updated.aiMetadata };
-        delete updated.aiMetadata.description;
-      }
+      updated = asManualEdit(previous, { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex });
     }
     if (previous && displaySource(previous) !== displaySource(updated)) {
       updated = { ...updated, thumbnailUrl: undefined, thumbnailSource: undefined };
@@ -359,23 +346,54 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: false }));
         }
-        return true;
     } catch (e) {
         console.error("Failed to save update", e);
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: true }));
         }
-        return false;
     }
   };
 
-  // An AI result belongs to the photo it was ordered for, whatever is open when it arrives. The archive may
-  // have been loaded again meanwhile: in a folder every load gives the originals new addresses.
-  const handleAiResult = async (archive: string, source: Photo, change: (current: Photo) => Photo) => {
-    await archiveLoaded(archive, () => photosLoaded.current && !replacingPhotoIds.current.has(source.id));
-    const current = getCurrentPhoto(source.id);
-    if (!current || similaritySourceRevision(current) !== similaritySourceRevision(source)) throw new AiResultUnused('gone');
-    void alertIfUnsaved(source.fileName, handlePhotoUpdate(change(current)));
+  // An AI result can arrive much later. It goes into the photo it was ordered for as that is stored by then; what
+  // the family changed meanwhile, here or on another device, wins, and the result stays with the request.
+  const handleAiResult = async (archive: string, source: Photo, result: PhotoAiResult) => {
+    const typedHere = () => 'description' in result && (getCurrentPhoto(source.id) || source).description !== source.description;
+    const decide: PhotoResultDecision = (stored, images) => {
+      if (!stored) throw new AiResultUnused('gone');
+      if (similaritySourceRevision(stored) !== similaritySourceRevision(source)) throw new AiResultUnused('replaced');
+      if (!('description' in result)) {
+        if (storedAddress(stored.restoredUrl) !== storedAddress(source.restoredUrl)) throw new AiResultUnused('newer');
+        return { ...stored, ...images, isRestoring: false };
+      }
+      if (typedHere()) throw new AiResultUnused('edited here');
+      if (stored.description === result.description) return stored; // saved by an earlier attempt whose answer was lost
+      if ((stored.description || '') !== (source.description || '')) throw new AiResultUnused('edited');
+      return asManualEdit(stored, { ...stored, description: result.description,
+        location: (stored.location || '') === (source.location || '') ? result.location || stored.location : stored.location });
+    };
+    for (;;) {
+      await archiveLoaded(archive, () => loadedArchive.current === archive && !replacingPhotoIds.current.has(source.id));
+      try {
+        const changes = await storageService.saveAiResult(archive, source.id, 'restoredUrl' in result ? result.restoredUrl : null, decide);
+        if (loadedArchive.current !== archive) return; // it is loaded with the rest
+        const committed = committedPhotos.current.get(source.id);
+        if (committed) committedPhotos.current.set(source.id, applyPhotoChanges(committed, changes));
+        // Typed while the result was being written: that is saved next, on top of it.
+        const late = typedHere();
+        const merge = (photo: Photo) => photo.id === source.id ? applyPhotoChanges(photo, changes.filter(({ path: [field] }) =>
+          !(late && field === 'description') && !(field === 'location' && photo.location !== source.location))) : photo;
+        photosRef.current = photosRef.current.map(merge);
+        setPhotos(current => current.map(merge));
+        setSelectedPhoto(current => current && merge(current));
+        if (!changes.length) void refreshPhoto(source.id);
+        if (late) throw new AiResultUnused('edited here');
+        return;
+      } catch (error) {
+        if (error instanceof ArchiveNotOpenError) continue;
+        if (error instanceof AiResultUnused) void refreshPhoto(source.id);
+        throw error;
+      }
+    }
   };
 
   const handleFaceIndexSave = async (source: Photo, index: FaceRecognitionIndex | null) => {
