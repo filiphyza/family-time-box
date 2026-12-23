@@ -23,6 +23,7 @@ export const holdInput = (): (() => void) => {
 
 export const hasUnsavedWork = (): boolean => running.size + held.size + unsent.size > 0;
 
+const askFirst = (event: Event) => event.preventDefault();
 /**
  * An edit that is only on this page and can be saved only in the archive that is open, for the person who is signed
  * in. Closing the page asks as well. Returns the function that ends it.
@@ -30,14 +31,13 @@ export const hasUnsavedWork = (): boolean => running.size + held.size + unsent.s
 export const holdUnsent = (): (() => void) => {
   const entry = {};
   unsent.add(entry);
-  return () => { unsent.delete(entry); };
+  window.addEventListener('beforeunload', askFirst); // only while needed; adding it twice changes nothing
+  return () => { unsent.delete(entry); if (!unsent.size) window.removeEventListener('beforeunload', askFirst); };
 };
 export const hasUnsentWork = (): boolean => unsent.size > 0;
 
-let leaving = false;
-/** The user agreed to lose it, or it must not stay on the screen. */
-export const reloadPage = () => { leaving = true; window.location.reload(); };
-window.addEventListener('beforeunload', event => { if (unsent.size && !leaving) event.preventDefault(); });
+/** The user agreed to lose it, or it must not stay on the screen: does not ask. */
+export const reloadPage = () => { window.removeEventListener('beforeunload', askFirst); window.location.reload(); };
 
 /** Gives short saves up to two seconds to finish. */
 export const settleWork = async (): Promise<void> => {
