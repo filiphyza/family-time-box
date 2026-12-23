@@ -654,7 +654,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                     disabled={isRestoring}
                     type="button"
                     className={`flex w-full items-center justify-center gap-2 py-3 px-4 rounded-lg font-medium transition-all ${
-                        isRestoring 
+                        isRestoring
                         ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
                         : 'bg-sepia-600 text-on-oxblood hover:bg-sepia-500'
                     }`}

@@ -9,7 +9,7 @@ import { storageService } from './storageService';
  * Paid AI requests, kept outside the components: a view that is closed and opened again still knows that
  * its request runs, or why it failed. Every paid request starts here, so none runs twice for one target.
  */
-type Failure = (language: Language) => string;
+type Failure = Record<Language, string>; // as it was then: keys and settings may change later
 let requests: ReadonlyMap<string, 'running' | Failure> = new Map();
 const listeners = new Set<() => void>();
 const set = (target: string, state?: 'running' | Failure) => {
@@ -29,7 +29,7 @@ export const useAiRequests = () => {
   return {
     isRunning: (target: string) => current.get(target) === 'running',
     /** Why the last request for the target failed, until the next one starts. */
-    failure: (target: string, language: Language) => { const state = current.get(target); return typeof state === 'function' ? state(language) : null; },
+    failure: (target: string, language: Language) => { const state = current.get(target); return typeof state === 'object' ? state[language] : null; },
   };
 };
 
@@ -60,15 +60,16 @@ export const runAiRequest = async ({ target, name, work, explain }: AiRequest): 
     return true;
   } catch (error) {
     console.error('AI request failed', error);
-    const failure: Failure = language => {
+    const describeFailure = (language: Language) => {
       const t = translations[language];
       if (error instanceof AppPartError) return `${t.partFailed} ${t.partFailedHelp}`;
       if (!(error instanceof AiResultUnused)) return explain(error, language);
       return error.reason === 'edited' ? `${t.aiTextKept} ${error.text}` : error.reason === 'unsaved' ? t.photoSaveFailed : t.aiResultUnused;
     };
+    const failure: Failure = { en: describeFailure('en'), sk: describeFailure('sk') };
     set(target, failure);
     // Someone who typed a text of their own is not interrupted.
-    if (!(error instanceof AiResultUnused && error.reason === 'edited')) alertAbout(name, error, failure(currentLanguage()));
+    if (!(error instanceof AiResultUnused && error.reason === 'edited')) alertAbout(name, error, failure[currentLanguage()]);
     return false;
   }
 };
