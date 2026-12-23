@@ -29,12 +29,21 @@ const sameConfig = (one: object, other: object) => {
   return text(one) === text(other);
 };
 
+const isComplete = (config: FirebaseConfig) => Boolean(config.apiKey && config.projectId);
+
+/**
+ * A page runs one Firebase app, as Firebase keeps the sign-in and unsent changes under the name of the app.
+ * Another config needs a new page. Never true right after a reload, when no app runs yet.
+ */
+export const needsNewPage = (config: FirebaseConfig): boolean => {
+  const [running] = getApps();
+  return isComplete(config) && Boolean(running) && !sameConfig(running.options, config);
+};
+
 export const firebaseAppFor = (config: FirebaseConfig): FirebaseApp => {
-  if (!config.apiKey || !config.projectId) throw new Error('The Firebase configuration is incomplete.');
-  // One app per config, so that a changed one never opens the project of the one before. The first keeps the
-  // default name, under which the sign-in of earlier visits is saved.
-  const apps = getApps();
-  return apps.find(({ options }) => sameConfig(options, config)) ?? initializeApp(config, apps.length ? `archive ${apps.length}` : undefined);
+  if (!isComplete(config)) throw new Error('The Firebase configuration is incomplete.');
+  if (needsNewPage(config)) throw new Error('Another Firebase project is open on this page.');
+  return getApps()[0] ?? initializeApp(config);
 };
 
 /** Resolves once Firebase has restored any persisted session (null when signed out). */

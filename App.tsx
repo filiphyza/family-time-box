@@ -38,6 +38,7 @@ import { needsReview } from './utils/photoReview';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { trackWork } from './utils/unsavedWork';
+import { reloadApp } from './utils/lazyLoad';
 import { AiResultUnused, archiveLoaded } from './services/aiRequests';
 import { useUnsavedInput } from './hooks/useUnsavedInput';
 
@@ -52,6 +53,7 @@ const App: React.FC = () => {
   const [treeSuggestions, setTreeSuggestions] = useState<FamilyTreeSuggestion[]>([]);
   const [treeSaving, setTreeSaving] = useState(false);
   const loadVersion = useRef(0);
+  const openedArchive = useRef<string | null>(null); // the archive of the last load, whether or not it could be read
   const loadedArchive = useRef<string | null>(null); // where photosRef was read from; null while it is not all there
   const renderedArchiveVersion = loadVersion.current;
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -152,7 +154,18 @@ const App: React.FC = () => {
     try {
         const problem = storageService.openArchive();
         setArchiveProblem(problem);
-        if (problem) { setFsNeeded(false); setCloudGate(null); setCloudEmail(null); return; }
+        setLanguage(storageService.getSettings().language); // the settings may have been read again
+        const opened = storageService.archiveKey();
+        if (opened !== openedArchive.current) {
+          // Names, places and files of the archive before.
+          openedArchive.current = opened;
+          setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]);
+        }
+        if (problem) {
+          setFsNeeded(false); setCloudGate(null); setCloudEmail(null);
+          if (problem === 'reload') void reloadApp(storageService.getSettings().language);
+          return;
+        }
         // If filesystem, we might not be connected yet (e.g. reload)
         const settings = storageService.getSettings();
         if (settings.storageType === 'filesystem' && !await storageService.restoreFileSystem()) {
@@ -591,11 +604,9 @@ const App: React.FC = () => {
       if (!familyTree) return;
       await handleTreeSave(applyTreeSuggestions(familyTree, suggestions));
     }
-    const latest = await storageService.loadTreeSuggestions();
-    const done = new Set(suggestions.map(item => item.id));
-    const remaining = latest.suggestions.filter(item => !done.has(item.id));
-    await storageService.saveTreeSuggestions({ suggestions: remaining });
-    setTreeSuggestions(remaining);
+    const version = loadVersion.current;
+    const { suggestions: remaining } = await storageService.removeTreeSuggestions(suggestions.map(item => item.id));
+    if (version === loadVersion.current) setTreeSuggestions(remaining);
   });
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
@@ -702,7 +713,7 @@ const App: React.FC = () => {
   const photosUnavailable = (
     <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
       <p>{archiveProblem ? t.archiveNotOpened : t.photosLoadFailed}</p>
-      {archiveProblem && <p className="text-sm text-ink-soft">{archiveProblem === 'cloud' ? t.archiveCloudHelp : t.archiveSettingsHelp}</p>}
+      {archiveProblem && <p className="text-sm text-ink-soft">{t.archiveHelp[archiveProblem]}</p>}
       {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
       <button type="button" onClick={loadData} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
       {archiveProblem && <button type="button" onClick={() => setShowSettings(true)} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}

@@ -26,7 +26,7 @@ export const useDocuments = () => {
   const latest = useRef(documents);
   const version = useRef(0);
   const loadedArchive = useRef<string | null>(null); // where `latest` was read from; null while it is not all there
-  const dirty = useRef(new Map<string, ArchiveDocument>());
+  const dirty = useRef(new Map<string, { document: ArchiveDocument; archive: string | null }>());
   const saving = useRef(new Map<string, Promise<void>>());
   const importing = useRef(false);
 
@@ -66,10 +66,10 @@ export const useDocuments = () => {
     const run = async () => {
       await first?.();
       while (dirty.current.has(id)) {
-        const document = dirty.current.get(id)!;
+        const { document, archive } = dirty.current.get(id)!;
         dirty.current.delete(id);
         let failed = false;
-        try { await storageService.saveDocument(document); }
+        try { await storageService.saveDocument(document, archive); }
         catch (error) { console.error('Failed to save document', error); failed = true; }
         if (!dirty.current.has(id)) setSaveErrors(current => ({ ...current, [id]: failed }));
       }
@@ -84,7 +84,7 @@ export const useDocuments = () => {
     const next = change(current);
     if (next === current) return;
     show(latest.current.map(document => document.id === id ? next : document));
-    dirty.current.set(id, next);
+    dirty.current.set(id, { document: next, archive: loadedArchive.current });
     flush(id);
   }, [get]);
 
@@ -164,7 +164,7 @@ export const useDocuments = () => {
         }, change).then(images => {
           show(latest.current.map(document => document.id === id ? change(document, images) : document));
           const typed = dirty.current.has(id) && get(id);
-          if (typed) dirty.current.set(id, typed);
+          if (typed) dirty.current.set(id, { document: typed, archive });
           resolve();
         }).catch(reject)));
       } catch (error) { if (!(error instanceof ArchiveNotOpenError)) throw error; }

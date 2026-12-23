@@ -6,9 +6,9 @@ import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '.
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
 import { correspondentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
-import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
+import { BrowserDocumentBackend, CloudDocumentBackend, DocumentsNotHereError, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
-import { firebaseAppFor, hostedFirebaseConfig, isHosted, currentFirebaseUser } from './firebaseApp';
+import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser } from './firebaseApp';
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
@@ -70,8 +70,8 @@ interface StorageAdapter {
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
 
-/** Why no archive is open: the saved settings do not say which one, or the cloud configuration cannot be used. */
-export type ArchiveProblem = 'settings' | 'cloud';
+/** Why no archive is open: the saved settings do not say which one, the cloud configuration cannot be used, or it needs a reload of the page. */
+export type ArchiveProblem = 'settings' | 'cloud' | 'reload';
 
 /** The archive that is open now is not the one the work belongs to. Nothing was written. */
 export class ArchiveNotOpenError extends Error {}
@@ -514,7 +514,8 @@ class CloudStorageAdapter implements StorageAdapter {
       this.storage = getStorage(app);
       this.initialized = true;
     } catch (e) {
-      console.error("Firebase init failed:", e);
+      // Not the message: it can quote the configuration.
+      console.error('Firebase init failed:', (e as { code?: string }).code || (e as Error).name);
       throw e;
     }
   }
@@ -813,8 +814,17 @@ class StorageService {
   public loadDocuments(): Promise<ArchiveDocument[]> { return this.withDocuments(store => store.load()); }
   /** Only after the user chose it: an empty list in place of a lost one. */
   public replaceLostDocuments(): Promise<void> { return this.withDocuments(store => store.replaceLost()); }
-  /** Creates the document, or saves what changed since it was last saved. Its page images are stored first. */
-  public saveDocument(document: ArchiveDocument): Promise<void> { return this.withDocuments(store => store.save(document)); }
+  /**
+   * Creates the document, or saves what changed since it was last saved. Its page images are stored first.
+   * `archive`: the one it was read from. Nothing is saved when another one is open by now.
+   */
+  public saveDocument(document: ArchiveDocument, archive?: string | null): Promise<void> {
+    return this.withDocuments(store => {
+      const open = this.archiveKey();
+      if (archive && open && open !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      return store.save(document);
+    });
+  }
   public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
 
   /** Stores the images of a new page; the page joins the document once the document is saved with it. */
@@ -890,7 +900,8 @@ class StorageService {
       const known = ['local', 'cloud', 'filesystem'].includes(settings.storageType!);
       return { ...settings, language: language(settings.language), storageType: known ? settings.storageType : undefined };
     } catch (error) {
-      console.error('The saved settings could not be read.', error);
+      // Not the message: it quotes the saved text.
+      console.error('The saved settings could not be read:', (error as Error).name);
       return { language: 'en' };
     }
   }
@@ -902,6 +913,7 @@ class StorageService {
       case 'filesystem': return this.fileSystemAdapter;
       case 'cloud': {
         const firebaseConfig = this.cloudConfig();
+        if (this.needsReload(this.settings)) return new UnopenedArchive('reload');
         try { if (firebaseConfig) return new CloudStorageAdapter(firebaseConfig); } catch { /* the adapter reported it */ }
         return new UnopenedArchive('cloud');
       }
@@ -909,8 +921,19 @@ class StorageService {
     }
   }
 
-  /** Tries again to open an archive that could not be opened. Returns what is still wrong, or null when one is open. */
+  /** Whether these settings name a cloud project that this page cannot open, because it has opened another one. */
+  public needsReload(settings: AppSettings): boolean {
+    const config = settings.storageType === 'cloud' ? this.cloudConfig(settings) : null;
+    return !!config && needsNewPage(config);
+  }
+
+  private opening = 0; // the archive may also be opened again by someone else, or not at all
+  /**
+   * Before every load. Tries again to open an archive that could not be opened, and ends what was loaded for the page
+   * apart from the photos. Returns what is still wrong, or null when an archive is open.
+   */
   public openArchive(): ArchiveProblem | null {
+    ++this.opening;
     if (this.adapter instanceof UnopenedArchive) {
       ++this.recognitionGeneration;
       this.settings = this.loadSettings(); // may have been repaired in another tab
@@ -920,8 +943,8 @@ class StorageService {
   }
 
   /** Config saved in Settings, otherwise the one built into the hosted site. */
-  public cloudConfig(): FirebaseConfig | null {
-    const own = this.settings.firebaseConfig;
+  public cloudConfig(settings = this.settings): FirebaseConfig | null {
+    const own = settings.firebaseConfig;
     // A form saved empty does not count, but one with a mistake must not open the other archive.
     return own && Object.values(own).some(Boolean) ? own : hostedFirebaseConfig;
   }
@@ -953,11 +976,17 @@ class StorageService {
   }
 
   public saveSettings(settings: AppSettings): void {
+    if (!settings.storageType) {
+      // No storage was chosen here, but maybe in another tab meanwhile: then only the language may be new.
+      const saved = this.loadSettings();
+      if (saved.storageType) settings = settings.language === this.settings.language ? saved : { ...saved, language: settings.language };
+    }
     const storageChanged = this.settings.storageType !== settings.storageType ||
       JSON.stringify(this.settings.firebaseConfig || null) !== JSON.stringify(settings.firebaseConfig || null);
-    const unreadable = this.settings.storageType ? null : localStorage.getItem(SETTINGS_KEY);
+    const unreadable = this.settings.storageType || this.loadSettings().storageType ? null : localStorage.getItem(SETTINGS_KEY);
     if (unreadable !== null && localStorage.getItem(UNREADABLE_SETTINGS_KEY) === null) localStorage.setItem(UNREADABLE_SETTINGS_KEY, unreadable);
-    // First, as it can fail: the settings would then name another archive than the one that is open.
+    if (!storageChanged) this.settings = settings; // holds for this visit even if it cannot be saved
+    // Before anything changes, as it can fail: the settings would then name another archive than the one that is open.
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     this.settings = settings;
     // A language preference does not change archive ownership or invalidate a scan.
@@ -1046,16 +1075,21 @@ class StorageService {
   /** Loads the AI keys and choices shared through the archive; without a cloud archive there are none. */
   public async loadSharedAiSettings(): Promise<void> {
     const adapter = this.adapter;
-    setSharedAiSettings(null);
     if (!adapter.loadSharedAiSettings) return;
-    const settings = await adapter.loadSharedAiSettings();
-    if (adapter === this.adapter) setSharedAiSettings(settings);
+    const isOpen = this.openCheck();
+    setSharedAiSettings(await adapter.loadSharedAiSettings(), isOpen);
   }
 
   public async saveSharedAiSettings(value: SharedAiSettings): Promise<void> {
     if (!this.adapter.saveSharedAiSettings) throw new Error('This archive has no shared settings.');
+    const isOpen = this.openCheck();
     await this.adapter.saveSharedAiSettings(value);
-    setSharedAiSettings(parseSharedAiSettings(value));
+    setSharedAiSettings(parseSharedAiSettings(value), isOpen);
+  }
+
+  private openCheck(): () => boolean {
+    const { adapter, opening } = this;
+    return () => adapter === this.adapter && opening === this.opening;
   }
 
   public async loadTreeSuggestions(): Promise<FamilyTreeSuggestions> {
@@ -1067,6 +1101,19 @@ class StorageService {
     const adapter = this.adapter;
     const write = this.writeQueue.then(() => adapter.saveTreeSuggestions(validateTreeSuggestions(value)));
     this.writeQueue = write.catch(() => {});
+    return write;
+  }
+
+  /** Takes the suggestions that were dealt with out of the archive that is open now, and returns the rest. */
+  public async removeTreeSuggestions(ids: string[]): Promise<FamilyTreeSuggestions> {
+    const adapter = this.adapter;
+    const write = this.writeQueue.then(async () => {
+      const { suggestions } = await adapter.loadTreeSuggestions();
+      const rest = validateTreeSuggestions({ suggestions: suggestions.filter(item => !ids.includes(item.id)) });
+      await adapter.saveTreeSuggestions(rest);
+      return rest;
+    });
+    this.writeQueue = write.then(() => {}, () => {});
     return write;
   }
 
@@ -1091,7 +1138,10 @@ class StorageService {
     // Without them, the names in the documents would silently stay the old ones.
     if (!documents.loaded) {
       try { await documents.load(); }
-      catch (error) { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); }
+      catch (error) {
+        // Offline, an archive without documents has nothing on the device either.
+        if (!(error instanceof DocumentsNotHereError && error.knownEmpty)) { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); }
+      }
     }
     const originalDocuments = documents.current();
     const photos = await adapter.loadPhotos();

@@ -570,10 +570,11 @@ for (const kind of ['photo', 'document']) {
       await expect(editor.getByRole('button', { name: 'Save the result', exact: true })).toHaveCount(left);
     }
     await expect(description(editor)).toHaveValue('Paid for.');
+    // The button goes as soon as saving starts.
+    await expect.poll(() => page.evaluate(async () => (await import('/utils/unsavedWork.ts')).hasUnsavedWork())).toBe(false);
     const record = await browserRecord(page, kind);
     expect(record.description).toBe('Paid for.');
     expect((kind === 'photo' ? record : record.pages[0]).restoredUrl).toBeTruthy();
     expect(paid).toHaveLength(2);
-    expect(await page.evaluate(async () => (await import('/utils/unsavedWork.ts')).hasUnsavedWork())).toBe(false);
   });
 }

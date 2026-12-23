@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useReducer, useState } from 'react';
 import { X, Globe, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
 import { DEFAULT_SLIDE_SECONDS } from './Slideshow';
 import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
@@ -7,6 +7,7 @@ import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
+import { reloadApp } from '../utils/lazyLoad';
 import { aiKeySource, getAiKey, getEnteredAiKey, getSharedAiSettings, setBrowserAiKey, type AiKeyName, type SharedAiSettings } from '../services/aiKeys';
 import { hostedFirebaseConfig } from '../services/firebaseApp';
 import { GEMINI_MODELS } from '../services/geminiModels.mjs';
@@ -123,16 +124,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
   const keyField = { busy: savingAi, onSave: saveAiKey, t };
   const apiKeyPresent = aiKeySource('gemini') !== 'none';
 
-  const [restorationProvider, setRestorationProviderState] = useState<RestorationProvider>(getRestorationProvider());
+  // Read on every render: the choice may belong to an archive that is no longer the open one.
+  const [, providerChanged] = useReducer((count: number) => count + 1, 0);
+  const restorationProvider = getRestorationProvider();
   const chooseRestorationProvider = async (provider: RestorationProvider) => {
     if (getSharedAiSettings() && !await shareAiSettings({ restorationProvider: provider })) return;
-    setRestorationProvider(provider); setRestorationProviderState(provider);
+    setRestorationProvider(provider); providerChanged();
   };
 
-  const [captionProvider, setCaptionProviderState] = useState<CaptionProvider>(getCaptionProvider());
+  const captionProvider = getCaptionProvider();
   const chooseCaptionProvider = async (provider: CaptionProvider) => {
     if (getSharedAiSettings() && !await shareAiSettings({ captionProvider: provider })) return;
-    setCaptionProvider(provider); setCaptionProviderState(provider);
+    setCaptionProvider(provider); providerChanged();
   };
 
   // Shown once: in the first block whose chosen provider is Gemini.
@@ -142,7 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
     <a href="https://aistudio.google.com/usage" target="_blank" rel="noreferrer" className="inline-block text-xs text-sepia-400 underline">{t.apiUsageLink}</a>
   </>);
 
-  const handleSaveSettings = () => {
+  const handleSaveSettings = async () => {
     try {
       let parsedConfig: FirebaseConfig | undefined = undefined;
       
@@ -156,6 +159,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
         firebaseConfig: parsedConfig
       };
 
+      if (storageService.needsReload(newSettings)) {
+        // Asks first when something is not saved yet; then nothing changes unless the user agrees.
+        await reloadApp(currentLanguage, () => storageService.saveSettings(newSettings));
+        return;
+      }
       storageService.saveSettings(newSettings);
       setSettings(newSettings);
       
@@ -342,49 +350,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
               <div className="space-y-6">
                  
                  <div className="space-y-3">
-                    <div className="flex items-center gap-2 text-slate-300 font-medium">
-                        <Database size={18} className="text-sepia-400" />
+                    <div id="storage-type-title" className="flex items-center gap-2 text-slate-300 font-medium">
+                        <Database size={18} className="text-sepia-400" aria-hidden="true" />
                         {t.storageType}
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <div 
-                            onClick={() => setSettings({...settings, storageType: 'local'})}
-                            className={`p-3 rounded-xl border cursor-pointer transition-all ${settings.storageType === 'local' ? 'bg-sepia-900/20 border-sepia-500 ring-1 ring-sepia-500' : 'bg-slate-800 border-slate-700 hover:bg-slate-750'}`}
-                        >
-                            <div className="flex items-center gap-2 mb-2">
-                                <HardDrive size={20} className={settings.storageType === 'local' ? 'text-sepia-400' : 'text-slate-400'} />
-                                <span className="font-semibold text-white text-sm">{t.localStorage}</span>
-                            </div>
-                            <p className="text-[10px] text-slate-400 leading-relaxed">
-                                {t.localStorageDesc}
-                            </p>
-                        </div>
-
-                        <div 
-                            onClick={() => setSettings({...settings, storageType: 'cloud'})}
-                            className={`p-3 rounded-xl border cursor-pointer transition-all ${settings.storageType === 'cloud' ? 'bg-sepia-900/20 border-sepia-500 ring-1 ring-sepia-500' : 'bg-slate-800 border-slate-700 hover:bg-slate-750'}`}
-                        >
-                            <div className="flex items-center gap-2 mb-2">
-                                <Cloud size={20} className={settings.storageType === 'cloud' ? 'text-sepia-400' : 'text-slate-400'} />
-                                <span className="font-semibold text-white text-sm">{t.cloudStorage}</span>
-                            </div>
-                            <p className="text-[10px] text-slate-400 leading-relaxed">
-                                {t.cloudStorageDesc}
-                            </p>
-                        </div>
-                        
-                        <div 
-                            onClick={() => setSettings({...settings, storageType: 'filesystem'})}
-                            className={`p-3 rounded-xl border cursor-pointer transition-all ${settings.storageType === 'filesystem' ? 'bg-sepia-900/20 border-sepia-500 ring-1 ring-sepia-500' : 'bg-slate-800 border-slate-700 hover:bg-slate-750'}`}
-                        >
-                            <div className="flex items-center gap-2 mb-2">
-                                <FolderOpen size={20} className={settings.storageType === 'filesystem' ? 'text-sepia-400' : 'text-slate-400'} />
-                                <span className="font-semibold text-white text-sm">Local Native</span>
-                            </div>
-                            <p className="text-[10px] text-slate-400 leading-relaxed">
-                                {t.filesystemStorageDesc}
-                            </p>
-                        </div>
+                    <div role="radiogroup" aria-labelledby="storage-type-title" className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {([
+                          { type: 'local', name: t.localStorage, help: t.localStorageDesc, Icon: HardDrive },
+                          { type: 'cloud', name: t.cloudStorage, help: t.cloudStorageDesc, Icon: Cloud },
+                          { type: 'filesystem', name: 'Local Native', help: t.filesystemStorageDesc, Icon: FolderOpen },
+                        ] as const).map(({ type, name, help, Icon }) => (
+                          <label key={type} className={`p-3 rounded-xl border cursor-pointer transition-all has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-oxblood ${settings.storageType === type ? 'bg-sepia-900/20 border-sepia-500 ring-1 ring-sepia-500' : 'bg-slate-800 border-slate-700 hover:bg-slate-750'}`}>
+                            <input type="radio" name="storageType" value={type} aria-label={name} aria-describedby={`storage-${type}-help`} className="sr-only"
+                              checked={settings.storageType === type} onChange={() => setSettings({ ...settings, storageType: type })} />
+                            <span className="flex items-center gap-2 mb-2">
+                                <Icon size={20} className={settings.storageType === type ? 'text-sepia-400' : 'text-slate-400'} aria-hidden="true" />
+                                <span className="font-semibold text-white text-sm">{name}</span>
+                            </span>
+                            <span id={`storage-${type}-help`} className="block text-[10px] text-slate-400 leading-relaxed">{help}</span>
+                          </label>
+                        ))}
                     </div>
                  </div>
 
@@ -422,7 +407,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                              </a>
                         </div>
                         <textarea
-                            value={fbConfig}
+                            value={fbConfig} aria-label={t.firebaseConfig}
                             onChange={(e) => setFbConfig(e.target.value)}
                             className="w-full h-48 bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-300 focus:ring-2 focus:ring-sepia-500 focus:outline-none"
                             placeholder='{ "apiKey": "...", ... }'

@@ -33,10 +33,12 @@ export const setBrowserAiKey = (name: AiKeyName, key: string): void => {
   else localStorage.removeItem(BROWSER_KEYS[name]);
 };
 
-let shared: SharedAiSettings | null = null;
+let loaded: { value: SharedAiSettings; isOpen: () => boolean } | null = null;
 /** What the archive's devices share; null while there is no signed-in cloud archive. */
-export const getSharedAiSettings = (): SharedAiSettings | null => shared;
-export const setSharedAiSettings = (value: SharedAiSettings | null): void => { shared = value; };
+export const getSharedAiSettings = (): SharedAiSettings | null => loaded?.isOpen() ? loaded.value : null;
+/** `isOpen`: whether the archive they came from is still the open one. They count only that long. */
+export const setSharedAiSettings = (value: SharedAiSettings, isOpen: () => boolean): void => { if (isOpen()) loaded = { value, isOpen }; };
+const sharedKey = (name: AiKeyName) => getSharedAiSettings()?.keys[name];
 
 /** Reads a stored settings record, ignoring anything unexpected. */
 export const parseSharedAiSettings = (value: unknown): SharedAiSettings => {
@@ -51,7 +53,7 @@ export const parseSharedAiSettings = (value: unknown): SharedAiSettings => {
 };
 
 export const aiKeySource = (name: AiKeyName): AiKeySource =>
-  shared?.keys[name] ? 'shared' : browserKey(name) ? 'browser' : buildKey(name) ? 'build' : 'none';
-export const getAiKey = (name: AiKeyName): string => shared?.keys[name] || browserKey(name) || buildKey(name);
+  sharedKey(name) ? 'shared' : browserKey(name) ? 'browser' : buildKey(name) ? 'build' : 'none';
+export const getAiKey = (name: AiKeyName): string => sharedKey(name) || browserKey(name) || buildKey(name);
 /** What the Settings field shows: a key that was entered there, not one from the build. */
-export const getEnteredAiKey = (name: AiKeyName): string => shared?.keys[name] || browserKey(name);
+export const getEnteredAiKey = (name: AiKeyName): string => sharedKey(name) || browserKey(name);
