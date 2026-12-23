@@ -8,7 +8,7 @@ const en = {
   dropDesc: 'Files added together become the pages of one document, in the order of their names. You can reorder them afterwards. Supported formats: JPG, PNG, WEBP, TIFF (all pages of a TIFF are used).',
   adding: 'Adding the pages…', back: 'Back to documents',
   search: 'Search documents, people, places...', loading: 'Loading documents…', none: 'No documents found.',
-  loadFailed: 'The documents could not be loaded. Check archive access and try again.',
+  loadFailed: 'The documents could not be loaded. Check archive access and try again. If that does not help in a folder archive, ancestry_documents.json is damaged or missing: put it back from a backup.',
   loadDenied: 'The cloud archive does not allow documents yet. Its owner needs to publish the updated Firebase rules (see FIREBASE_HOSTING.md).',
   retry: 'Try again',
   importErrors: {
@@ -46,7 +46,7 @@ const sk: typeof en = {
   dropDesc: 'Súbory pridané naraz sa stanú stranami jedného dokumentu v poradí podľa názvov. Poradie môžete neskôr zmeniť. Podporované formáty: JPG, PNG, WEBP, TIFF (z TIFF sa použijú všetky strany).',
   adding: 'Pridávajú sa strany…', back: 'Späť na dokumenty',
   search: 'Hľadať dokumenty, ľudí, miesta...', loading: 'Načítavajú sa dokumenty…', none: 'Nenašli sa žiadne dokumenty.',
-  loadFailed: 'Dokumenty sa nepodarilo načítať. Skontrolujte prístup k archívu a skúste to znova.',
+  loadFailed: 'Dokumenty sa nepodarilo načítať. Skontrolujte prístup k archívu a skúste to znova. Ak to pri archíve v priečinku nepomôže, súbor ancestry_documents.json je poškodený alebo chýba: obnovte ho zo zálohy.',
   loadDenied: 'Cloudový archív zatiaľ nepovoľuje dokumenty. Jeho správca musí zverejniť aktualizované pravidlá Firebase (pozri FIREBASE_HOSTING.md).',
   retry: 'Skúsiť znova',
   importErrors: {

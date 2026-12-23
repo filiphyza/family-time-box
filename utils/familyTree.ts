@@ -2,7 +2,7 @@ import type { FamilyTreeData, FamilyTreeFamily } from '../types';
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren';
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
   invalidName: 'Enter a person name.',
@@ -18,6 +18,7 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   cycle: 'A person cannot be their own ancestor or marry their ancestor.',
   parentConflict: 'This person already belongs to another pair of parents.',
   generationConflict: 'This relationship would place a person in conflicting generations.',
+  notLoaded: 'The family tree file was missing when the archive was opened and is there now. Nothing was saved.',
   invalidTree: 'The saved family tree could not be read. Your existing data has been preserved.',
 };
 

@@ -96,6 +96,7 @@ const App: React.FC = () => {
   const [fsNeeded, setFsNeeded] = useState(false);
   // Cloud archive access: sign-in is required, and the rules may still refuse the account.
   const [cloudGate, setCloudGate] = useState<null | 'signin' | 'denied'>(null);
+  const [photoLoadError, setPhotoLoadError] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [signInError, setSignInError] = useState(false);
   const archiveBlocked = fsNeeded || cloudGate !== null;
@@ -142,6 +143,7 @@ const App: React.FC = () => {
     replacingPhotoIds.current.clear();
     setIsLoading(true);
     setIndexesLoading(false);
+    setPhotoLoadError(false);
     setFamilyTree(null);
     setTreeLoadError(false);
     setTreeSuggestions([]);
@@ -187,6 +189,7 @@ const App: React.FC = () => {
         else {
           setPhotos([]); console.error('Failed to load photos', photoResult.reason);
           if (isPermissionDenied(photoResult.reason)) setCloudGate('denied');
+          else setPhotoLoadError(true); // must not look like an empty archive
         }
         if (treeResult.status === 'fulfilled') setFamilyTree(treeResult.value);
         else { setTreeLoadError(true); console.error('Failed to load family tree', treeResult.reason); }
@@ -197,6 +200,7 @@ const App: React.FC = () => {
         else console.error('Failed to load family tree suggestions', suggestionResult.reason);
     } catch (e) {
         console.error("Failed to load photos", e);
+        if (version === loadVersion.current) setPhotoLoadError(true);
     } finally {
         if (version === loadVersion.current) setIsLoading(false);
     }
@@ -691,6 +695,14 @@ const App: React.FC = () => {
   }, [filteredPhotos, familyTree, directory, t]);
 
 
+  const photosUnavailable = (
+    <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
+      <p>{t.photosLoadFailed}</p>
+      {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
+      <button type="button" onClick={loadData} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
+    </div>
+  );
+
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
   const pageTabs = [
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
@@ -806,7 +818,7 @@ const App: React.FC = () => {
               <h1 className="text-3xl font-bold text-white">{t.uploadTitle}</h1>
               <p className="text-slate-400">{t.uploadDesc}</p>
             </div>
-            <UploadZone onFileSelect={handleFileUpload} language={language} disabled={isLoading || archiveBlocked} progress={uploadProgress} />
+            {photoLoadError ? photosUnavailable : <UploadZone onFileSelect={handleFileUpload} language={language} disabled={isLoading || archiveBlocked} progress={uploadProgress} />}
           </div>
         ) : (
           <div className="rk-gallery">
@@ -820,7 +832,7 @@ const App: React.FC = () => {
               <div className="rk-titleblock">
                 <div className="rk-title-line">
                   <h1>{t.gallery}</h1>
-                  {galleryMeta && !galleryLoading && <span className="rk-title-meta">{galleryMeta}</span>}
+                  {galleryMeta && !galleryLoading && !photoLoadError && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
               </div>
               {/* Review: like Play, it goes through the photos the filters show */}
@@ -836,7 +848,7 @@ const App: React.FC = () => {
 
             <div className="pt-6 sm:pt-8">
             {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
-            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : !archiveBlocked && filteredPhotos.length === 0 ? (
+            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : photoLoadError ? photosUnavailable : !archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
                     <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
@@ -939,7 +951,7 @@ const App: React.FC = () => {
           directory={directory} language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
-        waitingForArchive={isLoading || indexesLoading || archiveBlocked} onClose={() => setShowJobs(false)} />}
+        waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}
     </div>
   );
 };

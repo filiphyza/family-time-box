@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { collection, deleteDoc, deleteField, doc, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, DocumentPage } from '../types';
+import { ArchiveFile, hasImage, writeFile } from './archiveFolder';
 
 /**
  * Where documents are kept. Unlike photos, page images are stored on their own and a record holds
@@ -51,6 +52,9 @@ export class DocumentStore {
   private saved = new Map<string, { document: ArchiveDocument; record: ArchiveDocument }>();
   private references = new Map<string, string>(); // browser address to stored reference
 
+  /** False until a load succeeded: an empty list then says nothing about the archive. */
+  loaded = false;
+
   constructor(private backend: DocumentBackend) {}
 
   current(): ArchiveDocument[] { return [...this.saved.values()].map(entry => entry.document); }
@@ -90,6 +94,7 @@ export class DocumentStore {
       }));
       this.saved.set(record.id, { document: { ...record, pages }, record });
     }
+    this.loaded = true;
     return this.current();
   }
 
@@ -232,50 +237,34 @@ export class BrowserDocumentBackend implements DocumentBackend {
 const DOCUMENTS_FILENAME = 'ancestry_documents.json';
 
 export class FolderDocumentBackend implements DocumentBackend {
+  private file = new ArchiveFile(DOCUMENTS_FILENAME, () => this.folders().root, () => hasImage(this.folders().images, name => name.startsWith('document_')));
+
   constructor(private folders: () => { root: FileSystemDirectoryHandle; images: FileSystemDirectoryHandle }) {}
 
-  async loadRecords(): Promise<ArchiveDocument[]> {
-    let handle: FileSystemFileHandle;
-    try { handle = await this.folders().root.getFileHandle(DOCUMENTS_FILENAME); }
-    catch (error) {
-      if ((error as DOMException)?.name === 'NotFoundError') return [];
-      throw error;
-    }
-    // A damaged file is an error, not permission to overwrite it.
-    const records = JSON.parse(await (await handle.getFile()).text());
-    if (!Array.isArray(records)) throw new Error('The documents file is damaged.');
-    return records;
-  }
-  private async write(records: ArchiveDocument[]) {
-    await this.writeFile(await this.folders().root.getFileHandle(DOCUMENTS_FILENAME, { create: true }), JSON.stringify(records, null, 2));
-  }
-  private async writeFile(handle: FileSystemFileHandle, content: string | Blob) {
-    const writer = await handle.createWritable();
-    try { await writer.write(content); await writer.close(); }
-    catch (error) { try { await writer.abort(); } catch {} throw error; }
-  }
+  loadRecords(): Promise<ArchiveDocument[]> { return this.file.list(); }
   async imageUrl(reference: string) {
     return URL.createObjectURL(await (await this.folders().images.getFileHandle(reference.split('/').pop()!)).getFile());
   }
   async putImage(documentId: string, name: string, image: Blob) {
+    await this.file.list(true);
     const filename = `document_${documentId}_${name}.${extensionOf(image.type)}`;
-    await this.writeFile(await this.folders().images.getFileHandle(filename, { create: true }), image);
+    await writeFile(await this.folders().images.getFileHandle(filename, { create: true }), image);
     return `images/${filename}`;
   }
-  async createRecord(record: ArchiveDocument) { await this.write([record, ...await this.loadRecords()]); }
+  async createRecord(record: ArchiveDocument) { await this.file.write([record, ...await this.loadRecords()]); }
   async updateRecord(id: string, changes: Partial<ArchiveDocument>) {
     const records = await this.loadRecords();
     if (!records.some(record => record.id === id)) throw new Error(MISSING);
-    await this.write(records.map(record => record.id === id ? applyChanges(record, changes) : record));
+    await this.file.write(records.map(record => record.id === id ? applyChanges(record, changes) : record));
   }
   async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument) {
     const records = await this.loadRecords();
     const before = records.find(record => record.id === id);
     const after = change(before);
-    await this.write(records.map(record => record.id === id ? after : record));
+    await this.file.write(records.map(record => record.id === id ? after : record));
     return { before: before!, after };
   }
-  async deleteRecord(id: string) { await this.write((await this.loadRecords()).filter(record => record.id !== id)); }
+  async deleteRecord(id: string) { await this.file.write((await this.loadRecords()).filter(record => record.id !== id)); }
   async deleteImages() { /* Files in the family's own folder are kept, as with photos. */ }
 }
 
