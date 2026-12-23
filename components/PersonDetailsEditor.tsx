@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Pencil, Save, Trash2, Info, Sparkles, X } from 'lucide-react';
 import type { FamilyTreePerson, Language } from '../types';
 import { getPersonLocations, type FamilyTreePersonDetails } from '../utils/familyTree';
@@ -12,13 +12,14 @@ const personError = (error: unknown, language: Language) => {
   return code && t.treeErrors[code] || t.treeSaveFailed;
 };
 
-interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onSave: (details: FamilyTreePersonDetails) => Promise<void> }
-export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameInfo, language, disabled, onSave }) => {
+interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; onSave: (details: FamilyTreePersonDetails) => Promise<void> }
+export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameInfo, language, disabled, onEditing, onSave }) => {
   const t = translations[language];
   const descriptionHelpId = useId();
   const descriptionPrivacyId = useId();
   const descriptionPrivacyNotice = <p id={descriptionPrivacyId} className="ft-description-name-privacy" role="note"><Info size={16} aria-hidden="true" /><span><strong>{t.treeDescriptionNamePrivacyTitle}.</strong> {t.treeDescriptionNamePrivacy}</span></p>;
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditingState] = useState(false);
+  const setEditing = (next: boolean) => { setEditingState(next); onEditing(next); };
   const [firstName, setFirstName] = useState(() => getPersonNameParts(person).firstName);
   const [lastName, setLastName] = useState(() => getPersonNameParts(person).lastName);
   const [maidenName, setMaidenName] = useState(person.maidenName || '');
@@ -32,6 +33,7 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
   const [living, setLiving] = useState(Boolean(person.living));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => () => onEditing(false), []); // another person was chosen
   const lock = useRef(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);

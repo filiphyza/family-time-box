@@ -1,8 +1,9 @@
 import type { Firestore } from 'firebase/firestore';
 import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
-import type { ArchiveDocument, DocumentPage } from '../types';
+import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
+import { sameValue } from '../utils/photoChanges';
 import { signedInUser } from './firebaseApp';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
@@ -10,15 +11,15 @@ import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolde
 interface Written { before: ArchiveDocument; after: ArchiveDocument }
 
 /** No answer from the server. Nothing waits anywhere: whoever has the edit keeps it and tries again. */
-export class NotSentError extends Error {
+export class NotSentError<Stored = ArchiveDocument> extends Error {
   /** `seen`: the write was sent and may have gone through. It was made in this record; trying again has to pass it on. */
-  constructor(readonly seen?: ArchiveDocument, cause?: unknown) { super('The archive did not answer.', { cause }); }
+  constructor(readonly seen?: Stored, cause?: unknown) { super('The archive did not answer.', { cause }); }
 }
 /** The answer was no, and it will be no again. */
-export class EditRefusedError extends Error {
+export class EditRefusedError<Stored = ArchiveDocument> extends Error {
   /** The document with the pages and people the archive has instead, if it could be read. */
   saved?: ArchiveDocument;
-  constructor(readonly stored?: ArchiveDocument, cause?: unknown) { super('The archive refused the change.', { cause }); }
+  constructor(readonly stored?: Stored, cause?: unknown) { super('The archive refused the change.', { cause }); }
 }
 
 /**
@@ -49,9 +50,9 @@ export interface DocumentBackend {
   deleteImages(documentId: string, references: string[] | 'all'): Promise<void>;
 }
 
-/** The server could not be asked, and this device has no documents. `knownEmpty`: there were none when it last answered. */
+/** The server could not be asked, and this device has no documents. */
 export class DocumentsNotHereError extends Error {
-  constructor(readonly knownEmpty: boolean) { super('The documents could not be read from the server.'); }
+  constructor() { super('The documents could not be read from the server.'); }
 }
 
 const MISSING = 'This document is no longer in the archive.';
@@ -79,9 +80,6 @@ export class DocumentStore {
   // `record` is what the archive holds. Browser addresses change with every load, so only records are compared.
   private saved = new Map<string, { document: ArchiveDocument; record: ArchiveDocument }>();
   private references = new Map<string, string>(); // browser address to stored reference
-
-  /** False until a load succeeded: an empty list then says nothing about the archive. */
-  loaded = false;
 
   constructor(private backend: DocumentBackend) {}
 
@@ -127,7 +125,6 @@ export class DocumentStore {
       const pages = await this.openPages(record.pages || []);
       this.saved.set(record.id, { document: { ...record, pages }, record });
     }
-    this.loaded = true;
     return this.current();
   }
 
@@ -200,6 +197,25 @@ export class DocumentStore {
     const known = this.saved.get(id);
     if (known) this.saved.set(id, { document: change(known.document, images), record: change(known.record, references) });
     await this.cleanUp(id, droppedImages(written));
+  }
+
+  /** Every stored record, whatever this device has read before. */
+  records(): Promise<ArchiveDocument[]> { return this.backend.loadRecords(); }
+  /** Changes the people of a record as it is stored now. One that was deleted is left out. */
+  async changePeople(id: string, change: (record: ArchiveDocument) => ArchiveDocument): Promise<void> {
+    const nothing = new Error('Nothing to change.');
+    try {
+      await this.backend.changeRecord(id, stored => {
+        const next = stored && change(stored);
+        if (!next || sameValue(next, stored)) throw nothing;
+        return next;
+      });
+    } catch (error) { if (error !== nothing) throw error; }
+  }
+
+  /** The records have this change of the people already; the copies kept here follow. */
+  relinked(relink: (document: ArchiveDocument) => ArchiveDocument): void {
+    for (const [id, { document, record }] of this.saved) this.saved.set(id, { document: relink(document), record: relink(record) });
   }
 
   async delete(id: string): Promise<void> {
@@ -320,28 +336,39 @@ export class FolderDocumentBackend implements DocumentBackend {
 
 // --- Cloud (Firebase) ---
 
-const NO_DOCUMENTS_KEY = 'ancestry-lens-no-documents'; // the project whose server last answered that it has none
-
 // Another device was faster: the write certainly did not happen.
 const CONFLICT = ['aborted', 'failed-precondition', 'already-exists'];
 const NO_ANSWER = ['unavailable', 'deadline-exceeded', 'cancelled', 'internal', 'unknown', 'resource-exhausted', 'unauthenticated'];
 
+/**
+ * Makes an edit that has to see what is stored, in a transaction. Firestore queues none of those: without an answer it
+ * fails with NotSentError, and with EditRefusedError when it will never go through. `attempt` makes one try, and reports
+ * what is stored and whether it is about to change it. `waits`: whether an error only means that it is too early.
+ */
+export const sendEdit = async <Stored, Result>(attempt: (report: (stored: Stored, writes: boolean) => void) => Promise<Result>, waits: (error: unknown) => Promise<boolean> = async () => false): Promise<Result> => {
+  for (let tries = 5; ; tries--) {
+    let sent = false, now: Stored | undefined;
+    try { return await attempt((stored, writes) => { now = stored; sent = writes; }); }
+    catch (error) {
+      if (error instanceof NotSentError || error instanceof EditRefusedError) throw error;
+      const { code = '' } = error as { code?: string };
+      if (NO_ANSWER.includes(code)) throw new NotSentError(sent ? now : undefined, error);
+      if (await waits(error)) throw new NotSentError(undefined, error);
+      if (!CONFLICT.includes(code)) throw new EditRefusedError(now, error);
+      if (!tries) throw new NotSentError(undefined, error);
+      await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 300));
+    }
+  }
+};
+
 export class CloudDocumentBackend implements DocumentBackend {
   constructor(private db: Firestore, private storage: FirebaseStorage) {}
-
-  private get project() { return this.db.app.options.projectId!; }
-  private wasEmpty(): boolean { try { return localStorage.getItem(NO_DOCUMENTS_KEY) === this.project; } catch { return false; } }
-  private rememberEmpty(empty: boolean) {
-    try { if (empty) localStorage.setItem(NO_DOCUMENTS_KEY, this.project); else if (this.wasEmpty()) localStorage.removeItem(NO_DOCUMENTS_KEY); }
-    catch { /* storage blocked or full: then it is not known */ }
-  }
 
   async loadRecords() {
     this.reader = signedInUser();
     const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
     // Offline, nothing on this device does not mean that the archive has none.
-    if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError(this.wasEmpty());
-    if (!metadata.fromCache) this.rememberEmpty(!docs.length);
+    if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError();
     return docs.map(snapshot => snapshot.data() as ArchiveDocument);
   }
   async imageUrl(reference: string) { return reference; }
@@ -350,7 +377,7 @@ export class CloudDocumentBackend implements DocumentBackend {
     await uploadBytes(file, image, { contentType: image.type });
     return getDownloadURL(file);
   }
-  async createRecord(record: ArchiveDocument) { this.rememberEmpty(false); await setDoc(doc(this.db, 'documents', record.id), record); }
+  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), record); }
   private fields(changes: Record<string, unknown>) {
     return Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value]));
   }
@@ -365,29 +392,18 @@ export class CloudDocumentBackend implements DocumentBackend {
   async editRecord(id: string, edit: DocumentEdit, again?: ArchiveDocument) {
     if (signedInUser() !== this.reader) throw new NotSentError();
     if (!edit.lists.length) { await updateDoc(doc(this.db, 'documents', id), this.fields(edit.fields)); return; }
-    for (let tries = 5; ; tries--) {
-      let sent = false, now: ArchiveDocument | undefined;
-      try {
-        return await this.changeRecord(id, stored => {
-          if (signedInUser() !== this.reader) throw new NotSentError();
-          now = stored;
-          const after = editing(edit)(stored);
-          sent = Object.keys(changedFields(stored!, after)).length > 0;
-          // The first try did not arrive, or someone undid it since. Nobody can tell, so it is made again only where that does no harm.
-          if (again && sent && !canRepeat(edit, again, stored!)) throw new EditRefusedError(stored);
-          return after;
-        }, 1);
-      } catch (error) {
-        if (error instanceof NotSentError || error instanceof EditRefusedError) throw error;
-        const { code = '', message } = error as { code?: string; message?: string };
-        if (NO_ANSWER.includes(code)) throw new NotSentError(sent ? now : undefined, error);
-        // A new document may itself still wait in Firestore's queue.
-        if (message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false)) throw new NotSentError(undefined, error);
-        if (!CONFLICT.includes(code)) throw new EditRefusedError(now, error);
-        if (!tries) throw new NotSentError(undefined, error);
-        await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 300));
-      }
-    }
+    return sendEdit<ArchiveDocument | undefined, Written>(report => this.changeRecord(id, stored => {
+      if (signedInUser() !== this.reader) throw new NotSentError();
+      report(stored, false);
+      const after = editing(edit)(stored);
+      const writes = Object.keys(changedFields(stored!, after)).length > 0;
+      report(stored, writes);
+      // The first try did not arrive, or someone undid it since. Nobody can tell, so it is made again only where that does no harm.
+      if (again && writes && !canRepeat(edit, again, stored!)) throw new EditRefusedError(stored);
+      return after;
+    }, 1),
+    // A new document may itself still wait in Firestore's queue.
+    async error => (error as Error).message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false));
   }
 
   // A transaction reads from the server and is written only if the record is still the same. Offline it fails; nothing is queued.

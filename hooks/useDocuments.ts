@@ -6,10 +6,11 @@ import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
 import { applyDocumentEdit, documentEdit, lostChange, withListsOf, type LostChange } from '../utils/documentChanges';
-import { correspondentRelinker } from '../utils/personDirectory';
+import { documentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
 import { holdUnsent, trackWork } from '../utils/unsavedWork';
 import { EditRefusedError, NotSentError, type ResultChange } from '../services/documentStorage';
+import { SLOW_MS, useRetry } from './useRetry';
 import type { UploadProgress } from '../components/UploadZone';
 
 export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full' | 'denied' | 'storage' | 'app' }
@@ -23,8 +24,6 @@ export interface SaveProblems { failed?: boolean; waiting?: boolean }
 export interface LostEdit extends LostChange { key: string; documentId: string; name: string }
 export const documentTitle = (document: ArchiveDocument): string => document.name?.trim() || document.description.trim().slice(0, 80) || document.pages[0]?.fileName || '';
 
-const RETRY_MS = 2000, RETRY_MAX_MS = 15_000;
-const SLOW_MS = 3000; // a save that takes longer is shown as waiting
 /** What was edited in `mine` since `from`, made in `onto`. */
 const rebase = (from: ArchiveDocument, mine: ArchiveDocument, onto: ArchiveDocument) => {
   const edit = documentEdit(from, mine);
@@ -51,7 +50,6 @@ export const useDocuments = () => {
   /** Edits of lists that were sent, but nobody knows whether they arrived. `seen` is the stored record they were made in. */
   const uncertain = useRef(new Map<string, { document: ArchiveDocument; seen: ArchiveDocument }>());
   const holds = useRef(new Map<string, () => void>()); // for every document whose edits are not all in the archive
-  const retry = useRef<{ timer?: number; delay: number }>({ delay: RETRY_MS });
   const busyLoading = useRef(false);
   const importing = useRef(false);
 
@@ -184,35 +182,23 @@ export const useDocuments = () => {
         if (problems.waiting) unsent.current.set(id, { document: mine, archive });
         else unsent.current.delete(id);
         if (dirty.current.has(id)) continue;
-        if (problems.waiting) retryLater();
-        else if (!problems.failed) { release(id); retry.current.delay = RETRY_MS; }
+        if (problems.waiting) retry.later();
+        else if (!problems.failed) { release(id); retry.reset(); }
       }
       saving.current.delete(id);
     };
     saving.current.set(id, trackWork(run));
   };
 
-  const retryNow = () => {
-    clearTimeout(retry.current.timer);
-    retry.current.timer = undefined;
+  const retry = useRetry(() => {
     if (!unsent.current.size) return;
     // What is being loaded may be older than what would be saved now.
-    if (busyLoading.current) { retryLater(); return; }
+    if (busyLoading.current) { retry.later(); return; }
     for (const [id, { document, archive }] of unsent.current) {
       if (!dirty.current.has(id)) dirty.current.set(id, { document: get(id) ?? document, archive });
       flush(id);
     }
-  };
-  const retryLater = () => {
-    if (retry.current.timer) return;
-    retry.current.timer = window.setTimeout(retryNow, retry.current.delay);
-    retry.current.delay = Math.min(retry.current.delay * 2, RETRY_MAX_MS);
-  };
-  useEffect(() => {
-    const online = () => { retry.current.delay = RETRY_MS; retryNow(); };
-    window.addEventListener('online', online);
-    return () => { window.removeEventListener('online', online); clearTimeout(retry.current.timer); retry.current.timer = undefined; };
-  }, []);
+  });
 
   const update = useCallback((id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
     const current = get(id);
@@ -322,8 +308,7 @@ export const useDocuments = () => {
 
   /** Storage already updated the senders and recipients after a family tree change; show the same. */
   const relink = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
-    const person = correspondentRelinker(previous, next);
-    const relinked = (document: ArchiveDocument) => ({ ...document, senders: document.senders.map(person), recipients: document.recipients.map(person) });
+    const relinked = documentRelinker(previous, next);
     for (const id of committed.current.keys()) changeCopies(id, relinked);
     show(latest.current.map(relinked));
   };

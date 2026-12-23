@@ -1,6 +1,7 @@
-import type { Correspondent, FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
+import type { ArchiveDocument, Correspondent, FaceTag, FamilyTreeData, FamilyTreePerson, Language, Photo, PhotoDescriptionPerson } from '../types';
 import { getFamilyMaidenNames, getPhotoDescriptionPeople, hasKnownYear, isUnconfirmedPerson, normalizePersonName, personLabel, personNameKey } from './people';
 export { isUnconfirmedPerson } from './people';
+import { sameValue } from './photoChanges';
 import { getFamilyRelationshipLabels } from './familyRelationships';
 
 /**
@@ -241,8 +242,7 @@ export const resolveCorrespondent = (entry: Correspondent, index: PeopleIndex): 
   return person ? { key: idKey(person.id), name: person.name, personId: person.id } : { key: nameKey(entry.name), name: entry.name };
 };
 
-/** After the family tree changed, keeps senders and recipients pointing at the same people. */
-export const correspondentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
+const correspondentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
   const before = indexPeople(previous);
   const relink = relinker(previous, next);
   return (entry: Correspondent): Correspondent => {
@@ -253,6 +253,55 @@ export const correspondentRelinker = (previous: FamilyTreePerson[], next: Family
     return { ...rest, name: current, ...(next.some(person => person.id === personId) ? { personId } : {}) };
   };
 };
+/** After the family tree changed, keeps the senders and recipients of a document pointing at the same people. */
+export const documentRelinker = (previous: FamilyTreePerson[], next: FamilyTreePerson[]) => {
+  const person = correspondentRelinker(previous, next);
+  return (document: ArchiveDocument): ArchiveDocument => ({ ...document, senders: (document.senders || []).map(person), recipients: (document.recipients || []).map(person) });
+};
+
+export type PhotoPeople = Pick<Photo, 'id' | 'people' | 'faceTags' | 'personIds' | 'unconfirmed'>;
+/** A photo with its people changed; the same object when nothing did. */
+export const withPeople = (photo: Photo, change: (photo: PhotoPeople) => PhotoPeople): Photo => {
+  const { id, people, faceTags, personIds, unconfirmed } = photo;
+  const old: PhotoPeople = { id, people, faceTags, ...(personIds ? { personIds } : {}), ...(unconfirmed ? { unconfirmed } : {}) }, next = change(old);
+  if (sameValue(old, next)) return photo;
+  const { personIds: _, unconfirmed: __, ...rest } = photo;
+  return { ...rest, ...next };
+};
+
+/** A record before and after names were changed in it. */
+export interface Renamed<R> { before: R; after: R }
+
+// `written` is what a rename saved, `target` what should be there instead. What others changed in `stored` since stays.
+const takeBackItems = <T>(stored: T[], written: T[], target: T[]): T[] => {
+  const has = (list: T[], item: T) => list.some(other => sameValue(other, item));
+  const gone = written.filter(item => !has(target, item)), back = target.filter(item => !has(written, item));
+  // Someone who was taken off meanwhile stays off.
+  if (gone.length === back.length) return unique(stored.map(item => back[gone.findIndex(other => sameValue(other, item))] ?? item));
+  // Two people who had got the same name, or an id that was added.
+  if (gone.length && !stored.some(item => has(gone, item))) return stored;
+  return unique([...stored.filter(item => !has(gone, item)), ...back]);
+};
+const unique = <T>(items: T[]): T[] => items.filter((item, position) => items.findIndex(other => sameValue(other, item)) === position);
+const takeBackNames = <T extends { id?: string; name: string; personId?: string }>(stored: T[], written: T[], target: T[]): T[] => stored.map(item => {
+  const { name, personId } = target[written.findIndex(other => other.id === item.id && other.name === item.name && other.personId === item.personId)] ?? item;
+  const { personId: _, ...rest } = item;
+  return { ...rest, name, ...(personId ? { personId } : {}) } as T;
+});
+
+/** Undoes a rename on a photo as it is stored now. */
+export const takeBackPhotoNames = (stored: PhotoPeople, written: PhotoPeople, target: PhotoPeople): PhotoPeople => {
+  if (sameValue(stored, written)) return target;
+  const personIds = takeBackItems(stored.personIds || [], written.personIds || [], target.personIds || []);
+  const unsure = takeBackItems(stored.unconfirmed?.people || [], written.unconfirmed?.people || [], target.unconfirmed?.people || []);
+  const { personIds: _, ...rest } = stored;
+  return { ...rest, people: takeBackItems(stored.people || [], written.people || [], target.people || []),
+    faceTags: takeBackNames(stored.faceTags || [], written.faceTags || [], target.faceTags || []),
+    ...(personIds.length || target.personIds ? { personIds } : {}), ...(stored.unconfirmed?.people ? { unconfirmed: { ...stored.unconfirmed, people: unsure } } : {}) };
+};
+/** Undoes a rename in a document as it is stored now. */
+export const takeBackDocumentNames = (stored: ArchiveDocument, written: ArchiveDocument, target: ArchiveDocument): ArchiveDocument => ({ ...stored,
+  senders: takeBackNames(stored.senders || [], written.senders || [], target.senders || []), recipients: takeBackNames(stored.recipients || [], written.recipients || [], target.recipients || []) });
 
 /**
  * Face tags and wording for an AI caption: each person's own preferred name. Two people with one

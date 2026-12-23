@@ -60,6 +60,8 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
       }
       records[id] = record;
     }
+    // At once: a change that nobody read yet would otherwise get the same time as the next one.
+    for (const { update, delete: removed } of list) if (update || removed) updateTime(update?.name || removed);
     return null;
   };
   await context.route(url => url.hostname !== '127.0.0.1' && url.protocol.startsWith('http'), async route => {
@@ -98,7 +100,7 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
       const error = commit(list);
       if (!error && list.length) server.commits.push(userOf((await request.allHeaders()).authorization));
       if (lose) return route.abort();
-      return error ? json({ error }, error.code) : json({ writeResults: list.map(() => ({ updateTime: stamp(archive.count + 1) })), commitTime: stamp(archive.count + 1) });
+      return error ? json({ error }, error.code) : json({ writeResults: list.map(() => ({ updateTime: stamp(archive.count) })), commitTime: stamp(archive.count) });
     }
     if (request.postData()) server.sent.push(`${decodeURIComponent(url.search)} ${decodeURIComponent(request.postData().replaceAll('+', ' '))}`);
     const writing = writes && url.pathname.includes('/Write/');
@@ -114,7 +116,7 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
         const put = change => channel.queue.push([channel.next++, [change]]);
         if (writing && (message.database || message.writes)) {
           const error = message.writes && commit(message.writes);
-          const commitTime = stamp(archive.count + 1);
+          const commitTime = stamp(archive.count);
           put(error ? { error } : { streamId: '1', streamToken: 'AA==', ...(message.writes ? { writeResults: message.writes.map(() => ({ updateTime: commitTime })), commitTime } : {}) });
           channel.wake();
           continue;

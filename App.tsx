@@ -1,7 +1,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FamilyTreeSuggestion, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
-import { applyTreeSuggestions } from './utils/treeSuggestions';
+import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
 import { DocumentsView, FamilyTree } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
@@ -26,6 +25,7 @@ import { collectArchiveLocations } from './utils/locations';
 import { emptyFilters, filterArchive, yearSpan } from './utils/archiveFilters';
 import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
+import { useFamilyTree } from './hooks/useFamilyTree';
 import { displaySource } from './utils/thumbnails';
 import { comparePhotoDates } from './utils/photoDates';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
@@ -46,12 +46,11 @@ import { useUnsavedInput } from './hooks/useUnsavedInput';
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
 const App: React.FC = () => {
-  const [familyTree, setFamilyTree] = useState<FamilyTreeData | null>(null);
+  const tree = useFamilyTree((before, after) => showStoredTree(before, after));
+  const familyTree = tree.stored;
   const familyTreeRef = useRef(familyTree);
   familyTreeRef.current = familyTree;
   const [treeLoadError, setTreeLoadError] = useState(false);
-  const [treeSuggestions, setTreeSuggestions] = useState<FamilyTreeSuggestion[]>([]);
-  const [treeSaving, setTreeSaving] = useState(false);
   const loadVersion = useRef(0);
   const openedArchive = useRef<string | null>(null); // the archive of the last load, whether or not it could be read
   const loadedArchive = useRef<string | null>(null); // where photosRef was read from; null while it is not all there
@@ -151,9 +150,8 @@ const App: React.FC = () => {
     setIsLoading(true);
     setIndexesLoading(false);
     setPhotoLoadError(false);
-    setFamilyTree(null);
+    tree.reset();
     setTreeLoadError(false);
-    setTreeSuggestions([]);
     documents.reset();
     try {
         const problem = storageService.openArchive();
@@ -213,13 +211,12 @@ const App: React.FC = () => {
           if (isPermissionDenied(photoResult.reason)) setCloudGate('denied');
           else setPhotoLoadError(true); // must not look like an empty archive
         }
-        if (treeResult.status === 'fulfilled') setFamilyTree(treeResult.value);
+        // Suggestions are optional: failing to read them must not hide the tree.
+        if (treeResult.status === 'fulfilled') tree.loaded(treeResult.value, suggestionResult.status === 'fulfilled' ? suggestionResult.value.suggestions : null, archive);
         else { setTreeLoadError(true); console.error('Failed to load family tree', treeResult.reason); }
         // Without the shared AI keys everything but captions and restoration still works.
         if (aiSettingsResult.status === 'rejected') console.error('Failed to load the shared AI settings', aiSettingsResult.reason);
-        // Suggestions are optional: failing to read them must not hide the tree.
-        if (suggestionResult.status === 'fulfilled') setTreeSuggestions(suggestionResult.value.suggestions);
-        else console.error('Failed to load family tree suggestions', suggestionResult.reason);
+        if (suggestionResult.status === 'rejected') console.error('Failed to load family tree suggestions', suggestionResult.reason);
     } catch (e) {
         console.error("Failed to load photos", e);
         if (version === loadVersion.current) setPhotoLoadError(true);
@@ -592,42 +589,26 @@ const App: React.FC = () => {
   useEffect(() => { if (openPhotoId) void refreshPhoto(openPhotoId); }, [openPhotoId]);
 
   // Storage updated the photos of renamed people and of names that became shared; show the same here.
-  const saveTree = async (next: FamilyTreeData, save: () => Promise<void>) => {
-    const previous = familyTree?.people || [];
-    setTreeSaving(true);
-    try {
-      await trackWork(save);
-      const relink = relinker(previous, next.people);
-      if (relink.needed) {
-        photosRef.current = photosRef.current.map(relink);
-        for (const [id, photo] of committedPhotos.current) committedPhotos.current.set(id, relink(photo));
-        setPhotos(current => current.map(relink));
-        setSelectedPhoto(current => current && relink(current));
-      }
-      documents.relink(previous, next.people);
-      const relinkFilters = (current: FilterState) => {
-        const people = [...new Set(current.people.map(key => relinkPersonKey(key, previous, next.people)))];
-        return people.length === current.people.length && people.every((key, position) => key === current.people[position]) ? current : { ...current, people };
-      };
-      setFilters(relinkFilters);
-      setDocumentFilters(relinkFilters);
-      setFamilyTree(next);
-    } finally { setTreeSaving(false); }
-  };
-  const handleTreeSave = (next: FamilyTreeData) => saveTree(next, () => storageService.saveFamilyTree(next));
-  const handlePersonSave = (next: FamilyTreeData, personId: string) => saveTree(next, () => storageService.savePersonDetails(next, personId));
-
-  // Confirming applies the suggestion like a manual edit; either way it then leaves the queue.
-  // Several at once are saved as one change: a new person together with the relatives that build on them.
-  const handleTreeSuggestion = (suggestions: FamilyTreeSuggestion[], confirm: boolean) => trackWork(async () => {
-    if (confirm) {
-      if (!familyTree) return;
-      await handleTreeSave(applyTreeSuggestions(familyTree, suggestions));
+  const showStoredTree = ({ people: previous }: FamilyTreeData, { people: next }: FamilyTreeData) => {
+    const relink = relinker(previous, next);
+    if (relink.needed) {
+      photosRef.current = photosRef.current.map(relink);
+      for (const [id, photo] of committedPhotos.current) committedPhotos.current.set(id, relink(photo));
+      setPhotos(current => current.map(relink));
+      setSelectedPhoto(current => current && relink(current));
     }
-    const version = loadVersion.current;
-    const { suggestions: remaining } = await storageService.removeTreeSuggestions(suggestions.map(item => item.id));
-    if (version === loadVersion.current) setTreeSuggestions(remaining);
-  });
+    documents.relink(previous, next);
+    const relinkFilters = (current: FilterState) => {
+      const people = [...new Set(current.people.map(key => relinkPersonKey(key, previous, next)))];
+      return people.length === current.people.length && people.every((key, position) => key === current.people[position]) ? current : { ...current, people };
+    };
+    setFilters(relinkFilters);
+    setDocumentFilters(relinkFilters);
+  };
+  // With edits that are not stored yet, the tree is ahead of the names on the photos.
+  const treeDirectory = useMemo(() => tree.shown && familyTree && tree.shown !== familyTree
+    ? createPeopleDirectory(tree.shown, photos.map(relinker(familyTree.people, tree.shown.people)), language, documents.people.map(entry => resolveCorrespondent(entry, directory.index))) : directory,
+  [tree.shown, familyTree, photos, language, documents.people, directory]);
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
   const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
@@ -701,7 +682,7 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !treeSaving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
@@ -771,12 +752,12 @@ const App: React.FC = () => {
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
               active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
-            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || treeSaving}>
+            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
             {cloudEmail && (
               <button type="button" onClick={handleSignOut} className={iconButton}
-                title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress || documents.progress) || treeSaving}>
+                title={`${t.signOut} (${cloudEmail})`} aria-label={`${t.signOut} (${cloudEmail})`} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
                 <LogOut size={20} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )}
@@ -843,8 +824,8 @@ const App: React.FC = () => {
               <p>{t.treeLoadFailed}</p>
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
-          ) : familyTree ? (
-            <FamilyTree tree={familyTree} directory={directory} photos={photos} language={language} onSave={handleTreeSave} onPersonSave={handlePersonSave} suggestions={treeSuggestions} onSuggestion={handleTreeSuggestion} />
+          ) : tree.shown ? (
+            <FamilyTree tree={tree.shown} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
           !archiveBlocked && <DocumentsView api={documents} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}

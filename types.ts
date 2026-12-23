@@ -211,6 +211,12 @@ export interface FamilyTreeSuggestions {
   suggestions: FamilyTreeSuggestion[];
 }
 
+/** The tree with what waits to be confirmed. The two are stored apart, but can be changed in one step. */
+export interface FamilyTreeArchive {
+  tree: FamilyTreeData;
+  suggestions: FamilyTreeSuggestion[];
+}
+
 export interface PhotoDescriptionPerson {
   name: string;
   descriptionName: string;

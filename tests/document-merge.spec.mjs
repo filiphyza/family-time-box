@@ -278,7 +278,8 @@ test.describe('in the app', () => {
     await act(two, 'add', 'letter', 'B');
     expect(await one.evaluate(async tree => {
       const { storageService } = await import('/services/storageService.ts');
-      storageService.adapter.saveFamilyTree = async () => { throw new Error('Full'); };
+      const { adapter } = storageService, { changeTree } = adapter;
+      adapter.changeTree = (parts, change) => changeTree.call(adapter, parts, stored => { change(stored); throw new Error('Full'); });
       return storageService.saveFamilyTree({ ...tree, people: [{ id: 'a', name: 'Renamed' }] }).then(() => 'saved', error => error.message);
     }, TREE)).toBe('Full');
     const { records } = await stored();
