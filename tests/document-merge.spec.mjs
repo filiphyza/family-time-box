@@ -357,12 +357,14 @@ test.describe('in the app, in the cloud', () => {
     await expectImages(archive);
   });
 
-  test('left offline all the same: what was typed first is kept, moved pages are as stored, and nothing is sent later', async () => {
+  for (const first of ['text', 'pages']) test(`left offline all the same, ${first} first: what was typed is kept, moved pages are as stored, and nothing else is sent later`, async () => {
     const { one, server, names, move, description, waiting, letter, pages } = archive;
     server.online = false;
-    await description.fill('Typed offline');
+    if (first === 'text') await description.fill('Typed offline');
     await move(1);
     await expect(waiting).toBeVisible();
+    if (first === 'pages') await description.fill('Typed offline');
+    await one.waitForTimeout(500);
     await one.reload();
     await openLetter(one);
     expect(await names()).toBe('1 2 3');
