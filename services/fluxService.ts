@@ -13,30 +13,32 @@ export const isFalConfigured = (): boolean => Boolean(getApiKey());
 // The SDK is loaded with the first request; until then only its types are used.
 const loadSdk = loadOnDemand(async () => { const { createFalClient } = await import('@fal-ai/client'); return createFalClient; });
 
-const SUBMIT_TIMEOUT = 3 * 60_000; // includes the upload of the scan
-const READ_TIMEOUT = 60_000;
-const JOB_TIMEOUT = 10 * 60_000;
-const POLL_INTERVAL = 1000;
+const SUBMIT_PATIENCE = 15 * 60; // seconds; the upload of the scan shows no progress
+const READ_PATIENCE = 60; // seconds without any data
 const READ_ATTEMPTS = 5;
+// How often a job may answer "not finished yet", one second apart. A count, not a time: a laptop that
+// wakes up after hours asks again at once, and only a fresh answer can end the wait.
+const STATUS_ANSWERS = 600;
 
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 /** fal.ai may have done, and charged for, a job whose result we do not have. (Not `cause`: the SDK reads that to decide on a retry.) */
 const unknownOutcome = (cause?: unknown) => Object.assign(new Error('fal.ai may have accepted and charged this restoration, but its result did not arrive.'), { unknownOutcome: true, reason: cause });
 
-/** fetch with a time limit that also covers reading the body. */
-const fetchWithin = async (ms: number, input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+/**
+ * fetch, body included, that gives up after so many seconds without data. The seconds are counted one by
+ * one, so time asleep counts as one second at most.
+ */
+const fetchPatiently = async (seconds: number, input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const limit = new AbortController();
-  const stop = () => limit.abort();
-  const timer = setTimeout(stop, ms);
-  init.signal?.addEventListener('abort', stop);
-  if (init.signal?.aborted) stop();
+  let quiet = 0;
+  const timer = setInterval(() => { if (++quiet >= seconds) limit.abort(); }, 1000);
   try {
     const response = await fetch(input, { ...init, signal: limit.signal });
-    return new Response(await response.blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
-  } finally {
-    clearTimeout(timer);
-    init.signal?.removeEventListener('abort', stop);
-  }
+    const body = response.body?.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(chunk, controller) { quiet = 0; controller.enqueue(chunk); },
+    }));
+    return new Response(await new Response(body).blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally { clearInterval(timer); }
 };
 
 /**
@@ -45,16 +47,16 @@ const fetchWithin = async (ms: number, input: RequestInfo | URL, init: RequestIn
  * below the SDK: only one request that is not a GET ever leaves. Its failure is thrown as an error that the
  * SDK does not take for a network problem.
  */
-const submitOnlyOnce = (): typeof fetch => {
+export const submitOnlyOnce = (): typeof fetch => {
   let submitted = false;
   return async (input, init) => {
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    if (method.toUpperCase() === 'GET') return fetchWithin(READ_TIMEOUT, input, init);
+    if (method.toUpperCase() === 'GET') return fetchPatiently(READ_PATIENCE, input, init);
     if (submitted) throw unknownOutcome();
     submitted = true;
     let response: Response;
     try {
-      response = await fetchWithin(SUBMIT_TIMEOUT, input, init);
+      response = await fetchPatiently(SUBMIT_PATIENCE, input, init);
       // Without its number an accepted job cannot be found again.
       if (response.ok && !(await response.clone().json()).request_id) throw new Error('No request_id');
     } catch (error) { throw unknownOutcome(error); }
@@ -70,15 +72,18 @@ const createClient = async (): Promise<FalClient> => {
   return (await loadSdk())({ credentials, fetch: submitOnlyOnce() });
 };
 
-/** Reads about an accepted job. That is free, and giving up loses a paid result: a failure is tried again. */
-const readPatiently = async <T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+/**
+ * Reads about an accepted job. That is free, and giving up loses a paid result: a failure is tried again.
+ * `read` throws for an answer that cannot be used. `verdict`: the one status that is an answer about the photo.
+ */
+const readPatiently = async <T>(read: () => Promise<T>, verdict?: number): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try { return await read(); }
     catch (error) {
       const { status = 0 } = error as { status?: number };
-      if (status === 422) throw error; // the model's own answer: it cannot use this photo
-      const refused = status >= 400 && status < 500 && ![404, 408, 429].includes(status);
-      if (refused || signal.aborted || attempt === READ_ATTEMPTS) throw unknownOutcome(error);
+      if (status && status === verdict) throw error;
+      const refused = status >= 400 && status < 500 && ![404, 408, 422, 429].includes(status);
+      if (refused || attempt === READ_ATTEMPTS) throw unknownOutcome(error);
       await sleep(1000 * 2 ** attempt);
     }
   }
@@ -101,9 +106,10 @@ export const closestAspectRatio = (width: number, height: number): AspectRatio =
 
 const toDataUrl = async (url: string, contentType?: string): Promise<string> => {
   if (url.startsWith('data:')) return url;
-  const response = await fetchWithin(READ_TIMEOUT, url);
+  const response = await fetchPatiently(READ_PATIENCE, url);
   if (!response.ok) throw Object.assign(new Error('Could not download the restored photo.'), { status: response.status });
   const blob = await response.blob();
+  if (!blob.size || /^(text\/|application\/(json|xml))/.test(blob.type)) throw new Error('The restored photo is not an image.');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   for (let offset = 0; offset < bytes.length; offset += 32768) {
@@ -130,32 +136,33 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
     },
   });
   // From here on the job exists: whatever fails, it is asked for again and never submitted again.
-  const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), JOB_TIMEOUT);
-  const { signal } = deadline;
-  const job = { requestId, abortSignal: signal };
-  try {
-    while ((await readPatiently(() => fal.queue.status(FLUX_MODELS.restoration, job), signal)).status !== 'COMPLETED') await sleep(POLL_INTERVAL);
-    const { data: output } = await readPatiently(() => fal.queue.result(FLUX_MODELS.restoration, job), signal);
-    if (output.has_nsfw_concepts?.[0]) {
-      throw Object.assign(new Error('FLUX Kontext blocked this photo with its safety filter.'), { blocked: true });
-    }
-    const restored = output.images?.[0];
-    if (!restored?.url) throw new Error('FLUX Kontext returned no restored image. Please try again.');
-    return await readPatiently(() => toDataUrl(restored.url, restored.content_type), signal);
-  } finally { clearTimeout(timer); }
+  const job = { requestId };
+  const isFinished = async () => (await fal.queue.status(FLUX_MODELS.restoration, job)).status === 'COMPLETED';
+  for (let answers = 1; !await readPatiently(isFinished); answers++) {
+    if (answers === STATUS_ANSWERS) throw unknownOutcome();
+    await sleep(1000);
+  }
+  const restored = await readPatiently(async () => {
+    const output = (await fal.queue.result(FLUX_MODELS.restoration, job)).data;
+    if (output?.has_nsfw_concepts?.[0]) return null;
+    const file = output?.images?.[0];
+    if (!/^(data:image\/|https:)/.test(file?.url ?? '')) throw new Error('FLUX Kontext returned no restored image.');
+    return file;
+  }, 422);
+  if (!restored) throw Object.assign(new Error('FLUX Kontext blocked this photo with its safety filter.'), { blocked: true });
+  return readPatiently(() => toDataUrl(restored.url, restored.content_type));
 };
 
 export const getFluxErrorMessage = (error: unknown, language: Language): string => {
+  if ((error as { unknownOutcome?: boolean } | null)?.unknownOutcome) return language === 'sk'
+    ? 'fal.ai nevrátilo výsledok. Obnova však mohla byť prijatá a účtovaná. Skôr než to skúsite znova, skontrolujte spotrebu (Usage) na fal.ai.'
+    : 'fal.ai did not return a result. The restoration may still have been accepted and charged. Check your usage on fal.ai before trying again.';
   if (!isFalConfigured()) return language === 'sk'
     ? 'Chýba fal.ai API kľúč. Pridajte ho v Nastaveniach > Všeobecné.'
     : 'fal.ai API key is missing. Add it in Settings > General.';
   if ((error as { blocked?: boolean } | null)?.blocked) return language === 'sk'
     ? 'Bezpečnostný filter FLUX Kontext túto fotografiu zablokoval. Skúste Gemini.'
     : 'FLUX Kontext\'s safety filter blocked this photo. Try Gemini instead.';
-  if ((error as { unknownOutcome?: boolean } | null)?.unknownOutcome) return language === 'sk'
-    ? 'fal.ai nevrátilo výsledok. Obnova však mohla byť prijatá a účtovaná. Skôr než to skúsite znova, skontrolujte spotrebu (Usage) na fal.ai.'
-    : 'fal.ai did not return a result. The restoration may still have been accepted and charged. Check your usage on fal.ai before trying again.';
   const status = (error as { status?: number } | null)?.status;
   if (status === 401 || status === 403) return language === 'sk'
     ? 'fal.ai odmietlo prístup. Skontrolujte API kľúč na fal.ai.'

@@ -68,10 +68,6 @@ try {
   assert.match(provider.getRestorationErrorMessage(blocked, 'en'), /safety filter/);
   console.log('PASS: a safety-filtered result is reported instead of saved.');
 
-  output = { images: [], has_nsfw_concepts: [], seed: 1, prompt: '', timings: {} };
-  await assert.rejects(flux.restorePhoto(input), /no restored image/);
-  console.log('PASS: an empty result cannot overwrite the photo.');
-
   requests.length = 0;
   submitStatus = 401;
   const denied = await flux.restorePhoto(input).catch(error => error);
@@ -87,18 +83,41 @@ try {
   const image = () => new Response('restored', { headers: { 'Content-Type': 'image/jpeg' } });
   const lost = message => { throw new TypeError(message); };
   const silence = request => new Promise((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason)));
-  /** Runs one restoration with a clock 1000 times as fast. */
+  /** Replaces the timers by a clock that jumps to the next one whenever the code has nothing else to do. */
+  const jumpingClock = () => {
+    const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, clearTimeout: globalThis.clearTimeout, clearInterval: globalThis.clearInterval };
+    const timers = new Map();
+    let now = 0;
+    let id = 0;
+    let running = true;
+    const add = every => (callback, ms = 0, ...rest) => { timers.set(++id, { at: now + ms, run: () => callback(...rest), every: every && ms }); return id; };
+    const clear = timer => { if (!timers.delete(timer)) real.clearTimeout(timer); };
+    Object.assign(globalThis, { setTimeout: add(false), setInterval: add(true), clearTimeout: clear, clearInterval: clear });
+    void (async () => {
+      while (running) {
+        for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+        const [next, timer] = [...timers].sort(([, one], [, other]) => one.at - other.at)[0] ?? [];
+        if (!timer || !running) continue;
+        now = timer.at;
+        if (timer.every) timer.at += timer.every; else timers.delete(next);
+        timer.run();
+      }
+    })();
+    return () => { running = false; Object.assign(globalThis, real); };
+  };
+  /** Runs one restoration; its waiting takes no time. */
   const press = async handler => {
     requests.length = 0;
     answer = (request, url) => handler(request, url) ?? (url.hostname === 'v3.fal.media' ? image() : undefined);
-    const { setTimeout: realTimeout } = globalThis;
-    globalThis.setTimeout = (callback, ms, ...rest) => realTimeout(callback, ms / 1000, ...rest);
+    const realTimeout = globalThis.setTimeout;
+    const stopClock = jumpingClock();
+    let limit;
     try {
-      const result = await Promise.race([flux.restorePhoto(input).catch(error => error), new Promise(resolve => realTimeout(resolve, 5000, 'still waiting'))]);
+      const result = await Promise.race([flux.restorePhoto(input).catch(error => error), new Promise(resolve => { limit = realTimeout(resolve, 20000, 'still waiting'); })]);
       const submits = requests.filter(entry => entry.method !== 'GET').length;
       const message = result instanceof Error ? ['en', 'sk'].map(language => flux.getFluxErrorMessage(result, language)) : result;
       return { submits, message };
-    } finally { globalThis.setTimeout = realTimeout; answer = () => undefined; }
+    } finally { stopClock(); clearTimeout(limit); answer = () => undefined; }
   };
   const UNKNOWN = [/may still have been accepted and charged\. Check your usage/, /mohla byť prijatá a účtovaná/];
   const onSubmit = respond => request => request.method === 'POST' ? respond(request) : undefined;
@@ -125,8 +144,15 @@ try {
   console.log('PASS: a failed submission is never repeated, on any host, and an unknown outcome is said to be one.');
 
   const stages = { status: url => url.pathname.endsWith('/status'), result: url => url.pathname.endsWith('/req-1'), image: url => url.hostname === 'v3.fal.media' };
+  // Answers with status 200 that hold nothing usable, per stage.
+  const page = () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+  const unusable = {
+    status: [() => reply(null), () => reply({}), page],
+    result: [() => reply(null), () => reply({}), () => reply({ images: [] }), () => reply({ images: [{ url: 'data:text/html,x' }] }), page],
+    image: [page, () => new Response('', { headers: { 'Content-Type': 'image/jpeg' } })],
+  };
   const readFailures = { 500: () => reply({}, 500), 503: () => reply({}, 503), 404: () => reply({}, 404), 'Failed to fetch': () => lost('Failed to fetch'), 'no answer': silence };
-  for (const [stage, matches] of Object.entries(stages)) for (const [name, respond] of Object.entries(readFailures)) {
+  for (const [stage, matches] of Object.entries(stages)) for (const [name, respond] of Object.entries({ ...readFailures, ...unusable[stage] })) {
     let failed = false;
     const once = await press((request, url) => {
       if (request.method !== 'GET' || !matches(url) || failed) return undefined;
@@ -138,18 +164,49 @@ try {
   }
   console.log('PASS: a status, result or image request that fails once still brings the paid photo, with one submission.');
 
-  for (const [stage, matches] of Object.entries(stages)) for (const respond of [() => reply({}, 503), () => reply({}, 401), () => lost('Failed to fetch')]) {
+  for (const [stage, matches] of Object.entries(stages)) for (const respond of [...unusable[stage], () => reply({}, 503), () => reply({}, 401), () => lost('Failed to fetch')]) {
     const never = await press((request, url) => request.method === 'GET' && matches(url) ? respond() : undefined);
     assert.equal(never.submits, 1);
-    UNKNOWN.forEach((text, index) => assert.match(never.message[index], text, stage));
+    UNKNOWN.forEach((text, index) => assert.match(String(never.message[index]), text, stage));
   }
   const endless = await press((request, url) => stages.status(url) ? reply({ status: 'IN_PROGRESS', request_id: 'req-1' }) : undefined);
   assert.equal(endless.submits, 1);
   assert.match(endless.message[0], UNKNOWN[0]);
-  const unusable = await press((request, url) => stages.result(url) ? reply({ detail: 'Error' }, 422) : undefined);
-  assert.equal(unusable.submits, 1);
-  assert.match(unusable.message[0], /did not accept/);
+  // Finished at the last possible moment, and the result needs its last attempt.
+  let answers = 0;
+  let resultReads = 0;
+  const late = await press((request, url) => stages.status(url) && ++answers < 600 ? reply({ status: 'IN_PROGRESS', request_id: 'req-1' })
+    : stages.result(url) && ++resultReads < 5 ? reply({}, 500) : undefined);
+  assert.deepEqual(late, { submits: 1, message: restored });
+  assert.deepEqual([answers, resultReads], [600, 5]);
+  const verdict = await press((request, url) => stages.result(url) ? reply({ detail: 'Error' }, 422) : undefined);
+  assert.equal(verdict.submits, 1);
+  assert.match(verdict.message[0], /did not accept/);
   console.log('PASS: a job that never delivers ends with the same warning, not with an endless wait or a new submission.');
+
+  // The connection is slow, not dead: data keeps coming for longer than the 60 seconds allowed without any.
+  const slow = await press((request, url) => stages.image(url) ? new Response(new ReadableStream({
+    async start(controller) {
+      request.signal.addEventListener('abort', () => controller.error(request.signal.reason));
+      for (const letter of 'restored') { await new Promise(resolve => setTimeout(resolve, 30_000)); if (request.signal.aborted) return; controller.enqueue(new TextEncoder().encode(letter)); }
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'image/jpeg' } }) : undefined);
+  assert.deepEqual(slow, { submits: 1, message: restored });
+  assert.equal(requests.length, 4);
+  console.log('PASS: a slow download that keeps moving is not cut off.');
+
+  // The guard on its own: an SDK that repeats the submission after all.
+  requests.length = 0;
+  const guarded = flux.submitOnlyOnce();
+  assert.equal((await guarded('https://queue.fal.run/x', { method: 'POST', body: '{}' })).status, 200);
+  for (const [url, method] of [['https://queue.fal.run/x', 'POST'], ['https://queue.falrun.com/x', 'post'], ['https://queue.fal.run/x', 'PUT']]) {
+    await assert.rejects(guarded(url, { method, body: '{}' }), error => error.unknownOutcome);
+  }
+  await assert.rejects(guarded(new Request('https://queue.fal.run/x', { method: 'POST', body: '{}' })), error => error.unknownOutcome);
+  assert.equal(requests.length, 1);
+  assert.equal((await guarded('https://queue.fal.run/x/status')).status, 200);
+  console.log('PASS: a second submission is refused whoever asks for it; reading stays possible.');
 
   requests.length = 0;
   answer = (request, url) => url.hostname === 'v3.fal.media' ? image() : undefined;

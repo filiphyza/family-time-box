@@ -3,14 +3,14 @@ import { test, expect } from '@playwright/test';
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
 const caption = text => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ description: text, location: '', people_count: 0 }) }] } }] });
 
-/** Opens an archive with one photo and one document. `paid` gets every POST outside; nothing reaches a real host. */
-const open = async (page, context, onPost) => {
+/** Opens an archive with one photo and one document. `paid` gets the host of every POST outside; nothing reaches a real host. */
+const open = async (page, context, onPost, onGet = () => undefined) => {
   const paid = [];
   await context.route(url => url.protocol.startsWith('http') && url.hostname !== '127.0.0.1', async route => {
     const request = route.request();
-    if (request.method() !== 'POST') return request.method() === 'OPTIONS' ? route.fulfill({ status: 204, headers: CORS }) : route.abort();
-    paid.push(new URL(request.url()).hostname);
-    const answer = await onPost(request);
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    if (request.method() === 'POST') paid.push(new URL(request.url()).hostname);
+    const answer = await (request.method() === 'POST' ? onPost : onGet)(request);
     return answer ? route.fulfill({ headers: CORS, ...answer }) : route.abort();
   });
   await page.goto('/');
@@ -71,3 +71,41 @@ test('a lost connection to fal.ai is not tried again, and the message says that 
   await expect(editor.getByRole('button', { name: 'Restore & Colorize', exact: true })).toBeEnabled();
   expect(paid).toEqual(['queue.fal.run']);
 });
+
+/** Starts a FLUX restoration that stays in progress until `job.status` is changed. */
+const startJob = async (page, context, openEditor, name) => {
+  const job = { status: 'IN_PROGRESS', reads: 0, dialogs: [] };
+  page.on('dialog', dialog => { job.dialogs.push(dialog.message()); return dialog.accept(); });
+  const result = { images: [{ url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }] };
+  job.paid = await open(page, context, () => ({ json: { request_id: 'r' } }), request => {
+    job.reads++;
+    if (job.status === 'REFUSED') return { status: 401, json: {} };
+    return { json: request.url().includes('/status') ? { status: job.status, request_id: 'r' } : result };
+  });
+  job.editor = await openEditor(page);
+  await job.editor.getByRole('button', { name, exact: true }).click();
+  await expect.poll(() => job.reads).toBeGreaterThan(1);
+  return job;
+};
+
+test('a restoration that finished while the laptop slept is delivered', async ({ page, context }) => {
+  await page.clock.install();
+  const job = await startJob(page, context, openPhoto, 'Restore & Colorize');
+  await page.clock.fastForward(20 * 60_000); // still running after the first sleep
+  const reads = job.reads;
+  await expect.poll(() => job.reads).toBeGreaterThan(reads + 1);
+  job.status = 'COMPLETED';
+  await page.clock.fastForward(8 * 3600_000); // overdue timers fire once, as after opening the lid
+  await expect(job.editor.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled({ timeout: 15000 });
+  expect(job.dialogs).toEqual([]);
+  expect(job.paid).toEqual(['queue.fal.run']);
+});
+
+for (const [kind, openEditor, name] of [['photo', openPhoto, 'Restore & Colorize'], ['document', openDocument, 'Restore page']]) {
+  test(`the warning is about the model that ran, not the one chosen meanwhile: ${kind}`, async ({ page, context }) => {
+    const job = await startJob(page, context, openEditor, name);
+    await page.evaluate(() => localStorage.setItem('ancestry-lens-restoration-provider', 'gemini')); // as Settings does
+    job.status = 'REFUSED';
+    await expect.poll(() => job.dialogs).toEqual([expect.stringContaining('may still have been accepted and charged')]);
+  });
+}
