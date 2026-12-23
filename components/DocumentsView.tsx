@@ -111,12 +111,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     if (restoring.current.has(page.id)) return;
     const mark = (busy: boolean) => { if (busy) restoring.current.add(page.id); else restoring.current.delete(page.id); setRestoringIds(new Set(restoring.current)); };
     mark(true);
+    const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
     let restored: string;
-    try { restored = await AiService.restorePhoto(page.originalUrl, options); }
+    try { restored = await AiService.restorePhoto(page.originalUrl, options, provider); }
     catch (error) {
       console.error('Page restoration failed', error);
       mark(false);
-      alertAiError(error, AiService.getRestorationErrorMessage(error, language), language);
+      alertAiError(error, AiService.getRestorationErrorMessage(error, language, provider), language);
       return;
     }
     try { if (api.get(documentId)) await api.setRestored(documentId, page.id, restored); }

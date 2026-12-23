@@ -107,9 +107,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const handleRestore = async () => {
     // Set loading state
     onUpdate({ ...photo, isRestoring: true });
+    const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
 
     try {
-      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation });
+      const restoredBase64 = await AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider);
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       const updated = {
@@ -125,7 +126,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
       const current = getCurrentPhoto(photo.id);
       if (!current || current.originalUrl !== photo.originalUrl) return;
       onUpdate({ ...current, isRestoring: false });
-      alertAiError(err, AiService.getRestorationErrorMessage(err, language), language);
+      alertAiError(err, AiService.getRestorationErrorMessage(err, language, provider), language);
     }
   };
 

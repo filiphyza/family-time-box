@@ -36,6 +36,14 @@ try {
   assert.equal(await service.restorePhoto(input, { notes: 'Sharpen the <faces>' }), 'data:image/jpeg;base64,cmVzdWx0');
   await assert.rejects(service.restorePhoto(input, { rotation: 1 }), /needs a browser/);
   console.log('PASS: Gemini restoration sends cleaned family notes; rotation never falls back to the model.');
+  // The SDK ignores retryOptions of a single request; without the client-wide setting it never retries.
+  for (const fail of [...[408, 429, 500, 502, 503, 504].map(status => () => reply({ error: { code: status, message: 'Error' } }, status)), () => { throw new TypeError('Failed to fetch'); }]) {
+    let paid = 0;
+    handleRequest = () => { paid++; return fail(); };
+    await assert.rejects(service.restorePhoto(input));
+    assert.equal(paid, 1);
+  }
+  console.log('PASS: a failed restoration, billed per image, is never repeated.');
   const blobUrl = URL.createObjectURL(new Blob(['hello'], { type: 'image/png' }));
   let calls = 0;
   handleRequest = (url, body) => {
