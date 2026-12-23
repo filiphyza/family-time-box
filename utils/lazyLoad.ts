@@ -18,10 +18,12 @@ export const loadOnDemand = <T>(load: () => Promise<T>): (() => Promise<T>) => {
 };
 
 let reloading: Promise<void> | undefined;
-/** Only ever at the user's request. Lets running saves finish, and asks when something would still be lost. */
-export const reloadApp = (language: Language): Promise<void> => reloading ??= (async () => {
+/** Only ever at the user's request. Lets running saves finish, and asks when something would still be lost. `before` runs unless the user refuses. */
+export const reloadApp = (language: Language, before?: () => void): Promise<void> => reloading ??= (async () => {
   await settleWork();
-  if (!hasUnsavedWork() || window.confirm(translations[language].reloadUnsaved)) window.location.reload();
+  if (hasUnsavedWork() && !window.confirm(translations[language].reloadUnsaved)) return;
+  before?.();
+  window.location.reload();
 })().finally(() => { reloading = undefined; });
 
 /** Shows why an AI request failed. When its code could not be loaded, offers a reload instead. */

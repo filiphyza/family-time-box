@@ -1,8 +1,12 @@
-import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User,
 } from 'firebase/auth';
 import type { FirebaseConfig } from '../types';
+
+const raw = (import.meta.env.VITE_FIREBASE_CONFIG || '').trim();
+/** Also with a config that cannot be used: such a site must not open another archive in its place. */
+export const isHosted = Boolean(raw);
 
 /**
  * Firebase web config baked in at build time (GitHub repository variable FIREBASE_CONFIG,
@@ -10,7 +14,6 @@ import type { FirebaseConfig } from '../types';
  * not secrets. Access to the archive is enforced by firestore.rules and storage.rules.
  */
 export const hostedFirebaseConfig: FirebaseConfig | null = (() => {
-  const raw = (import.meta.env.VITE_FIREBASE_CONFIG || '').trim();
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -21,9 +24,26 @@ export const hostedFirebaseConfig: FirebaseConfig | null = (() => {
   }
 })();
 
+const sameConfig = (one: object, other: object) => {
+  const text = (config: object) => JSON.stringify(Object.entries(config).sort(([a], [b]) => a < b ? -1 : 1));
+  return text(one) === text(other);
+};
+
+const isComplete = (config: FirebaseConfig) => Boolean(config.apiKey && config.projectId);
+
+/**
+ * A page runs one Firebase app, as Firebase keeps the sign-in and unsent changes under the name of the app.
+ * Another config needs a new page. Never true right after a reload, when no app runs yet.
+ */
+export const needsNewPage = (config: FirebaseConfig): boolean => {
+  const [running] = getApps();
+  return isComplete(config) && Boolean(running) && !sameConfig(running.options, config);
+};
+
 export const firebaseAppFor = (config: FirebaseConfig): FirebaseApp => {
-  // Avoid initializing twice in dev hot-reload. A changed config replaces nothing until reload.
-  return getApps().length === 0 ? initializeApp(config) : getApp();
+  if (!isComplete(config)) throw new Error('The Firebase configuration is incomplete.');
+  if (needsNewPage(config)) throw new Error('Another Firebase project is open on this page.');
+  return getApps()[0] ?? initializeApp(config);
 };
 
 /** Resolves once Firebase has restored any persisted session (null when signed out). */

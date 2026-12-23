@@ -28,6 +28,11 @@ export interface DocumentBackend {
   deleteImages(documentId: string, references: string[] | 'all'): Promise<void>;
 }
 
+/** The server could not be asked, and this device has no documents. `knownEmpty`: there were none when it last answered. */
+export class DocumentsNotHereError extends Error {
+  constructor(readonly knownEmpty: boolean) { super('The documents could not be read from the server.'); }
+}
+
 const MISSING = 'This document is no longer in the archive.';
 const IMAGE_FIELDS = ['originalUrl', 'restoredUrl', 'thumbnailUrl'] as const;
 const pageImages = (page: DocumentPage) => IMAGE_FIELDS.map(field => page[field]).filter((value): value is string => Boolean(value));
@@ -275,13 +280,23 @@ export class FolderDocumentBackend implements DocumentBackend {
 
 // --- Cloud (Firebase) ---
 
+const NO_DOCUMENTS_KEY = 'ancestry-lens-no-documents'; // the project whose server last answered that it has none
+
 export class CloudDocumentBackend implements DocumentBackend {
   constructor(private db: Firestore, private storage: FirebaseStorage) {}
+
+  private get project() { return this.db.app.options.projectId!; }
+  private wasEmpty(): boolean { try { return localStorage.getItem(NO_DOCUMENTS_KEY) === this.project; } catch { return false; } }
+  private rememberEmpty(empty: boolean) {
+    try { if (empty) localStorage.setItem(NO_DOCUMENTS_KEY, this.project); else if (this.wasEmpty()) localStorage.removeItem(NO_DOCUMENTS_KEY); }
+    catch { /* storage blocked or full: then it is not known */ }
+  }
 
   async loadRecords() {
     const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
     // Offline, nothing on this device does not mean that the archive has none.
-    if (!docs.length && metadata.fromCache) throw new Error('The documents could not be read from the server.');
+    if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError(this.wasEmpty());
+    if (!metadata.fromCache) this.rememberEmpty(!docs.length);
     return docs.map(snapshot => snapshot.data() as ArchiveDocument);
   }
   async imageUrl(reference: string) { return reference; }
@@ -290,7 +305,7 @@ export class CloudDocumentBackend implements DocumentBackend {
     await uploadBytes(file, image, { contentType: image.type });
     return getDownloadURL(file);
   }
-  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), record); }
+  async createRecord(record: ArchiveDocument) { this.rememberEmpty(false); await setDoc(doc(this.db, 'documents', record.id), record); }
   private fields(changes: Partial<ArchiveDocument>) {
     return Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value]));
   }

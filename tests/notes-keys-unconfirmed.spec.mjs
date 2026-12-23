@@ -126,11 +126,11 @@ const openSettings = async (page, shared) => {
   await page.evaluate(async shared => {
     const { setSharedAiSettings } = await import('/services/aiKeys.ts');
     const { storageService } = await import('/services/storageService.ts');
-    setSharedAiSettings(shared);
+    if (shared) setSharedAiSettings(shared, () => true);
     window.sharedSaves = [];
     storageService.saveSharedAiSettings = async value => {
       if (window.failSharedSave) throw new Error('offline');
-      window.sharedSaves.push(value); setSharedAiSettings(value);
+      window.sharedSaves.push(value); setSharedAiSettings(value, () => true);
     };
   }, shared);
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
