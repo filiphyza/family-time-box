@@ -9,6 +9,10 @@ const en = {
   adding: 'Adding the pages…', back: 'Back to documents',
   search: 'Search documents, people, places...', loading: 'Loading documents…', none: 'No documents found.',
   loadFailed: 'The documents could not be loaded. Check archive access and try again. If that does not help in a folder archive, ancestry_documents.json is damaged or missing: put it back from a backup.',
+  lost: 'The list of documents (ancestry_documents.json) is missing or empty, but the images folder has pages of documents. If the file was moved, is still being synchronised or is in a backup, put it back and try again.',
+  startNewHelp: 'If no document was ever saved here (adding the first one may have been interrupted), or the list cannot be recovered, you can start a new one. It will be empty. The page images stay in the images folder, but the app will not show them.',
+  startNew: 'Start a new documents list',
+  startNewConfirm: 'Start a new, empty documents list?\n\nNames, dates and descriptions from the missing list will not come back. If you may still have the file, cancel and put it back first.\n\nNo image will be deleted.',
   loadDenied: 'The cloud archive does not allow documents yet. Its owner needs to publish the updated Firebase rules (see FIREBASE_HOSTING.md).',
   retry: 'Try again',
   importErrors: {
@@ -47,6 +51,10 @@ const sk: typeof en = {
   adding: 'Pridávajú sa strany…', back: 'Späť na dokumenty',
   search: 'Hľadať dokumenty, ľudí, miesta...', loading: 'Načítavajú sa dokumenty…', none: 'Nenašli sa žiadne dokumenty.',
   loadFailed: 'Dokumenty sa nepodarilo načítať. Skontrolujte prístup k archívu a skúste to znova. Ak to pri archíve v priečinku nepomôže, súbor ancestry_documents.json je poškodený alebo chýba: obnovte ho zo zálohy.',
+  lost: 'Zoznam dokumentov (ancestry_documents.json) chýba alebo je prázdny, ale v priečinku images sú strany dokumentov. Ak bol súbor presunutý, ešte sa synchronizuje alebo je v zálohe, vráťte ho späť a skúste to znova.',
+  startNewHelp: 'Ak tu nikdy nebol uložený žiadny dokument (pridávanie prvého sa mohlo prerušiť) alebo sa zoznam nedá obnoviť, môžete začať nový. Bude prázdny. Obrázky strán zostanú v priečinku images, ale aplikácia ich nezobrazí.',
+  startNew: 'Začať nový zoznam dokumentov',
+  startNewConfirm: 'Začať nový, prázdny zoznam dokumentov?\n\nNázvy, dátumy a popisy z chýbajúceho zoznamu sa nevrátia. Ak súbor možno ešte máte, zrušte to a najprv ho vráťte späť.\n\nŽiadny obrázok sa nevymaže.',
   loadDenied: 'Cloudový archív zatiaľ nepovoľuje dokumenty. Jeho správca musí zverejniť aktualizované pravidlá Firebase (pozri FIREBASE_HOSTING.md).',
   retry: 'Skúsiť znova',
   importErrors: {

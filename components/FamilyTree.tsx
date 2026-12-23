@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X, Sparkles } from 'lucide-react';
 import type { AvatarCrop, FamilyTreeData, FamilyTreeSuggestion, Language, Photo } from '../types';
-import { addFamilyMember, FamilyTreeError, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
+import { addFamilyMember, saveRefusal, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
 import { familyName, getFamilyMaidenNames, lifeYears, nameWithoutYears, personLabel, personNameKey } from '../utils/people';
@@ -328,7 +328,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       const added = next.people.find(person => !people.has(person.id)) || next.people.find(person => choice.personId ? person.id === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
       if (added) { focusAfterSave.current = added.id; setSelectedId(added.id); }
       setRelation(null); setNamesake(null);
-    } catch (cause) { setError(cause instanceof FamilyTreeError && cause.code === 'notLoaded' ? t.treeErrors.notLoaded : t.treeSaveFailed); }
+    } catch (cause) { const refusal = saveRefusal(cause); setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed); }
     finally { saveLock.current = false; setSaving(false); }
   };
   const labelOf = (id?: string | null) => { const person = people.get(id); return person ? personLabel(person) : ''; };

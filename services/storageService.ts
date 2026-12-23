@@ -7,7 +7,7 @@ import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } fro
 import { correspondentRelinker, relinker } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, FolderDocumentBackend, type DocumentBackend, type ResultChange } from './documentStorage';
-import { ArchiveFile, hasImage, loadArchiveHandle, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
+import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
 import { firebaseAppFor, hostedFirebaseConfig, currentFirebaseUser } from './firebaseApp';
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
@@ -153,10 +153,12 @@ class FileSystemAdapter implements StorageAdapter {
     this.savedHandle = handle;
     this.treeShownMissing = false;
     const root = () => handle;
+    const photos = new ArchiveFile(DB_FILENAME, root, () => hasImage(images, PHOTO_ORIGINAL));
     this.files = {
-      // The app names every original like this. Someone's own pictures in a new folder do not count.
-      photos: new ArchiveFile(DB_FILENAME, root, () => hasImage(images, name => /^(?!document_).+_original(_[\w-]+)?\.\w+$/.test(name)), true),
-      tree: new ArchiveFile(FAMILY_TREE_FILENAME, root),
+      // Someone's own pictures in a new folder do not count.
+      photos,
+      // Ids of people on photos come from a tree. A missing one may have been left out on purpose, an emptied one was not.
+      tree: new ArchiveFile(FAMILY_TREE_FILENAME, root, async empty => empty && (await photos.list<Photo>()).some(photo => photo?.personIds?.length)),
       suggestions: new ArchiveFile(TREE_SUGGESTIONS_FILENAME, root),
     };
   }
@@ -518,6 +520,8 @@ class CloudStorageAdapter implements StorageAdapter {
     try {
       // Photo records are small (the search data lives in photoIndexes) and always come from the server.
       const querySnapshot = await getDocs(collection(this.db, "photos"));
+      // Offline, nothing on this device does not mean that the archive is empty.
+      if (querySnapshot.empty && querySnapshot.metadata.fromCache) throw new Error('The photos could not be read from the server.');
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
         photos.push(doc.data() as Photo);
@@ -781,6 +785,8 @@ class StorageService {
   }
 
   public loadDocuments(): Promise<ArchiveDocument[]> { return this.withDocuments(store => store.load()); }
+  /** Only after the user chose it: an empty list in place of a lost one. */
+  public replaceLostDocuments(): Promise<void> { return this.withDocuments(store => store.replaceLost()); }
   /** Creates the document, or saves what changed since it was last saved. Its page images are stored first. */
   public saveDocument(document: ArchiveDocument): Promise<void> { return this.withDocuments(store => store.save(document)); }
   public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
@@ -1039,7 +1045,10 @@ class StorageService {
     const relinkPerson = correspondentRelinker(previous.people, next.people);
     const documents = this.documentStore(adapter);
     // Without them, the names in the documents would silently stay the old ones.
-    if (adapter === this.fileSystemAdapter && !documents.loaded) await documents.load();
+    if (adapter === this.fileSystemAdapter && !documents.loaded) {
+      try { await documents.load(); }
+      catch (error) { console.error('Failed to load documents', error); throw new FamilyTreeError('documentsUnread'); }
+    }
     const originalDocuments = documents.current();
     const photos = await adapter.loadPhotos();
     try {

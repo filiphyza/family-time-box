@@ -2,7 +2,7 @@ import type { FamilyTreeData, FamilyTreeFamily } from '../types';
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded';
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
   invalidName: 'Enter a person name.',
@@ -19,6 +19,7 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   parentConflict: 'This person already belongs to another pair of parents.',
   generationConflict: 'This relationship would place a person in conflicting generations.',
   notLoaded: 'The family tree file was missing when the archive was opened and is there now. Nothing was saved.',
+  documentsUnread: 'The documents could not be read, so the names in them could not be changed. Nothing was saved.',
   invalidTree: 'The saved family tree could not be read. Your existing data has been preserved.',
 };
 
@@ -39,6 +40,9 @@ export const getPersonLocations = (person: { locations?: string[]; location?: st
   [...new Set((person.locations ?? (person.location ? [person.location] : [])).map(location => location.trim()).filter(Boolean))];
 
 export const emptyFamilyTree = (): FamilyTreeData => ({ rootId: null, people: [], families: [] });
+/** Why the archive refused to save a tree, if that has a text of its own. */
+export const saveRefusal = (error: unknown) => error instanceof FamilyTreeError && (error.code === 'notLoaded' || error.code === 'documentsUnread') ? error.code : null;
+
 const fail = (code: FamilyTreeErrorCode): never => { throw new FamilyTreeError(code); };
 const makeId = () => globalThis.crypto?.randomUUID?.() || `tree-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 

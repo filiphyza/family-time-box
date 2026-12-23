@@ -30,6 +30,11 @@ test.beforeEach(async ({ context }) => {
     };
     window.showDirectoryPicker = folder;
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    window.addDocument = async id => {
+      const { storageService } = await import('/services/storageService.ts');
+      const pages = [await storageService.storeDocumentPage(id, png, 'page.png')];
+      await storageService.saveDocument({ id, pages, uploadDate: 1, senders: [], recipients: [], date: '', location: '', description: '', notes: '' });
+    };
     window.newPhoto = id => ({ id, fileName: `${id}.png`, originalUrl: png, uploadDate: 1, description: `Photo ${id}`, people: [], tags: [], faceTags: [], dateOfPhoto: '', isRestoring: false });
   });
 });
@@ -215,7 +220,7 @@ test('a new folder works, also with pictures of its own and with an empty file f
   await connect(page);
   await page.evaluate(async name => {
     const images = await (await window.archive.folder()).getDirectoryHandle('images', { create: true });
-    await images.getFileHandle('holiday.jpg', { create: true });
+    for (const own of ['holiday.jpg', 'document_scan.jpg', 'document_1_original.jpg', 'wedding_original_2.jpg']) await images.getFileHandle(own, { create: true });
     await window.archive.write(name, '');
   }, PHOTOS);
   await page.reload();
@@ -231,6 +236,29 @@ test('a new folder works, also with pictures of its own and with an empty file f
   await page.reload();
   await expect(page.locator('main img')).toHaveCount(1);
   expect(await stored(page)).toHaveLength(1);
+  // Neither the documents nor renaming a person take those pictures for lost documents.
+  expect(await page.evaluate(async ({ first, renamed }) => {
+    const { storageService } = await import('/services/storageService.ts');
+    await storageService.connectFileSystem();
+    await storageService.saveFamilyTree(first);
+    await storageService.saveFamilyTree(renamed);
+    const documents = await storageService.loadDocuments();
+    await window.addDocument('letter');
+    return [documents.length, (await storageService.loadDocuments()).length];
+  }, { first: tree('a'), renamed: { ...tree('a'), people: [{ id: 'a', name: 'Renamed' }] } })).toEqual([0, 1]);
+});
+
+test('every image name the app has given counts as a sign of a lost file, and similar ones do not', async ({ page }) => {
+  await page.goto('/');
+  const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const result = await page.evaluate(async names => {
+    const { PHOTO_ORIGINAL, DOCUMENT_IMAGE } = await import('/services/archiveFolder.ts');
+    return names.map(name => [PHOTO_ORIGINAL.test(name), DOCUMENT_IMAGE.test(name)]);
+  }, ['k3j9x0a1b_original.jpg', `k3j9x0a1b_original_${id}.webp`, `document_${id}_${id}_original_${id}.png`, `document_${id}_${id}_thumbnail_${id}.webp`,
+    `document_${id}_${id}_restored_${id}.jpg`, `document_${id}_restored_${id}.jpg`, `document_${id}_thumbnail_${id}.webp`,
+    'document_scan.jpg', `document_${id}.jpg`, 'document_1_original.jpg', 'trip_original_2.jpg', 'original.jpg']);
+  const photo = [true, false], document = [false, true], neither = [false, false];
+  expect(result).toEqual([photo, photo, document, document, document, document, document, neither, neither, neither, neither, neither]);
 });
 
 test('a first photo that could not be stored does not make its folder look damaged', async ({ page }) => {
@@ -251,6 +279,7 @@ test('a first photo that could not be stored does not make its folder look damag
   await expect(page.getByText('No photos found.', { exact: true })).toBeVisible();
 });
 
+const SUGGESTIONS = 'ancestry_tree_suggestions.json';
 const tree = (...people) => ({ rootId: people[0], people: people.map(id => ({ id, name: `Person ${id}` })), families: [] });
 
 test('a tree that was missing when the archive was opened is not replaced once it is back', async ({ page }) => {
@@ -278,9 +307,10 @@ test('a tree or its suggestions that disappear during the visit are not taken fo
     await storageService.saveTreeSuggestions({ suggestions: [] });
     await window.archive.hide(name);
     await window.archive.hide('ancestry_tree_suggestions.json');
-    return [await outcome(storageService.loadFamilyTree()), await outcome(storageService.saveFamilyTree(second)), await outcome(storageService.loadTreeSuggestions()), await window.archive.names()];
+    return [await outcome(storageService.loadFamilyTree()), await outcome(storageService.saveFamilyTree(second)), await outcome(storageService.loadTreeSuggestions()),
+      await outcome(storageService.saveTreeSuggestions({ suggestions: [] })), await window.archive.names()];
   }, { name: TREE, first: tree('a', 'b'), second: tree('a') });
-  expect(outcomes).toEqual(['failed', 'failed', 'failed', [`${TREE}.away`, 'ancestry_tree_suggestions.json.away', 'images'].sort()]);
+  expect(outcomes).toEqual(['failed', 'failed', 'failed', 'failed', [`${TREE}.away`, 'ancestry_tree_suggestions.json.away', 'images'].sort()]);
 });
 
 test('a renamed person is not saved while the photos or documents with the name cannot be read', async ({ page }) => {
@@ -315,10 +345,7 @@ test('a missing documents file is an error when the folder has pages of document
   await connect(page);
   const result = await page.evaluate(async name => {
     const { storageService } = await import('/services/storageService.ts');
-    const add = async id => {
-      const pages = [await storageService.storeDocumentPage(id, window.newPhoto('x').originalUrl, 'page.png')];
-      await storageService.saveDocument({ id, pages, uploadDate: 1, senders: [], recipients: [], date: '', location: '', description: '', notes: '' });
-    };
+    const add = window.addDocument;
     const outcome = work => work.then(value => value ? value.length : 'done', () => 'failed');
     const found = [await outcome(storageService.loadDocuments()), await outcome(add('first'))];
     await window.archive.hide(name);
@@ -329,4 +356,182 @@ test('a missing documents file is an error when the folder has pages of document
     return found;
   }, DOCUMENTS);
   expect(result).toEqual([0, 'done', 'failed', 'failed', false, 'done', 2]);
+});
+
+for (const name of [PHOTOS, DOCUMENTS, TREE, SUGGESTIONS]) test(`a first save of ${name} that fails leaves nothing behind that locks the archive`, async ({ page }) => {
+  await connect(page);
+  const result = await page.evaluate(async ({ name, tree }) => {
+    const { storageService } = await import('/services/storageService.ts');
+    const createWritable = FileSystemFileHandle.prototype.createWritable;
+    let fail = false;
+    FileSystemFileHandle.prototype.createWritable = function (...options) {
+      if (fail && this.name === name) throw new DOMException('Held by another program', 'NoModificationAllowedError');
+      return createWritable.apply(this, options);
+    };
+    const save = () => ({
+      'ancestry_db.json': () => storageService.savePhoto(window.newPhoto('one')),
+      'ancestry_documents.json': () => window.addDocument('letter'),
+      'ancestry_family_tree.json': () => storageService.saveFamilyTree(tree),
+      'ancestry_tree_suggestions.json': () => storageService.saveTreeSuggestions({ suggestions: [] }),
+    })[name]().then(() => 'saved', error => error.name);
+    const visit = async () => {
+      if (!await storageService.connectFileSystem()) throw new Error('Could not open the test folder');
+      return [(await storageService.loadPhotos()).length, (await storageService.loadDocuments()).length, (await storageService.loadFamilyTree()).people.length, (await storageService.loadTreeSuggestions()).suggestions.length];
+    };
+    const present = async () => (await window.archive.names()).includes(name);
+    const found = [];
+    fail = true;
+    found.push(await save(), await present(), await visit());
+    // Left behind by an earlier version. This one did not create it, so it does not remove it either.
+    await window.archive.folder().then(folder => folder.getFileHandle(name, { create: true }));
+    found.push(await visit(), await save(), await present());
+    fail = false;
+    found.push(await visit(), await save(), JSON.parse(await window.archive.text(name)) !== null);
+    return found;
+  }, { name, tree: tree('a') });
+  const none = [0, 0, 0, 0], refused = 'NoModificationAllowedError';
+  expect(result).toEqual([refused, false, none, none, refused, true, none, 'saved', true]);
+});
+
+test('an emptied tree file is an error when photos refer to people of a tree', async ({ page }) => {
+  await connect(page);
+  const outcomes = await page.evaluate(async name => {
+    const { storageService } = await import('/services/storageService.ts');
+    const outcome = () => storageService.loadFamilyTree().then(tree => tree.people.length, () => 'failed');
+    await window.archive.write(name, '');
+    await storageService.savePhoto(window.newPhoto('one'));
+    const found = [await outcome()];
+    await storageService.savePhoto({ ...window.newPhoto('two'), people: ['Ann'], personIds: ['a'] });
+    return [...found, await outcome()];
+  }, TREE);
+  expect(outcomes).toEqual([0, 'failed']);
+});
+
+test('a folder file is not written while it is being read', async ({ page }) => {
+  await seed(page);
+  const events = await page.evaluate(async ({ photos, treeFile, tree }) => {
+    const { storageService } = await import('/services/storageService.ts');
+    await storageService.saveFamilyTree(tree);
+    const { getFile, createWritable } = FileSystemFileHandle.prototype;
+    const [photo] = await storageService.loadPhotos();
+    const run = async (name, read, write) => {
+      const order = [];
+      FileSystemFileHandle.prototype.getFile = async function () {
+        if (this.name !== name || order.length) return getFile.call(this);
+        order.push('reading');
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const file = await getFile.call(this);
+        order.push('read');
+        return file;
+      };
+      FileSystemFileHandle.prototype.createWritable = function (...options) {
+        if (this.name === name) order.push('writing');
+        return createWritable.apply(this, options);
+      };
+      const reading = read();
+      while (!order.length) await new Promise(resolve => setTimeout(resolve, 5));
+      await Promise.all([reading, write()]);
+      Object.assign(FileSystemFileHandle.prototype, { getFile, createWritable });
+      return order;
+    };
+    return [
+      await run(treeFile, () => storageService.loadFamilyTree(), () => storageService.saveFamilyTree(tree)),
+      await run(photos, () => storageService.refreshPhoto(photo.id), () => storageService.savePhoto({ ...photo, description: 'Edited' }, photo)),
+    ];
+  }, { photos: PHOTOS, treeFile: TREE, tree: tree('a') });
+  expect(events).toEqual([['reading', 'read', 'writing'], ['reading', 'read', 'writing']]);
+});
+
+const renameInTree = async page => {
+  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  if (!await page.getByRole('button', { name: /edit details/i }).isVisible()) await page.getByRole('button', { name: 'Select Person a', exact: true }).click();
+};
+/** Page images without a list, as an interrupted first import by an earlier version left them. */
+const leftoverPages = async page => {
+  await seed(page);
+  await page.evaluate(async ({ name, first }) => {
+    const { storageService } = await import('/services/storageService.ts');
+    await storageService.saveFamilyTree(first);
+    await window.addDocument('letter');
+    await (await window.archive.folder()).removeEntry(name);
+  }, { name: DOCUMENTS, first: tree('a') });
+};
+const imageCount = page => page.evaluate(async () => {
+  let count = 0;
+  for await (const name of (await (await window.archive.folder()).getDirectoryHandle('images')).keys()) if (name.startsWith('document_')) count++;
+  return count;
+});
+const openDocuments = page => page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+const startNew = page => page.getByRole('button', { name: 'Start a new documents list', exact: true });
+
+test('pages without a list: renaming names the cause, and the user can start a new list that keeps the images', async ({ page }) => {
+  await leftoverPages(page);
+  await page.reload();
+  await renameInTree(page);
+  await page.getByRole('button', { name: /edit/i }).last().click();
+  await page.getByRole('textbox', { name: /first name/i }).first().fill('Renamed');
+  await page.getByRole('button', { name: /^save/i }).last().click();
+  await expect(page.getByRole('alert')).toContainText('Open the Documents page');
+  await openDocuments(page);
+  await expect(page.getByRole('alert')).toContainText('ancestry_documents.json');
+  const dialogs = [];
+  let accept = false;
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); return accept ? dialog.accept() : dialog.dismiss(); });
+  await startNew(page).click();
+  expect(dialogs).toEqual([expect.stringContaining('No image will be deleted.')]);
+  expect(await page.evaluate(() => window.archive.names())).not.toContain(DOCUMENTS);
+  accept = true;
+  await startNew(page).click();
+  await expect(page.getByText('No documents found.', { exact: true })).toBeVisible();
+  expect(await page.evaluate(name => window.archive.text(name), DOCUMENTS)).toBe('[]');
+  expect(await imageCount(page)).toBe(2);
+  const renamed = await page.evaluate(async value => {
+    const { storageService } = await import('/services/storageService.ts');
+    await storageService.saveFamilyTree(value);
+    return (await storageService.loadFamilyTree()).people[0].name;
+  }, { ...tree('a'), people: [{ id: 'a', name: 'Renamed' }] });
+  expect(renamed).toBe('Renamed');
+});
+
+test('a documents list that is back is never replaced by a new one', async ({ page }) => {
+  await seed(page);
+  await page.evaluate(async name => { await window.addDocument('letter'); await window.archive.hide(name); }, DOCUMENTS);
+  await page.reload();
+  await openDocuments(page);
+  await expect(startNew(page)).toBeVisible();
+  await page.evaluate(name => window.archive.show(name), DOCUMENTS);
+  page.on('dialog', dialog => dialog.accept());
+  await startNew(page).click();
+  await expect(page.locator('.doc-tile')).toHaveCount(1);
+  expect(await page.evaluate(async name => JSON.parse(await window.archive.text(name)).length, DOCUMENTS)).toBe(1);
+});
+
+for (const kind of ['locked', 'damaged', 'truncated']) test(`no new documents list is offered while the file is ${kind}`, async ({ page }) => {
+  await seed(page);
+  await page.evaluate(() => window.addDocument('letter'));
+  if (kind === 'locked') await page.addInitScript(name => { window.archive.locked[name] = Infinity; }, DOCUMENTS);
+  else await page.evaluate(failures[kind].start, DOCUMENTS);
+  await page.reload();
+  await openDocuments(page);
+  await expect(page.getByRole('alert')).toContainText('The documents could not be loaded.');
+  await expect(startNew(page)).toHaveCount(0);
+  // Also not when it is asked for directly.
+  const [before, outcome, after] = await page.evaluate(async name => {
+    const { storageService } = await import('/services/storageService.ts');
+    const before = await window.archive.text(name);
+    return [before, await storageService.replaceLostDocuments().then(() => 'done', () => 'failed'), await window.archive.text(name)];
+  }, DOCUMENTS);
+  expect([outcome, after]).toEqual(['failed', before]);
+});
+
+test('the texts about lost documents are also in Slovak', async ({ page }) => {
+  await leftoverPages(page);
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Dokumenty', exact: true }).first().click();
+  await expect(page.getByRole('alert')).toContainText('Zoznam dokumentov (ancestry_documents.json) chýba');
+  await expect(page.getByRole('button', { name: 'Začať nový zoznam dokumentov', exact: true })).toBeVisible();
 });

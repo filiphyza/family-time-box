@@ -2,7 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { collection, deleteDoc, deleteField, doc, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, DocumentPage } from '../types';
-import { ArchiveFile, hasImage, writeFile } from './archiveFolder';
+import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
 /**
  * Where documents are kept. Unlike photos, page images are stored on their own and a record holds
@@ -10,6 +10,8 @@ import { ArchiveFile, hasImage, writeFile } from './archiveFolder';
  */
 export interface DocumentBackend {
   loadRecords(): Promise<ArchiveDocument[]>;
+  /** Starts an empty list in place of a lost one (local folder only). Stored images stay. */
+  replaceLostRecords?(): Promise<void>;
   /** An address the browser can show for a stored image. */
   imageUrl(reference: string): Promise<string>;
   putImage(documentId: string, name: string, image: Blob): Promise<string>;
@@ -97,6 +99,8 @@ export class DocumentStore {
     this.loaded = true;
     return this.current();
   }
+
+  async replaceLost(): Promise<void> { await this.backend.replaceLostRecords?.(); }
 
   async putImage(documentId: string, name: string, dataUrl: string): Promise<string> {
     const image = await (await fetch(dataUrl)).blob();
@@ -237,11 +241,12 @@ export class BrowserDocumentBackend implements DocumentBackend {
 const DOCUMENTS_FILENAME = 'ancestry_documents.json';
 
 export class FolderDocumentBackend implements DocumentBackend {
-  private file = new ArchiveFile(DOCUMENTS_FILENAME, () => this.folders().root, () => hasImage(this.folders().images, name => name.startsWith('document_')));
+  private file = new ArchiveFile(DOCUMENTS_FILENAME, () => this.folders().root, () => hasImage(this.folders().images, DOCUMENT_IMAGE));
 
   constructor(private folders: () => { root: FileSystemDirectoryHandle; images: FileSystemDirectoryHandle }) {}
 
   loadRecords(): Promise<ArchiveDocument[]> { return this.file.list(); }
+  replaceLostRecords() { return this.file.replaceLostList(); }
   async imageUrl(reference: string) {
     return URL.createObjectURL(await (await this.folders().images.getFileHandle(reference.split('/').pop()!)).getFile());
   }
@@ -273,7 +278,12 @@ export class FolderDocumentBackend implements DocumentBackend {
 export class CloudDocumentBackend implements DocumentBackend {
   constructor(private db: Firestore, private storage: FirebaseStorage) {}
 
-  async loadRecords() { return (await getDocs(collection(this.db, 'documents'))).docs.map(snapshot => snapshot.data() as ArchiveDocument); }
+  async loadRecords() {
+    const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
+    // Offline, nothing on this device does not mean that the archive has none.
+    if (!docs.length && metadata.fromCache) throw new Error('The documents could not be read from the server.');
+    return docs.map(snapshot => snapshot.data() as ArchiveDocument);
+  }
   async imageUrl(reference: string) { return reference; }
   async putImage(documentId: string, name: string, image: Blob) {
     const file = ref(this.storage, `documents/${documentId}/${name}`);

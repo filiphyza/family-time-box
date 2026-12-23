@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ArchiveDocument, DocumentPage, FamilyTreePerson } from '../types';
 import { ArchiveNotOpenError, storageService } from '../services/storageService';
+import { ArchiveFileLostError } from '../services/archiveFolder';
 import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
 import { prepareDocumentPages } from '../utils/imageUpload';
@@ -19,7 +20,7 @@ const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 
 export const useDocuments = () => {
   const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<null | 'failed' | 'denied'>(null);
+  const [loadError, setLoadError] = useState<null | 'failed' | 'denied' | 'lost'>(null);
   const [saveErrors, setSaveErrors] = useState<Record<string, boolean>>({});
   const [progress, setProgress] = useState<UploadProgress | null>(null); // pages being added, one batch at a time
   const latest = useRef(documents);
@@ -47,9 +48,16 @@ export const useDocuments = () => {
     } catch (error) {
       if (current !== version.current) return;
       console.error('Failed to load documents', error);
-      setLoadError(isPermissionDenied(error) ? 'denied' : 'failed');
+      setLoadError(isPermissionDenied(error) ? 'denied' : error instanceof ArchiveFileLostError ? 'lost' : 'failed');
     } finally { if (current === version.current) setLoading(false); }
   }, []);
+
+  /** After the user confirmed it. Loading again then shows the new list, the old one if it is back, or what is wrong. */
+  const replaceLost = useCallback(async () => {
+    try { await trackWork(() => storageService.replaceLostDocuments()); }
+    catch (error) { console.error('Could not start a new documents list', error); }
+    await load();
+  }, [load]);
 
   // One save at a time per document; edits typed meanwhile are saved together afterwards.
   // `first`, which must not fail, runs before them.
@@ -181,6 +189,6 @@ export const useDocuments = () => {
   useUnsavedInput(Object.values(saveErrors).some(Boolean));
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, update, create, addPages, saveResult, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, progress, get, reset, load, replaceLost, update, create, addPages, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;
