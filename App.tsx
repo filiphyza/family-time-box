@@ -27,7 +27,8 @@ import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
 import { displaySource } from './utils/thumbnails';
-import { comparePhotoDates } from './utils/photoDates';
+import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
+import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
@@ -110,6 +111,7 @@ const App: React.FC = () => {
 
   // Filters
   const [filters, setFilters] = useState<FilterState>(emptyFilters);
+  const [photoSort, setPhotoSort] = useState<PhotoSort>(loadPhotoSort);
   // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
   // otherwise land after every dated photo, far below the screen.
   const [newUploadIds, setNewUploadIds] = useState<ReadonlySet<string> | null>(null);
@@ -534,7 +536,8 @@ const App: React.FC = () => {
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
     texts: [photo.fileName, photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
-  })).sort(comparePhotoDates), [photos, newUploads, showingNewUploads, filters, directory]);
+  })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
+  const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); window.scrollTo(0, 0); };
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
@@ -862,7 +865,8 @@ const App: React.FC = () => {
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')} />
+              isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')}
+              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} />
 
             <div className="pt-6 sm:pt-8">
             {showingNewUploads && (
@@ -881,7 +885,7 @@ const App: React.FC = () => {
                 </div>
             ) : (
                 <PhotoGallery
-                  key={`${showingNewUploads}${JSON.stringify(filters)}`}
+                  key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`}
                   photos={filteredPhotos}
                   onPhotoClick={handlePhotoClick}
                   language={language}
