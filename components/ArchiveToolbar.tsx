@@ -17,10 +17,11 @@ interface ArchiveToolbarProps {
   searchPlaceholder: string;
   addLabel: string;
   onAdd: () => void;
+  sortControl?: React.ReactNode; // shown after the filters
 }
 
 /** Toolbar (Rieky v2) of the photo and document pages: thin, sticky under the header. */
-export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd }) => {
+export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl }) => {
   const t = translations[language];
   const [filtersOpen, setFiltersOpen] = useState(false);
   const set = (change: Partial<FilterState>) => onFiltersChange(current => ({ ...current, ...change }));
@@ -49,6 +50,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
             className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
         </React.Fragment>)}
       </div>
+      {sortControl}
     </>
   );
 
