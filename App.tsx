@@ -13,7 +13,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { LayoutGrid, FileText, PlusCircle, Play, ListChecks, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { LayoutGrid, FileText, PlusCircle, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
@@ -35,7 +35,8 @@ import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestio
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
-import { needsReview } from './utils/photoReview';
+import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
+import { ReviewButton } from './components/ReviewButton';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
@@ -61,6 +62,7 @@ const App: React.FC = () => {
   const [photoSequence, setPhotoSequence] = useState<string[]>([]);
   // Review mode: the open photo belongs to a looping queue of photos with something to confirm.
   const [reviewing, setReviewing] = useState(false);
+  const [reviewTypes, setReviewTypes] = useState<readonly ReviewType[]>(loadReviewTypes);
   // Slideshow: the filtered gallery's photo ids when Play was pressed, or null when closed.
   const [slideshowIds, setSlideshowIds] = useState<string[] | null>(null);
   const photosRef = useRef(photos);
@@ -544,14 +546,15 @@ const App: React.FC = () => {
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
     const next = navigationPhotos[reviewing ? (selectedIndex + direction + total) % total : selectedIndex + direction];
     if (selectedIndex >= 0 && next) setSelectedPhoto(next);
   };
-  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index)), [filteredPhotos, directory]);
+  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes)), [filteredPhotos, directory, reviewTypes]);
+  const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startReview = () => {
     if (!reviewQueue.length) return;
     setPhotoSequence(reviewQueue.map(photo => photo.id));
@@ -857,11 +860,8 @@ const App: React.FC = () => {
                 </div>
               </div>
               {/* Review: like Play, it goes through the photos the filters show */}
-              {!galleryLoading && !archiveBlocked && <button type="button" onClick={startReview} aria-disabled={reviewQueue.length === 0}
-                title={reviewQueue.length ? t.reviewStart : t.reviewNothing}
-                className="ml-auto flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft aria-disabled:cursor-not-allowed aria-disabled:text-ink-soft aria-disabled:hover:border-edge lg:h-9">
-                <ListChecks size={16} strokeWidth={1.5} aria-hidden="true" />{t.review}{reviewQueue.length > 0 && <span className="tabular-nums text-oxblood">({reviewQueue.length})</span>}
-              </button>}
+              {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                waiting={reviewQueue.length} onStart={startReview} language={language} />}
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
@@ -960,6 +960,7 @@ const App: React.FC = () => {
                     onShowFaceTagsChange={setShowFaceTags}
                     getCurrentPhoto={getCurrentPhoto}
                     reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
+                    reviewTypes={reviewTypes}
                 />
             ) : (
                 <PhotoPresentation

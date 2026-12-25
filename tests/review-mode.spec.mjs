@@ -95,6 +95,73 @@ test('review follows the filters and opens the editor even when edit mode is off
   await expect(page.getByRole('switch', { name: 'Edit mode', exact: true })).toHaveAttribute('aria-checked', 'false');
 });
 
+const choose = page => page.getByRole('button', { name: 'Choose what to review', exact: true });
+const types = page => page.getByRole('group', { name: 'Choose what to review', exact: true });
+const type = (page, name) => types(page).getByRole('checkbox', { name, exact: true });
+// One photo with both kinds: an AI place, and a date and a person the family is not sure about.
+const MIXED = [...PHOTOS, { id: 'mixed', dateOfPhoto: '1965', location: 'Holíč', people: ['Anna'], unconfirmed: { date: true, people: [{ name: 'Anna' }] },
+  aiMetadata: { location: { value: 'Holíč', sourcePhotoIds: [] } } }];
+
+test('AI suggestions are reviewed apart from unconfirmed details', async ({ page }) => {
+  await seed(page, MIXED);
+  await expect(start(page)).toHaveText('Review(4)');
+  await choose(page).click();
+  // Each type says how many photos it has; the groups count a photo once.
+  await expect(types(page).locator('label')).toHaveText(['AI suggestions2', 'Dates1', 'Places2', 'People1', 'Descriptions1', 'Unconfirmed details3', 'Dates3', 'Places1', 'People2']);
+  await type(page, 'Unconfirmed details').uncheck();
+  await expect(start(page)).toHaveText('Review: AI suggestions(2)');
+  await page.keyboard.press('Escape');
+  await expect(types(page)).toHaveCount(0);
+  await expect(choose(page)).toBeFocused();
+
+  await start(page).click();
+  await expect(description(page)).toHaveValue('By the lake');
+  await expect(panel(page)).toContainText('AI suggestions');
+  await panel(page).getByRole('button', { name: 'Skip for now', exact: true }).click();
+  await expect(description(page)).toHaveValue('mixed');
+  await expect(confirms(page)).toHaveCount(1);
+  await expect(panel(page)).toContainText('Also waiting on this photo, not in this review: 2');
+  await panel(page).getByRole('button', { name: 'Confirm: Location, Holíč', exact: true }).click();
+  await expect(panel(page)).toContainText('Everything chosen for review on this photo is confirmed.');
+  await expect.poll(async () => (await stored(page, 'mixed')).aiMetadata).toEqual({});
+  expect((await stored(page, 'mixed')).unconfirmed).toEqual({ date: true, people: [{ name: 'Anna' }] });
+  await page.keyboard.press('Escape');
+  await expect(start(page)).toHaveText('Review: AI suggestions(1)');
+
+  // The choice is kept, and the other kind can be reviewed on its own.
+  await page.reload();
+  await expect(start(page)).toHaveText('Review: AI suggestions(1)');
+  await choose(page).click();
+  await type(page, 'Unconfirmed details').check();
+  await type(page, 'AI suggestions').uncheck();
+  await expect(start(page)).toHaveText('Review: Unconfirmed details(3)');
+});
+
+test('single types can be reviewed, and choosing none leaves nothing to review', async ({ page }) => {
+  await seed(page, MIXED);
+  await choose(page).click();
+  await type(page, 'AI suggestions').uncheck();
+  const unconfirmed = types(page).getByRole('group', { name: 'Unconfirmed details', exact: true });
+  await unconfirmed.getByRole('checkbox', { name: 'Dates', exact: true }).uncheck();
+  await expect(type(page, 'Unconfirmed details')).toBeChecked({ indeterminate: true });
+  await unconfirmed.getByRole('checkbox', { name: 'People', exact: true }).uncheck();
+  await expect(start(page)).toHaveText('Review: Unconfirmed details – Places(1)');
+  await unconfirmed.getByRole('checkbox', { name: 'Places', exact: true }).uncheck();
+  await expect(start(page)).toHaveAttribute('aria-disabled', 'true');
+  await expect(start(page)).toHaveAttribute('title', 'Choose at least one type to review.');
+});
+
+test('on a phone the review types fit the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await seed(page, MIXED);
+  await choose(page).click();
+  await type(page, 'Unconfirmed details').uncheck();
+  const box = await types(page).boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('the page is called Photos, in Slovak Fotoalbum', async ({ page }) => {
   await seed(page, PHOTOS);
   await expect(page.getByRole('heading', { level: 1, name: 'Photos', exact: true })).toBeVisible();

@@ -1,6 +1,7 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Search, type LucideIcon } from 'lucide-react';
+import { usePopover } from '../hooks/usePopover';
 import { searchMatcher } from '../utils/textSearch';
 
 export interface FilterOption { value: string; label: string; search?: string } // `search`: text to find it by, when it is more than the label
@@ -32,43 +33,11 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
   const shownGroups = groups.filter(group => matches(group.label));
   const shownOptions = options.filter(option => matches(option.search ?? option.label));
   const labelOf = (value: string) => options.find(option => option.value === value)?.label ?? value;
-  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const { trigger, panel, place } = usePopover(open, () => setOpen(false), width => window.innerWidth >= 1024 ? 260 : width);
   const listId = useId();
   // A choice that is exactly one group is summarised by the group's name.
   const matchingGroup = selected.length > 1 ? groups.find(group => sameSet(selected, group.members)) : undefined;
   const summary = selected.length === 0 ? label : matchingGroup ? matchingGroup.label : selected.length === 1 ? labelOf(selected[0]) : `${labelOf(selected[0])} +${selected.length - 1}`;
-
-  // Close on a click elsewhere or Escape (focus returns to the button).
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => { const target = event.target as Node; if (!root.current?.contains(target) && !panel.current?.contains(target)) setOpen(false); };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      setOpen(false);
-      root.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    };
-    document.addEventListener('pointerdown', onPointer);
-    document.addEventListener('keydown', onKey, true);
-    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey, true); };
-  }, [open]);
-
-  // The toolbar clips its own box (for its slice of the painting), so the list opens at page level, under the button.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const button = root.current!.querySelector('button')!;
-    const measure = () => {
-      const box = button.getBoundingClientRect();
-      const width = Math.max(box.width, window.innerWidth >= 1024 ? 260 : box.width);
-      setPlace({ left: Math.min(box.left, window.innerWidth - width - 8), top: box.bottom + 4, width });
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    window.addEventListener('scroll', measure, true);
-    return () => { window.removeEventListener('resize', measure); window.removeEventListener('scroll', measure, true); };
-  }, [open]);
 
   const toggleGroup = (members: string[]) => onChange(members.every(member => selected.includes(member))
     ? selected.filter(value => !members.includes(value))
@@ -77,8 +46,8 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
   const toggle = (option: string) => onChange(selected.includes(option) ? selected.filter(value => value !== option) : [...selected, option]);
 
   return (
-    <div ref={root} className="relative w-full lg:w-auto">
-      <button type="button" aria-label={label} aria-expanded={open} aria-controls={listId} onClick={() => setOpen(value => !value)}
+    <div className="relative w-full lg:w-auto">
+      <button ref={trigger} type="button" aria-label={label} aria-expanded={open} aria-controls={listId} onClick={() => setOpen(value => !value)}
         title={selected.length > 1 ? selected.map(labelOf).join(', ') : undefined}
         className={`flex h-10 w-full items-center gap-2 rounded border bg-paper pl-3 pr-2.5 text-left text-sm text-ink focus:border-oxblood focus:outline-none lg:h-9 lg:w-[180px] ${selected.length ? 'border-ink' : 'border-edge'}`}>
         <Icon size={14} strokeWidth={1.5} className="shrink-0 text-ink-soft" aria-hidden="true" />
