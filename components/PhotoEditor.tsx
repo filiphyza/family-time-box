@@ -25,7 +25,8 @@ import { RestoreInstructions } from './RestoreInstructions';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
-import { reviewItems, type ReviewItem } from '../utils/photoReview';
+import { reviewScope } from './ReviewButton';
+import { reviewItems, reviewType, type ReviewItem, type ReviewType } from '../utils/photoReview';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 
@@ -54,6 +55,7 @@ interface PhotoEditorProps {
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
   reviewOthersLeft?: number; // Review mode: photos still waiting besides this one; undefined outside it.
+  reviewTypes: readonly ReviewType[]; // Review mode: the kinds of details it goes through.
 }
 
 export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
@@ -78,7 +80,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft, reviewTypes }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -308,6 +310,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
+  const waitingItems = reviewItems(photo, directory.index);
+  const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
   const confirmReviewItem = (item: ReviewItem) => {
     if (item.source === 'ai') {
       if (item.field === 'person') confirmAiName(item.person); else confirmAiMetadata(item.field);
@@ -511,7 +515,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
 
-            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={reviewItems(photo, directory.index)} directory={directory} language={language}
+            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} scope={reviewScope(reviewTypes, language)} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
               othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onNext={navigation.onNext} onDone={onClose} />}
 
             {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}

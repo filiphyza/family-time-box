@@ -22,4 +22,29 @@ export const reviewItems = (photo: Photo, index: PeopleIndex): ReviewItem[] => {
   if (isAiMetadata(photo, 'description')) items.push({ field: 'description', source: 'ai' });
   return items;
 };
-export const needsReview = (photo: Photo, index: PeopleIndex) => reviewItems(photo, index).length > 0;
+
+/** What can be reviewed on its own. The family's marks have no description. */
+export const REVIEW_TYPES = {
+  ai: ['ai:dateOfPhoto', 'ai:location', 'ai:person', 'ai:description'],
+  family: ['family:dateOfPhoto', 'family:location', 'family:person'],
+} as const;
+export type ReviewSource = keyof typeof REVIEW_TYPES;
+export type ReviewType = typeof REVIEW_TYPES[ReviewSource][number];
+export const ALL_REVIEW_TYPES: readonly ReviewType[] = [...REVIEW_TYPES.ai, ...REVIEW_TYPES.family];
+export const reviewType = (item: ReviewItem) => `${item.source}:${item.field}` as ReviewType;
+
+export const needsReview = (photo: Photo, index: PeopleIndex, types: readonly ReviewType[]) =>
+  reviewItems(photo, index).some(item => types.includes(reviewType(item)));
+
+// The choice is kept per device. What is left out is stored, so a type added later is reviewed.
+const STORAGE_KEY = 'ftb-review-left-out';
+export const loadReviewTypes = (): readonly ReviewType[] => {
+  try {
+    const leftOut = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    if (Array.isArray(leftOut)) return ALL_REVIEW_TYPES.filter(type => !leftOut.includes(type));
+  } catch { /* nothing usable stored */ }
+  return ALL_REVIEW_TYPES;
+};
+export const saveReviewTypes = (types: readonly ReviewType[]) => {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(ALL_REVIEW_TYPES.filter(type => !types.includes(type)))); } catch { /* storage full or blocked */ }
+};
