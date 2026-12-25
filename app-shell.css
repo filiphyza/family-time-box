@@ -11,6 +11,11 @@
   .app-header [data-brand="family-time-box"] .ftb-brand-symbol { width: 30px; height: 30px; }
 }
 
+/* iPhones zoom the whole app into a field with smaller text; an open photo or document only zooms its picture. */
+@media (pointer: coarse) {
+  [role="dialog"] :is(input, select, textarea) { font-size: 16px !important; }
+}
+
 /* Rieky v3: the chronicle's cover painting (Felicián Moczik, Zo západoslovenskej dediny, c. 1900,
    public domain) lies faintly under the whole app. Each layer that shows it (the page, the header,
    the sticky toolbar) is a fixed element sized to the viewport and clipped to its box, so the

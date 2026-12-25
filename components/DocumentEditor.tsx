@@ -10,7 +10,7 @@ import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../servic
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
-import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
+import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
 import { UnconfirmedCheckbox } from './Unconfirmed';
@@ -133,7 +133,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
       <div className="flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden border border-hairline bg-paper shadow-float sm:h-[90vh] md:flex-row">
         <fieldset disabled={isDeleting} className="contents" aria-busy={isDeleting}>
           <div className="rk-plate h-[42%] shrink-0 bg-black md:h-auto md:min-w-0 md:flex-1 md:shrink">
-            <DocumentPages pages={document.pages} activeId={page.id} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.name?.trim() || document.description} />
+            <DocumentPages {...swipeTargets(navigation, isDeleting)} pages={document.pages} activeId={page.id} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={document.name?.trim() || document.description} />
           </div>
           <div className="flex min-h-0 w-full flex-1 flex-col gap-6 overflow-y-auto border-l border-hairline bg-vellum p-4 sm:p-6 md:w-[400px] md:flex-none">
             <div className="flex items-center justify-between gap-2">

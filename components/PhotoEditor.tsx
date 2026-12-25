@@ -2,13 +2,16 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
-import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
+import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
 import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
-import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
+import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
+import { PhotoStage, UNZOOMED } from './PhotoStage';
+import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
@@ -54,9 +57,25 @@ interface PhotoEditorProps {
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
+  tool: PhotoTool;
+  onToolChange: (tool: PhotoTool) => void;
   reviewOthersLeft?: number; // Review mode: photos still waiting besides this one; undefined outside it.
   reviewTypes: readonly ReviewType[]; // Review mode: the kinds of details it goes through.
 }
+
+/** What the photo is opened up for: naming faces, or (on a phone) just a larger look. */
+export type PhotoTool = 'tag' | 'large' | null;
+
+/** The face being named, cut out of the photo: the list may cover the photo itself. */
+const FaceCutout: React.FC<{ src: string; image: HTMLImageElement | null; x: number; y: number; face?: DetectedFace }> = ({ src, image, x, y, face }) => {
+  if (!image?.naturalWidth) return null;
+  const side = 56, { naturalWidth: width, naturalHeight: height } = image;
+  const span = face ? 1.5 * Math.max(face.width / 100 * width, face.height / 100 * height) : 0.18 * Math.max(width, height);
+  const scale = side / span;
+  return <div aria-hidden="true" className="relative shrink-0 overflow-hidden rounded border border-edge bg-black" style={{ width: side, height: side }}>
+    <img src={src} alt="" className="absolute max-w-none" style={{ width: width * scale, height: height * scale, left: side / 2 - x / 100 * width * scale, top: side / 2 - y / 100 * height * scale }} />
+  </div>;
+};
 
 export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
   <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
@@ -80,7 +99,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, onShowFaceTagsChange, reviewOthersLeft, reviewTypes }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -93,7 +112,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const [replaceSuccess, setReplaceSuccess] = useState(false);
   const replacingRef = useRef(false);
   const replacementInputRef = useRef<HTMLInputElement>(null);
-  const [isTaggingMode, setIsTaggingMode] = useState<boolean>(false);
+  const phone = useMediaQuery(PHONE_QUERY), touch = useMediaQuery(TOUCH_QUERY);
+  const visible = useVisibleArea();
+  const isTaggingMode = tool === 'tag';
+  const setIsTaggingMode = (on: boolean) => onToolChange(on ? 'tag' : null);
+  const large = phone && tool !== null; // the photo takes the whole phone
+  const [namedTag, setNamedTag] = useState<string | null>(null); // the tag tapped to show its name
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [dismissedFaces, setDismissedFaces] = useState<string[]>([]);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -128,7 +152,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !isReplacing);
 
   // Naming faces needs the face boxes, so it brings hidden tags back.
-  const startTagging = () => { setIsTaggingMode(true); onShowFaceTagsChange(true); };
+  const startTagging = () => { setNamedTag(null); setIsTaggingMode(true); onShowFaceTagsChange(true); };
 
   const handleRestore = async () => {
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
@@ -210,6 +234,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   // --- Spatial Tagging Logic ---
 
   const handleImageClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.target === imageRef.current) setNamedTag(null);
     // Controls and tag labels must never start another face tag through bubbling.
     if (isDeleting || isReplacing || !isTaggingMode || !imageRef.current || event.target !== imageRef.current) return;
     const rect = imageRef.current.getBoundingClientRect();
@@ -329,7 +354,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const peopleOnPhoto = directory.onPhoto(photo);
   const hasFaceData = archivePhotos.some(item => Boolean(item.faceRecognition));
 
-  useEffect(() => { setPendingTag(null); setDismissedFaces([]); }, [activeImage, photo.id, recognitionResult]);
+  useEffect(() => { setPendingTag(null); setNamedTag(null); setDismissedFaces([]); }, [activeImage, photo.id, recognitionResult]);
 
   useEffect(() => {
     if (!isTaggingMode || isRecognizingThisPhoto || (recognitionResult && activeImage === photo.originalUrl)) {
@@ -358,108 +383,72 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     return () => controller.abort();
   }, [isTaggingMode, activeImage, photo.id, isRecognizingThisPhoto, recognitionResult]);
 
+  const dismissFace = pendingTag?.detectionId && <button type="button" className={`text-xs text-slate-400 hover:text-white ${phone ? 'py-1 underline' : 'mt-2'}`} onClick={() => {
+    setDismissedFaces(ids => [...ids, pendingTag.detectionId!]);
+    setPendingTag(null);
+  }}>{t.dismissFaceBox}</button>;
+
   return (
-    <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-[var(--scrim)] animate-in fade-in duration-200">
+    <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className={`fixed inset-0 z-50 flex items-center justify-center ${phone ? '' : 'p-4'} bg-[var(--scrim)] [touch-action:pan-x_pan-y] animate-in fade-in duration-200`}>
       <PhotoNavigation {...navigation} disabled={isDeleting || isReplacing} />
-      <div className="bg-paper border border-hairline shadow-float w-full max-w-6xl h-[100dvh] sm:h-[90vh] flex flex-col md:flex-row overflow-y-auto md:overflow-hidden border border-slate-700 shadow-2xl">
+      <div className={`bg-paper border border-hairline shadow-float w-full max-w-6xl flex flex-col md:flex-row md:overflow-hidden border-slate-700 shadow-2xl ${phone ? 'h-[100dvh]' : 'h-[90vh]'} ${large ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         <fieldset disabled={isDeleting || isReplacing} className="contents" aria-busy={isDeleting || isReplacing}>
-        
-        {/* Left: Image View */}
-        <div className="rk-plate relative min-h-[35vh] shrink-0 md:shrink md:min-h-0 md:flex-1 bg-black flex items-center justify-center overflow-hidden bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTEgMWgydjJIMUMxeiIgZmlsbD0iIzMzMyIgZmlsbC1vcGFjaXR5PSIwLjEiLz48L3N2Zz4=')]">
-            
-            {/* Image Wrapper for relative positioning of tags */}
-            <div 
-                className={`relative inline-block max-w-full max-h-full ${isTaggingMode ? 'cursor-crosshair' : ''}`}
-                onClick={handleImageClick}
-            >
-                <img 
-                    ref={imageRef}
-                    src={activeImage} 
-                    className="max-w-full max-h-[45vh] md:max-h-[85vh] object-contain shadow-2xl" 
-                    alt="Main view"
-                />
 
-                {showFaceTags && (isTaggingMode || (recognitionResult && activeImage === photo.originalUrl)) && unassignedFaces.map((face, index) => (
-                  <button
-                    key={face.id} type="button" aria-label={`${t.detectedFace} ${index + 1}`}
-                    onClick={event => {
-                      event.stopPropagation();
-                      setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
-                    }}
-                    className={`absolute z-10 rounded border-2 bg-cyan-400/5 hover:bg-cyan-400/20 focus:outline-none focus:ring-2 focus:ring-white ${pendingTag?.detectionId === face.id ? 'border-white' : 'border-cyan-400'}`}
-                    style={{ left: `${face.x}%`, top: `${face.y}%`, width: `${face.width}%`, height: `${face.height}%` }}
-                  >
-                    <span aria-hidden="true" className="absolute -top-5 left-0 rounded bg-slate-900/90 px-1 text-xs text-cyan-200">{index + 1}</span>
-                  </button>
-                ))}
-                {/* Render Existing Face Tags */}
-                {showFaceTags && (photo.faceTags || []).map(tag => (
-                    <div  
-                        key={tag.id}
-                        className="absolute w-0 h-0 group"
-                        style={{ left: `${tag.x}%`, top: `${tag.y}%` }}
-                    >
-                         {/* Marker */}
-                         <div className={`absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 border-2 rounded-full shadow-lg cursor-pointer hover:scale-125 transition-transform ${tag.aiSuggested ? 'bg-violet-500/60 border-dashed border-violet-200' : 'bg-sepia-500/50 border-white'}`} />
-                         
-                         {/* Label */}
-                         <div className={`absolute top-4 left-1/2 -translate-x-1/2 bg-black/80 text-white text-xs px-2 py-1 rounded whitespace-nowrap transition-opacity flex items-center gap-2 pointer-events-auto ${tag.aiSuggested ? 'opacity-100 border border-dashed border-violet-400' : 'opacity-0 group-hover:opacity-100'}`}>
-                            {directory.tagLabel(tag, photo)}
-                            {tag.aiSuggested && <AiSuggestionBadge language={language} compact />}
-                            <button aria-label={`${ai.removeFace}: ${directory.tagLabel(tag, photo)}`} type="button" onClick={(e) => { e.stopPropagation(); removeFaceTag(tag.id); }} className="hover:text-red-400">
-                                <X size={10} />
-                            </button>
-                         </div>
-                    </div>
-                ))}
-
-                {pendingTag && <div aria-hidden="true" className="absolute z-20 w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-paper border-2 border-sepia-500" style={{ left: `${pendingTag.x}%`, top: `${pendingTag.y}%` }} />}
-            </div>
-
-            {pendingTag && (
-              <div className="absolute z-40 bottom-24 left-4 right-4 mx-auto max-w-sm rounded border border-hairline shadow-float bg-slate-800 p-3 shadow-xl" onClick={event => event.stopPropagation()}>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium text-white">{t.whoIsThis}</p>
-                  <button type="button" onClick={() => setPendingTag(null)} aria-label={t.cancelTag} className="rounded p-1 text-slate-300 hover:text-white"><X size={16} /></button>
+        {/* Left: the photo, with everything that belongs to it above and below, never over it */}
+        <div className={`rk-plate relative flex flex-col items-center bg-black ${large ? 'h-full w-full' : 'shrink-0 md:min-h-0 md:min-w-0 md:flex-1 md:shrink'}`}>
+            {isTaggingMode && (
+              <div className="flex min-h-[3.25rem] w-full shrink-0 items-center gap-3 border-b border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100">
+                <div role="status" aria-live="polite" className="min-w-0 flex-1 leading-snug">
+                {isRecognizingThisPhoto ? null : isDetecting ? (
+                  <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin shrink-0" />{detectionPhase === 'loading' ? t.faceDetectionLoading : t.faceDetectionRunning}</span>
+                ) : detectionFailed ? t.faceDetectionFailed
+                  : visibleFaces.length === 0 ? t.noFacesDetected
+                  : unassignedFaces.length > 0 ? `${t.facesToName} ${unassignedFaces.length}. ${phone ? t.tagTapFace : t.faceDetectionChoose}`
+                  : t.detectedFacesNamed}
                 </div>
-                <PersonPicker key={`${pendingTag.x}-${pendingTag.y}`} people={directory.people} language={language} label={t.whoIsThis} submitLabel={t.tagPerson} onSelect={confirmPendingTag} autoFocus direction="up" />
-                {pendingTag.detectionId && <button type="button" className="mt-2 text-xs text-slate-400 hover:text-white" onClick={() => {
-                  setDismissedFaces(ids => [...ids, pendingTag.detectionId!]);
-                  setPendingTag(null);
-                }}>{t.dismissFaceBox}</button>}
+                {phone && <button type="button" onClick={() => { setIsTaggingMode(false); setPendingTag(null); }} className="min-h-[40px] shrink-0 rounded-full bg-sepia-600 px-4 text-sm font-semibold text-on-oxblood">{t.tagPeopleDone}</button>}
               </div>
             )}
-            {/* Image Controls */}
-            <div className="absolute bottom-6 flex gap-4 bg-slate-900/80 p-2 rounded-full border border-slate-700 backdrop-blur z-30">
+
+            <PhotoStage
+                src={activeImage} alt="Main view" imageRef={imageRef} language={language}
+                className={large || !phone ? 'min-h-0 w-full flex-1' : 'h-[42dvh] w-full landscape:h-[60dvh] md:h-auto md:min-h-0 md:flex-1'}
+                contentClassName={isTaggingMode ? 'cursor-crosshair' : ''} onContentClick={handleImageClick}
+                holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || isReplacing)}
+                tools={zoom => (
+            <div className="flex w-full shrink-0 flex-wrap items-center justify-center gap-1 border-t border-slate-700 bg-slate-900 px-2 py-1.5 sm:gap-2">
+                {photo.restoredUrl && <span className="mr-auto px-2 text-xs font-medium text-white max-sm:hidden">{viewOriginal ? t.originalScan : t.restoredByAi}</span>}
                 <button 
                     onClick={() => {
                         if (isTaggingMode) setIsTaggingMode(false); else startTagging();
                         setPendingTag(null);
                     }}
-                    className={`p-2 rounded-full transition-colors flex items-center gap-2 ${isTaggingMode ? 'bg-sepia-600 text-on-oxblood' : 'hover:bg-slate-700 text-white'}`}
+                    className={`flex h-10 min-w-10 items-center justify-center gap-2 rounded-full px-2.5 transition-colors ${isTaggingMode ? 'bg-sepia-600 text-on-oxblood' : 'hover:bg-slate-700 text-white'}`}
                     title={t.tagPeopleBtn}
                     aria-label={t.tagPeopleBtn}
                     aria-pressed={isTaggingMode}
+                    type="button"
                 >
                     <MousePointer2 size={20} />
-                    {isTaggingMode && <span className="text-xs font-bold pr-2">{t.clickFace}</span>}
+                    {isTaggingMode && !phone && <span className="text-xs font-bold pr-2">{t.clickFace}</span>}
                 </button>
 
                 <button
-                    type="button" onClick={() => onShowFaceTagsChange(!showFaceTags)} aria-pressed={!showFaceTags}
+                    type="button" onClick={() => { onShowFaceTagsChange(!showFaceTags); setNamedTag(null); }} aria-pressed={!showFaceTags}
                     title={showFaceTags ? t.hideFaceTags : t.showFaceTags} aria-label={t.hideFaceTags}
-                    className={`p-2 rounded-full transition-colors ${showFaceTags ? 'hover:bg-slate-700 text-white' : 'bg-sepia-600 text-on-oxblood'}`}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${showFaceTags ? 'hover:bg-slate-700 text-white' : 'bg-sepia-600 text-on-oxblood'}`}
                 >
                     {showFaceTags ? <ScanFace size={20} aria-hidden="true" /> : <EyeOff size={20} aria-hidden="true" />}
                 </button>
 
-                <div className="w-px h-6 bg-slate-700 my-auto mx-1" />
+                <div className="mx-1 h-6 w-px bg-slate-700" />
 
                 {photo.restoredUrl && (
                     <button 
                         onClick={() => setViewOriginal(!viewOriginal)}
-                        className="p-2 hover:bg-slate-700 rounded-full text-white transition-colors tooltip-trigger"
+                        className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700"
                         title={t.toggleOriginal}
+                        aria-label={`${t.toggleOriginal}: ${viewOriginal ? t.originalScan : t.restoredByAi}`}
                         type="button"
                     >
                         <ArrowLeftRight size={20} />
@@ -468,33 +457,86 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 <a 
                     href={activeImage} 
                     download={`family-time-box-${photo.id}.png`}
-                    className="p-2 hover:bg-slate-700 rounded-full text-white transition-colors"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700"
                     title={t.download}
                 >
                     <Download size={20} />
                 </a>
+                {zoom}
+                {phone && !isTaggingMode && <button type="button" onClick={() => onToolChange(large ? null : 'large')} aria-label={large ? t.shrinkPhoto : t.enlargePhoto} title={large ? t.shrinkPhoto : t.enlargePhoto}
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700">{large ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}</button>}
             </div>
+                )}
+            >
+                {showFaceTags && (isTaggingMode || (recognitionResult && activeImage === photo.originalUrl)) && unassignedFaces.map((face, index) => (
+                  <button
+                    key={face.id} type="button" aria-label={`${t.detectedFace} ${index + 1}`}
+                    onClick={event => {
+                      event.stopPropagation();
+                      startTagging();
+                      setNamedTag(null);
+                      setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
+                    }}
+                    className={`absolute z-10 rounded bg-cyan-400/5 hover:bg-cyan-400/20 focus:outline-none focus:ring-2 focus:ring-white ${pendingTag?.detectionId === face.id ? 'border-white' : 'border-cyan-400'}`}
+                    style={{ left: `${face.x}%`, top: `${face.y}%`, width: `${face.width}%`, height: `${face.height}%`, borderWidth: 'calc(2px / var(--zoom, 1))' }}
+                  >
+                    {!touch && <span aria-hidden="true" className="absolute bottom-full left-0 origin-bottom-left rounded bg-slate-900/90 px-1 text-xs text-cyan-200" style={{ transform: UNZOOMED }}>{index + 1}</span>}
+                  </button>
+                ))}
+                {/* Existing tags are small dots. The name comes on demand (hover, tap), so it hides nobody else;
+                    outside tagging, suggested names wait in the open for someone with a mouse. */}
+                {showFaceTags && (photo.faceTags || []).map(tag => {
+                  const named = namedTag === tag.id, open = named || (Boolean(tag.aiSuggested) && !isTaggingMode && !touch);
+                  return (
+                    <div  
+                        key={tag.id}
+                        className={`absolute h-0 w-0 group hover:z-30 ${named ? 'z-30' : open ? 'z-20' : 'z-10'}`}
+                        style={{ left: `${tag.x}%`, top: `${tag.y}%`, transform: UNZOOMED }}
+                    >
+                         {/* Marker, with room for a finger around it. While faces are being tapped it lets every tap through:
+                             phones hand a tap to the nearest button, which would be the neighbour's dot. */}
+                         <button type="button" aria-label={`${t.showTagName}: ${directory.tagLabel(tag, photo)}`} aria-expanded={named}
+                           onClick={event => { event.stopPropagation(); setNamedTag(named ? null : tag.id); }}
+                           className={`absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full ${isTaggingMode ? touch ? 'pointer-events-none h-5 w-5' : 'h-5 w-5' : touch ? 'h-9 w-9' : 'h-6 w-6'}`}>
+                           <span aria-hidden="true" className={`rounded-full border-2 shadow-lg transition-transform group-hover:scale-125 ${touch ? 'h-2.5 w-2.5' : 'h-4 w-4'} ${tag.aiSuggested ? 'bg-violet-500/60 border-dashed border-violet-200' : 'bg-sepia-500/50 border-white'}`} />
+                         </button>
+                         
+                         {/* Label, kept inside the photo at its edges */}
+                         <div className={`absolute flex items-center gap-2 whitespace-nowrap rounded bg-black/80 px-2 py-1 text-xs text-white transition-opacity ${tag.y > 85 ? 'bottom-3' : 'top-3'} ${tag.aiSuggested ? 'border border-dashed border-violet-400' : ''} ${open ? 'opacity-100' : touch ? 'pointer-events-none opacity-0' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'}`}
+                           style={{ transform: `translateX(-${Math.max(0, Math.min(100, tag.x))}%)` }}>
+                            {directory.tagLabel(tag, photo)}
+                            {tag.aiSuggested && <AiSuggestionBadge language={language} compact />}
+                            <button aria-label={`${ai.removeFace}: ${directory.tagLabel(tag, photo)}`} type="button" onClick={(e) => { e.stopPropagation(); removeFaceTag(tag.id); }} className={`flex items-center justify-center hover:text-red-400 ${touch ? '-my-1 -mr-2 h-9 w-9' : ''}`}>
+                                <X size={touch ? 16 : 10} />
+                            </button>
+                         </div>
+                    </div>
+                  );
+                })}
 
-            {photo.restoredUrl && (
-                <div className="absolute top-6 left-6 bg-black/60 px-3 py-1 rounded text-white text-sm font-medium border border-white/20 z-10">
-                    {viewOriginal ? t.originalScan : t.restoredByAi}
+                {pendingTag && <div aria-hidden="true" className="absolute z-20 h-0 w-0" style={{ left: `${pendingTag.x}%`, top: `${pendingTag.y}%`, transform: UNZOOMED }}><div className="absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-sepia-500 bg-paper" /></div>}
+            </PhotoStage>
+
+            {pendingTag && (
+              // On a phone it hangs from the top of what the keyboard leaves free; elsewhere it floats over the photo.
+              <div className={phone ? 'fixed inset-x-0 z-[70] flex flex-col border-b border-hairline bg-slate-800 p-3 shadow-float' : 'absolute z-40 bottom-24 left-4 right-4 mx-auto max-w-sm rounded border border-hairline shadow-float bg-slate-800 p-3'}
+                style={phone ? { top: visible.top, maxHeight: visible.height } : undefined} data-testid="name-face" onClick={event => event.stopPropagation()}>
+                <div className="mb-2 flex shrink-0 items-center gap-3">
+                  {phone && <FaceCutout src={activeImage} image={imageRef.current} x={pendingTag.x} y={pendingTag.y} face={visibleFaces.find(face => face.id === pendingTag.detectionId)} />}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-white">{t.whoIsThis}</p>
+                    {phone && dismissFace}
+                  </div>
+                  <button type="button" onClick={() => setPendingTag(null)} aria-label={t.cancelTag} className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-slate-300 hover:text-white"><X size={phone ? 22 : 16} /></button>
                 </div>
-            )}
-            
-            {isTaggingMode && !isRecognizingThisPhoto && (
-              <div role="status" aria-live="polite" className="absolute top-4 left-4 right-4 z-30 mx-auto max-w-md rounded-lg border border-slate-600 bg-slate-900/90 px-3 py-2 text-sm text-slate-100 pointer-events-none">
-                {isDetecting ? (
-                  <span className="flex items-center gap-2"><Loader2 size={16} className="animate-spin shrink-0" />{detectionPhase === 'loading' ? t.faceDetectionLoading : t.faceDetectionRunning}</span>
-                ) : detectionFailed ? t.faceDetectionFailed
-                  : visibleFaces.length === 0 ? t.noFacesDetected
-                  : unassignedFaces.length > 0 ? `${t.facesToName} ${unassignedFaces.length}. ${t.faceDetectionChoose}`
-                  : t.detectedFacesNamed}
+                <PersonPicker key={`${pendingTag.x}-${pendingTag.y}`} people={directory.people} language={language} label={t.whoIsThis} submitLabel={t.tagPerson} onSelect={confirmPendingTag} autoFocus direction={phone ? 'inline' : 'up'} />
+                {!phone && dismissFace}
               </div>
             )}
         </div>
         {/* Right: Controls & Metadata */}
-        <div className="w-full md:w-[400px] shrink-0 bg-slate-800 p-4 sm:p-6 md:overflow-y-auto flex flex-col gap-6 border-l border-slate-700">
-            <div className="space-y-3">
+        <div hidden={large} className={`${large ? 'hidden' : 'flex'} w-full md:w-[400px] shrink-0 bg-slate-800 p-4 sm:p-6 md:overflow-y-auto flex-col gap-6 border-l border-slate-700`}>
+            <div className="space-y-3 max-md:sticky max-md:top-0 max-md:z-30 max-md:-mx-4 max-md:-mt-4 max-md:border-b max-md:border-hairline max-md:bg-slate-800 max-md:px-4 max-md:py-2 sm:max-md:-mx-6 sm:max-md:-mt-6 sm:max-md:px-6">
               <div className="flex justify-between items-center gap-2">
                 <h2 className="text-xl font-semibold text-white">{t.photoDetails}</h2>
                 <div className="flex items-center gap-1">

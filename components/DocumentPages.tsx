@@ -3,6 +3,7 @@ import { ArrowLeftRight, ChevronDown, ChevronUp, Download, Loader2, MoveHorizont
 import type { DocumentPage, Language } from '../types';
 import { documentTranslations } from '../utils/documentTranslations';
 import { modalDialogOpen } from '../hooks/useOverlay';
+import { useSwipe } from '../hooks/useSwipe';
 import './Documents.css';
 
 interface DocumentPagesProps {
@@ -13,15 +14,18 @@ interface DocumentPagesProps {
   showRail?: boolean; // thumbnails beside the page; the editor has its own page list
   restoringIds?: ReadonlySet<string>;
   description?: string;
+  onPrevious?: () => void; // a swipe sideways goes to the document before or after
+  onNext?: () => void;
 }
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /**
  * The pages of one document. Pages run downwards (scroll, swipe, ↑ ↓, Page Up/Down, thumbnails),
- * while ← → and the arrows at the window's sides move between documents.
+ * while ← →, a swipe sideways and the arrows at the window's sides move between documents.
  */
-export const DocumentPages: React.FC<DocumentPagesProps> = ({ pages, activeId, onActiveChange, language, showRail = false, restoringIds, description }) => {
+export const DocumentPages: React.FC<DocumentPagesProps> = ({ pages, activeId, onActiveChange, language, showRail = false, restoringIds, description, onPrevious, onNext }) => {
+  const swipe = useSwipe(onPrevious, onNext);
   const d = documentTranslations[language];
   const [fitWidth, setFitWidth] = useState(false);
   const [originals, setOriginals] = useState<ReadonlySet<string>>(new Set()); // restored pages shown as scanned
@@ -106,7 +110,7 @@ export const DocumentPages: React.FC<DocumentPagesProps> = ({ pages, activeId, o
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 gap-3">
       <div className="relative min-w-0 flex-1">
-        <div ref={scroller} onScroll={syncReached} onWheel={takeOver} onTouchMove={takeOver} onPointerDown={takeOver} className={`doc-scroll ${fitWidth ? 'is-width' : 'is-page'}`}>
+        <div ref={scroller} {...swipe} onScroll={syncReached} onWheel={takeOver} onTouchMove={takeOver} onPointerDown={takeOver} className={`doc-scroll ${fitWidth ? 'is-width' : 'is-page'}`}>
           {pages.map((item, position) => (
             <figure key={item.id} data-page={item.id} className="doc-page" aria-label={`${d.page} ${position + 1}`}>
               <img src={imageOf(item)} loading={Math.abs(position - index) < 2 ? 'eager' : 'lazy'} decoding="async" draggable={false}
