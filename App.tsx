@@ -4,8 +4,7 @@ import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognition
 import { DocumentsView, FamilyTree } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
-import { PhotoEditor, type PhotoAiResult } from './components/PhotoEditor';
-import { PhotoPresentation } from './components/PhotoPresentation';
+import { PhotoEditor, type PhotoAiResult, type PhotoTool } from './components/PhotoEditor';
 import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
@@ -64,14 +63,15 @@ const App: React.FC = () => {
   const [reviewing, setReviewing] = useState(false);
   const [reviewTypes, setReviewTypes] = useState<readonly ReviewType[]>(loadReviewTypes);
   // Slideshow: the filtered gallery's photo ids when Play was pressed, or null when closed.
-  const [slideshowIds, setSlideshowIds] = useState<string[] | null>(null);
+  const [presenting, setPresenting] = useState(false); // opened with Play, whichever mode the gallery is in
   const photosRef = useRef(photos);
   photosRef.current = photos;
   const [isEditing, setIsEditing] = useState<boolean>(true);
   // Kept here so the choice stays while moving between photos.
   const [showFaceTags, setShowFaceTags] = useState(true);
+  const [photoTool, setPhotoTool] = useState<PhotoTool>(null); // goes along from photo to photo
   const navigationEdge = useViewportEdge();
-  usePageScrollLock(Boolean(selectedPhoto || slideshowIds));
+  usePageScrollLock(Boolean(selectedPhoto));
   const [viewMode, setViewMode] = useState<ViewMode>('gallery');
   const [showSettings, setShowSettings] = useState(false);
   const [showJobs, setShowJobs] = useState(false);
@@ -553,8 +553,17 @@ const App: React.FC = () => {
     const next = navigationPhotos[reviewing ? (selectedIndex + direction + total) % total : selectedIndex + direction];
     if (selectedIndex >= 0 && next) setSelectedPhoto(next);
   };
+  const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
+  useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
+  useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
   const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes)), [filteredPhotos, directory, reviewTypes]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
+  const startSlideshow = () => {
+    if (!filteredPhotos.length) return;
+    setPhotoSequence(filteredPhotos.map(photo => photo.id));
+    setPresenting(true);
+    setSelectedPhoto(filteredPhotos[0]);
+  };
   const startReview = () => {
     if (!reviewQueue.length) return;
     setPhotoSequence(reviewQueue.map(photo => photo.id));
@@ -592,7 +601,7 @@ const App: React.FC = () => {
     }
   };
   const openPhotoId = selectedPhoto?.id;
-  useEffect(() => { if (openPhotoId) void refreshPhoto(openPhotoId); }, [openPhotoId]);
+  useEffect(() => { if (openPhotoId && !presenting) void refreshPhoto(openPhotoId); }, [openPhotoId, presenting]);
 
   // Storage updated the photos of renamed people and of names that became shared; show the same here.
   const showStoredTree = ({ people: previous }: FamilyTreeData, { people: next }: FamilyTreeData) => {
@@ -632,7 +641,7 @@ const App: React.FC = () => {
 
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -640,7 +649,7 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -688,7 +697,7 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !slideshowIds, // the slideshow gets the device to itself
+    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
@@ -850,7 +859,7 @@ const App: React.FC = () => {
               {/* Play: the gallery's hero action, a slideshow of the photos the filters show */}
               <button type="button" className="rk-hero-play" aria-label={t.playSlideshow}
                 title={filteredPhotos.length ? t.playSlideshow : t.playNoPhotos} aria-disabled={filteredPhotos.length === 0}
-                onClick={() => { if (filteredPhotos.length) setSlideshowIds(filteredPhotos.map(photo => photo.id)); }}>
+                onClick={startSlideshow}>
                 <Play size={22} fill="currentColor" strokeWidth={1.5} aria-hidden="true" />
               </button>
               <div className="rk-titleblock">
@@ -936,7 +945,7 @@ const App: React.FC = () => {
       {/* Viewing / Editing Modals */}
       {selectedPhoto && (
           <>
-            {isEditing || reviewing ? (
+            {editorOpen ? (
                 <PhotoEditor
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
@@ -958,26 +967,26 @@ const App: React.FC = () => {
                     onView={() => setIsEditing(false)}
                     showFaceTags={showFaceTags}
                     onShowFaceTagsChange={setShowFaceTags}
+                    tool={photoTool}
+                    onToolChange={setPhotoTool}
                     getCurrentPhoto={getCurrentPhoto}
                     reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
                     reviewTypes={reviewTypes}
                 />
             ) : (
-                <PhotoPresentation
-                    key={selectedPhoto.id}
-                    photo={selectedPhoto}
+                <Slideshow
+                    photos={navigationPhotos}
+                    photoId={selectedPhoto.id}
+                    onPhotoChange={setSelectedPhoto}
+                    autoPlay={presenting}
+                    seconds={storageService.getSettings().slideSeconds}
                     directory={directory}
                     language={language}
                     onClose={() => setSelectedPhoto(null)}
-                    onEdit={() => setIsEditing(true)}
-                    navigation={navigation}
+                    onEdit={() => { setPresenting(false); setIsEditing(true); }}
                 />
             )}
           </>
-      )}
-      {slideshowIds && (
-        <Slideshow photos={slideshowIds.map(id => photosById.get(id)).filter((photo): photo is Photo => Boolean(photo))}
-          directory={directory} language={language} seconds={storageService.getSettings().slideSeconds} onClose={() => setSlideshowIds(null)} />
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
         waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}

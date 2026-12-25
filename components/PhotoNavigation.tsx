@@ -46,22 +46,22 @@ export const useViewportEdge = (): PhotoNavigationProps['activeEdge'] => {
   return edge;
 };
 
+const neighbours = ({ index, total, loop }: Pick<PhotoNavigationProps, 'index' | 'total' | 'loop'>) => {
+  const loops = loop && index >= 0 && total > 1;
+  return { hasPrevious: loops || index > 0, hasNext: loops || index >= 0 && index < total - 1 };
+};
+
+/** Where a swipe leads: the same places as the arrows, nothing at the ends. */
+export const swipeTargets = (navigation: PhotoNavigationProps, disabled = false) => {
+  const { hasPrevious, hasNext } = neighbours(navigation);
+  return { onPrevious: hasPrevious && !disabled ? navigation.onPrevious : undefined, onNext: hasNext && !disabled ? navigation.onNext : undefined };
+};
+
+/** Arrows at the window's sides, shown when a mouse comes near. Touch screens swipe instead, so there they stay hidden. */
 export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, language, onPrevious, onNext, activeEdge, disabled = false, loop = false, labels }) => {
   const t = translations[language];
   const text = labels || { group: t.photoNavigation, position: t.photoPosition, previous: t.previousPhoto, next: t.nextPhoto };
-  const loops = loop && index >= 0 && total > 1;
-  const hasPrevious = loops || index > 0;
-  const hasNext = loops || index >= 0 && index < total - 1;
-  const [showTouchControls, setShowTouchControls] = useState(false);
-
-  useEffect(() => {
-    const media = window.matchMedia('(hover: none), (pointer: coarse)');
-    const update = () => setShowTouchControls(media.matches);
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
-
+  const { hasPrevious, hasNext } = neighbours({ index, total, loop });
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (disabled || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -80,8 +80,8 @@ export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, 
   }, [disabled, hasPrevious, hasNext, onPrevious, onNext]);
 
   const arrowClasses = (available: boolean, edge: 'left' | 'right') => {
-    const revealed = available && !disabled && (activeEdge === edge || showTouchControls);
-    return `fixed top-1/2 -translate-y-1/2 flex h-16 w-11 items-center justify-center rounded-full bg-black/30 text-white/80 backdrop-blur-sm transition-opacity duration-200 hover:bg-black/50 hover:text-white focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-sepia-400 motion-reduce:transition-none ${revealed ? `${showTouchControls ? 'opacity-40' : 'opacity-100'} pointer-events-auto` : 'opacity-0 pointer-events-none'}`;
+    const revealed = available && !disabled && activeEdge === edge;
+    return `fixed top-1/2 -translate-y-1/2 flex h-16 w-11 items-center justify-center rounded-full bg-black/30 text-white/80 backdrop-blur-sm transition-opacity duration-200 hover:bg-black/50 hover:text-white focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-sepia-400 motion-reduce:transition-none ${revealed ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`;
   };
 
   return (

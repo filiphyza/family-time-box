@@ -44,14 +44,14 @@ for (const folder of [false, true]) {
     await page.reload();
     await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'A dated family photo', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '1984', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true }).getByText('1984', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
     await expect(precision).toHaveValue('year');
     await precision.selectOption('month');
     await editor.getByRole('combobox', { name: 'Date Taken month', exact: true }).selectOption('2');
     await expect.poll(() => savedDate(page)).toBe('1984-02');
     await editor.getByRole('button', { name: 'View mode', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'February 1984', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true }).getByText('February 1984', { exact: true })).toBeVisible();
   });
 }
 

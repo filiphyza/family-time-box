@@ -6,7 +6,7 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import { useEscapeKey } from '../hooks/useOverlay';
-import { PhotoNavigation, type PhotoNavigationProps } from './PhotoNavigation';
+import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { DocumentPages } from './DocumentPages';
 import { UnconfirmedBadge } from './Unconfirmed';
 
@@ -53,7 +53,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
         {/* Both parts stay on screen: the pages scroll on their own, and so do long details. */}
         <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row md:gap-8">
           <div className="min-h-0 min-w-0 flex-1">
-            <DocumentPages showRail pages={document.pages} activeId={pageId} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={name || document.description} />
+            <DocumentPages {...swipeTargets(navigation)} showRail pages={document.pages} activeId={pageId} onActiveChange={onPageChange} language={language} restoringIds={restoringIds} description={name || document.description} />
           </div>
           <aside aria-label={d.details} className="max-h-[32%] shrink-0 space-y-4 overflow-y-auto border border-hairline bg-paper p-4 md:max-h-full md:w-[320px] md:space-y-6 md:self-start md:p-7 lg:w-[360px]">
             <div className="space-y-2">

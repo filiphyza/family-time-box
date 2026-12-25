@@ -80,25 +80,24 @@ test('central edit mode applies to every photo until switched back to viewing', 
   await expect(editor(page)).toBeVisible();
 });
 
-test('viewing supports buttons and arrow keys in gallery order with clear boundaries', async ({ page }) => {
+test('viewing supports buttons and arrow keys in gallery order and goes round at the ends', async ({ page }) => {
   await seed(page);
   await mode(page).setChecked(false);
   await open(page, 3);
   await expect(position(page)).toHaveText('1 / 3');
-  await expect(previous(page)).toBeDisabled();
-  await expect(next(page)).toBeEnabled();
   await navigate(page, 'next');
   await expect(position(page)).toHaveText('2 / 3');
   await expect(page.getByRole('img', { name: 'Navigation memory 2', exact: true }).last()).toBeVisible();
   await page.keyboard.press('ArrowRight');
   await expect(position(page)).toHaveText('3 / 3');
   await expect(page.getByRole('img', { name: 'Navigation memory 1', exact: true }).last()).toBeVisible();
-  await expect(next(page)).toBeDisabled();
+  await navigate(page, 'next');
+  await expect(position(page)).toHaveText('1 / 3');
   await navigate(page, 'previous');
-  await expect(position(page)).toHaveText('2 / 3');
+  await expect(position(page)).toHaveText('3 / 3');
+  await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await expect(position(page)).toHaveText('1 / 3');
-  await expect(previous(page)).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Enhance / Edit', exact: true })).toBeVisible();
 });
 
@@ -162,7 +161,6 @@ test('both modes navigate only the filtered gallery and keep the current positio
   await expect(position(page)).toHaveText('1 / 2');
   await navigate(page, 'next');
   await expect(position(page)).toHaveText('2 / 2');
-  await expect(next(page)).toBeDisabled();
   await expect(page.getByRole('img', { name: 'Navigation memory 1', exact: true }).last()).toBeVisible();
   await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).click();
   await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 1');
@@ -251,67 +249,46 @@ test('pending deletion disables navigation and keeps central edit mode after com
   await expect(editor(page)).toBeVisible();
 });
 
-for (const editing of [false, true]) {
-  test(`${editing ? 'editing' : 'viewing'} reveals only the arrow near the matching viewport edge`, async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await seed(page);
-    await mode(page).setChecked(editing);
-    await open(page, 2);
-    await page.mouse.move(720, 450);
-    await expectHiddenArrows(page);
+test('editing reveals only the arrow near the matching viewport edge', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await seed(page);
+  await mode(page).setChecked(true);
+  await open(page, 2);
+  await page.mouse.move(720, 450);
+  await expectHiddenArrows(page);
 
-    await page.mouse.move(5, 180);
-    await expectRevealed(previous(page));
-    await expect(next(page)).toHaveCSS('opacity', '0');
-    const left = await previous(page).boundingBox();
-    expect(left.x).toBeLessThan(80);
-    expect(left.y + left.height / 2).toBeCloseTo(450, 0);
+  await page.mouse.move(5, 180);
+  await expectRevealed(previous(page));
+  await expect(next(page)).toHaveCSS('opacity', '0');
+  const left = await previous(page).boundingBox();
+  expect(left.x).toBeLessThan(80);
+  expect(left.y + left.height / 2).toBeCloseTo(450, 0);
 
-    await page.mouse.move(1435, 700);
-    await expectRevealed(next(page));
-    await expect(previous(page)).toHaveCSS('opacity', '0');
-    const right = await next(page).boundingBox();
-    expect(right.x + right.width).toBeGreaterThan(1360);
-    expect(right.y + right.height / 2).toBeCloseTo(450, 0);
+  await page.mouse.move(1435, 700);
+  await expectRevealed(next(page));
+  await expect(previous(page)).toHaveCSS('opacity', '0');
+  const right = await next(page).boundingBox();
+  expect(right.x + right.width).toBeGreaterThan(1360);
+  expect(right.y + right.height / 2).toBeCloseTo(450, 0);
 
-    await navigate(page, 'next');
-    await expect(position(page)).toHaveText('3 / 3');
-    await page.mouse.move(720, 450);
-    await expectHiddenArrows(page);
-    await page.keyboard.press('ArrowLeft');
-    await expect(position(page)).toHaveText('2 / 3');
-    await expectHiddenArrows(page);
-    await page.keyboard.press('ArrowLeft');
-    await expect(position(page)).toHaveText('1 / 3');
+  await navigate(page, 'next');
+  await expect(position(page)).toHaveText('3 / 3');
+  await page.mouse.move(720, 450);
+  await expectHiddenArrows(page);
+  await page.keyboard.press('ArrowLeft');
+  await expect(position(page)).toHaveText('2 / 3');
+  await expectHiddenArrows(page);
+  await page.keyboard.press('ArrowLeft');
+  await expect(position(page)).toHaveText('1 / 3');
 
-    await page.mouse.move(right.x + right.width / 2, right.y + right.height / 2);
-    await expectRevealed(next(page));
-    await page.mouse.down();
-    await page.mouse.up();
-    await expect(position(page)).toHaveText('2 / 3');
-    // The next editor/viewer is keyed by photo ID; a stationary pointer must still work.
-    await expectRevealed(next(page));
-    await page.mouse.down();
-    await page.mouse.up();
-    await expect(position(page)).toHaveText('3 / 3');
-  });
-}
-
-test('touch users can discover and tap the edge arrows', async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: test.info().project.use.baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-  const page = await context.newPage();
-  try {
-    await seed(page);
-    await mode(page).setChecked(false);
-    await open(page, 2);
-    await expect.poll(() => next(page).evaluate(element => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
-    await next(page).tap();
-    await expect(position(page)).toHaveText('3 / 3');
-    await page.getByRole('button', { name: 'Enhance / Edit', exact: true }).tap();
-    await expect.poll(() => previous(page).evaluate(element => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
-    await previous(page).tap();
-    await expect(position(page)).toHaveText('2 / 3');
-  } finally {
-    await context.close();
-  }
+  await page.mouse.move(right.x + right.width / 2, right.y + right.height / 2);
+  await expectRevealed(next(page));
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(position(page)).toHaveText('2 / 3');
+  // The next editor/viewer is keyed by photo ID; a stationary pointer must still work.
+  await expectRevealed(next(page));
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(position(page)).toHaveText('3 / 3');
 });

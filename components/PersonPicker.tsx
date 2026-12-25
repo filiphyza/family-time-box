@@ -19,7 +19,7 @@ interface PersonPickerProps {
   label?: string;
   submitLabel?: string;
   autoFocus?: boolean;
-  direction?: 'up' | 'down';
+  direction?: 'up' | 'down' | 'inline'; // inline: the list takes its own space and shrinks to what is left
   multiple?: boolean; // the list stays open after a choice, to pick several people in a row
   addedText?: string; // shown when the typed person is already chosen
   allAddedText?: string; // shown when nobody is left to choose
@@ -60,7 +60,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
 
   return (
     <form
-      className="relative min-w-0"
+      className={`relative min-w-0 ${direction === 'inline' ? 'flex min-h-0 flex-col' : ''}`}
       onSubmit={event => {
         event.preventDefault(); event.stopPropagation();
         // Several people with the typed name: the list stays open to pick one of them.
@@ -102,15 +102,15 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
       </div>
       {alreadySelected && <p role="status" className="mt-1 text-xs text-slate-400">{addedText || t.personAlreadyAdded}</p>}
       {open && (
-        <div className={`absolute inset-x-0 z-50 rounded border border-hairline bg-paper shadow-float ${direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-1'}`}>
-          <ul id={listId} role="listbox" aria-label={t.archivePeople} className="max-h-44 overflow-y-auto py-1">
+        <div className={`rounded border border-hairline bg-paper ${direction === 'inline' ? 'mt-2 flex min-h-0 flex-col' : `absolute inset-x-0 z-50 shadow-float ${direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-1'}`}`}>
+          <ul id={listId} role="listbox" aria-label={t.archivePeople} className={`overflow-y-auto py-1 ${direction === 'inline' ? 'max-h-[45dvh] min-h-0 overscroll-contain' : 'max-h-44'}`}>
             {options.map((option, index) => (
               <li
                 id={`${listId}-${index}`} key={option.key} role="option" aria-selected={index === highlightedIndex}
                 onMouseDown={event => event.preventDefault()}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => choose(option.person)}
-                className={`cursor-pointer px-3 py-2 text-sm break-words ${index === highlightedIndex ? 'bg-slate-700 text-white' : 'text-slate-200 hover:bg-slate-800'}`}
+                className={`cursor-pointer px-3 ${direction === 'inline' ? 'py-3' : 'py-2'} text-sm break-words ${index === highlightedIndex ? 'bg-slate-700 text-white' : 'text-slate-200 hover:bg-slate-800'}`}
               >{option.label}</li>
             ))}
           </ul>

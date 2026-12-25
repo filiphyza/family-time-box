@@ -279,3 +279,37 @@ test('phones get a third tab and Slovak says Dokumenty', async ({ page }) => {
   await expect.poll(() => pageInView(dialog)).toBe(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test('a swipe sideways changes the document, up and down the page, and the side arrows stay hidden', async ({ page }) => {
+    await seed(page, [{ id: 'first', pages: 2, date: '1950' }, { id: 'second', pages: 1, date: '1960' }]);
+    const client = await page.context().newCDPSession(page);
+    const swipe = async (scope, x, y) => {
+      const area = await scope.locator('.doc-scroll').boundingBox();
+      const from = { x: area.x + area.width / 2 - x / 2, y: area.y + area.height / 2 - y / 2 };
+      await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+      for (let step = 1; step <= 12; step++) {
+        await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + x * step / 12, y: from.y + y * step / 12 }] });
+        await page.waitForTimeout(16); // a frame, as a finger would take
+      }
+      await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const at = page.getByLabel('Document position', { exact: true });
+    for (const scope of [editor(page), viewer(page)]) {
+      await tile(page, 'first').click();
+      await expect(at).toHaveText('1 / 2');
+      await expect(page.getByRole('button', { name: 'Next document', exact: true })).toHaveCSS('opacity', '0');
+      await swipe(scope, 0, -0.6 * (await scope.locator('.doc-scroll').boundingBox()).height);
+      await expect(position(scope)).toHaveText('2 / 2');
+      await expect(at).toHaveText('1 / 2');
+      await page.waitForTimeout(500);
+      await swipe(scope, -200, 0);
+      await expect(at).toHaveText('2 / 2');
+      await swipe(scope, 200, 0);
+      await expect(at).toHaveText('1 / 2');
+      await page.keyboard.press('Escape');
+      await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
+    }
+  });
+});
