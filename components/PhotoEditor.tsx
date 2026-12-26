@@ -13,6 +13,7 @@ import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
+import { withPhotoDetail } from '../utils/photoDetails';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
 import { personNameKey } from '../utils/people';
@@ -310,14 +311,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const updateField = (field: keyof Photo, value: any) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const updated = { ...current, [field]: value };
-    if (field === 'dateOfPhoto' || field === 'location') {
-      updated.aiMetadata = { ...current.aiMetadata };
-      delete updated.aiMetadata[field];
-      if (current.autoSuggestions) updated.autoSuggestions = { ...current.autoSuggestions, metadata: false };
-      // Nothing left to be unsure about.
-      if (!String(value).trim() && current.unconfirmed) updated.unconfirmed = { ...current.unconfirmed, [field === 'dateOfPhoto' ? 'date' : 'location']: false };
-    }
+    const updated = field === 'dateOfPhoto' || field === 'location' ? withPhotoDetail(current, field, String(value)) : { ...current, [field]: value };
     // Editing a suggested description makes it the family's own text.
     if (field === 'description' && current.aiMetadata?.description) {
       updated.aiMetadata = { ...current.aiMetadata };

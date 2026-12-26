@@ -9,13 +9,15 @@ interface PhotoDateFieldProps {
   language: Language;
   onChange: (value: string) => void;
   label?: string;
+  required?: boolean; // a date has to be entered: starts with the year and does not offer "unknown"
+  onInvalidChange?: (invalid: boolean) => void; // while the parts typed so far are not a date
 }
 
-export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language, onChange, label }) => {
+export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language, onChange, label, required = false, onInvalidChange }) => {
   const t = translations[language];
   const title = label || t.dateTaken;
   const errorId = useId();
-  const [draft, setDraft] = useState(() => partialDateDraft(value));
+  const [draft, setDraft] = useState<PartialDateDraft>(() => required && !value ? { ...partialDateDraft(value), precision: 'year' } : partialDateDraft(value));
   const [invalid, setInvalid] = useState(false);
   useUnsavedInput(invalid);
   const savedValue = useRef(value);
@@ -32,6 +34,7 @@ export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language,
     const date = serializePartialDate(next) || '';
     const valid = !date || isPartialDate(date);
     setInvalid(!valid);
+    onInvalidChange?.(!valid);
     // Keep incomplete edits in the field without replacing the last saved date.
     if (valid && date !== value) { savedValue.current = date; onChange(date); }
   };
@@ -47,7 +50,7 @@ export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language,
     <label className={labelClass}>{t.treeDatePrecision}
       <select aria-label={dateLabel(t.treeDatePrecision)} value={draft.precision} className={inputClass}
         onChange={event => update({ ...draft, precision: event.target.value as DatePrecision })}>
-        <option value="none">{t.treeDateUnknown}</option>
+        {!required && <option value="none">{t.treeDateUnknown}</option>}
         <option value="year">{t.treeDateYear}</option>
         <option value="month">{t.treeDateMonth}</option>
         <option value="date">{t.treeDateFull}</option>

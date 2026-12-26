@@ -145,3 +145,40 @@ test('family groups from the tree tick their people in the People filter', async
   await expect.poll(() => shown(page)).toHaveLength(9);
   await expect(filterButton).toHaveText('All family members');
 });
+
+test('one button resets the search and every filter, and leaves the order alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await seed(page);
+  // The Slovak toolbar is the widest: the button must not push it to a second row.
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' }); });
+  await page.reload();
+  const toolbar = page.locator('.rk-gallery > .sticky');
+  const { height } = await toolbar.boundingBox();
+  await page.getByRole('searchbox').fill('Filter');
+  await expect(page.getByRole('button', { name: 'Zrušiť všetky filtre', exact: true })).toBeVisible();
+  expect((await toolbar.boundingBox()).height).toBe(height);
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'en' }); });
+  await page.reload();
+  const reset = page.getByRole('button', { name: 'Reset all filters', exact: true });
+  await expect(reset).toHaveCount(0); // nothing to reset
+  await page.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('upload');
+  await page.getByRole('button', { name: 'All places', exact: true }).click();
+  await page.getByRole('group', { name: 'All places', exact: true }).getByRole('checkbox', { name: 'Senica', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.getByRole('spinbutton', { name: 'From year', exact: true }).fill('1980');
+  await page.getByRole('searchbox').fill('Filter');
+  await expect.poll(() => shown(page)).toEqual(['Filter senica-1987']);
+  await reset.click();
+  await expect(page.locator('main img')).toHaveCount(4);
+  await expect(page.getByRole('searchbox')).toHaveValue('');
+  await expect(page.getByRole('searchbox')).toBeFocused();
+  await expect(page.getByRole('spinbutton', { name: 'From year', exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'All places', exact: true })).toHaveText('All places');
+  await expect(page.getByRole('combobox', { name: 'Sort by', exact: true })).toHaveValue('upload');
+  await expect(reset).toHaveCount(0);
+
+  await page.getByRole('searchbox').fill('nothing like this');
+  await expect(page.locator('main img')).toHaveCount(0);
+  await page.locator('main').getByRole('button', { name: 'Reset all filters', exact: true }).last().click(); // under "No photos found."
+  await expect(page.locator('main img')).toHaveCount(4);
+});

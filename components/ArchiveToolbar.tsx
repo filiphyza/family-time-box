@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { Filter, MapPin, PlusCircle, Search, Users } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Filter, FilterX, MapPin, PlusCircle, Search, Users } from 'lucide-react';
 import type { FilterState, Language } from '../types';
 import { translations } from '../utils/translations';
 import type { PeopleDirectory } from '../utils/personDirectory';
+import { TOUCH_QUERY } from '../hooks/useMediaQuery';
+import { emptyFilters, hasFilters } from '../utils/archiveFilters';
 import { MultiFilter } from './MultiFilter';
 
 interface ArchiveToolbarProps {
@@ -18,11 +20,13 @@ interface ArchiveToolbarProps {
   addLabel: string;
   onAdd: () => void;
   sortControl?: React.ReactNode; // shown after the filters
+  phoneAction?: React.ReactNode; // on phones, before the edit mode switch
 }
 
 /** Toolbar (Rieky v2) of the photo and document pages: thin, sticky under the header. */
-export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl }) => {
+export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl, phoneAction }) => {
   const t = translations[language];
+  const searchInput = useRef<HTMLInputElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const set = (change: Partial<FilterState>) => onFiltersChange(current => ({ ...current, ...change }));
   const peopleOptions = useMemo(() => {
@@ -33,6 +37,11 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
   }, [directory, filters.people]);
   const locationOptions = useMemo(() => locations.map(place => ({ value: place, label: place })), [locations]);
   const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0);
+  const reset = () => {
+    onFiltersChange(emptyFilters);
+    // The button goes away; the focus stays in the toolbar, without opening a phone's keyboard.
+    if (!window.matchMedia(TOUCH_QUERY).matches) searchInput.current?.focus({ preventScroll: true });
+  };
   const filterSelects = (
     <>
       <MultiFilter label={t.allPeople} icon={Users} options={peopleOptions} selected={filters.people}
@@ -61,7 +70,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
         <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs">
           <span className="sr-only">{searchPlaceholder}</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
-          <input type="search" placeholder={searchPlaceholder} value={filters.searchTerm}
+          <input ref={searchInput} type="search" placeholder={searchPlaceholder} value={filters.searchTerm}
             onChange={event => set({ searchTerm: event.target.value })}
             className="h-10 w-full rounded border border-edge bg-paper pl-9 pr-3 text-[15px] text-ink focus:border-oxblood focus:outline-none lg:h-9" />
         </label>
@@ -70,6 +79,11 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
           className="flex h-10 shrink-0 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink lg:hidden">
           <Filter size={16} strokeWidth={1.5} aria-hidden="true" />{t.filter}{activeFilterCount > 0 && <span className="text-oxblood">({activeFilterCount})</span>}
         </button>
+        {hasFilters(filters) && <button type="button" onClick={reset} aria-label={t.resetFilters} title={t.resetFilters}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-edge bg-paper text-oxblood hover:border-ink-soft lg:h-9 lg:w-9">
+          <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />
+        </button>}
+        {phoneAction && <div className="sm:hidden">{phoneAction}</div>}
         {/* The view's own actions, at the end of the row */}
         <div className="ml-auto flex shrink-0 items-center gap-4">
           <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
