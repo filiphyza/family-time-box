@@ -25,3 +25,10 @@ export const DocumentsView = lazyView(async () => (await import('./DocumentsView
     </div>
   );
 });
+
+// Dialogs. They are fetched ahead with the pages, so there is nothing to show meanwhile.
+const nothing = () => null;
+export const SettingsModal = lazyView(async () => (await import('./SettingsModal')).SettingsModal, language => translations[language].settingsTitle, nothing);
+export const BulkEditDialog = lazyView(async () => (await import('./BulkEditDialog')).BulkEditDialog, language => translations[language].bulkTitle, nothing);
+export const AddToSeriesDialog = lazyView(async () => (await import('./SeriesDialogs')).AddToSeriesDialog, language => translations[language].seriesAdd, nothing);
+export const EditSeriesDialog = lazyView(async () => (await import('./SeriesDialogs')).EditSeriesDialog, language => translations[language].seriesEdit, nothing);
