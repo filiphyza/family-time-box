@@ -201,6 +201,8 @@ export const treeEditSummary = ({ added, removed, changed, families, labels }: T
     return [parentIds, children].filter(ids => ids.length).map(ids => ids.map(id => labels[id]).join(' + ')).join(' – ');
   }).filter(Boolean),
   detached: families.map(({ parentIds, childIds, unlinkedParents, unlinkedChildren }) =>
+    // Children who only moved to the couple their parent joined were linked, not detached.
+    unlinkedChildren.length && unlinkedChildren.every(id => families.some(family => family.addedChildren.includes(id))) ? '' :
     // Those who left, with those they left.
     [unlinkedChildren.length ? unlinkedChildren : unlinkedParents, unlinkedChildren.length ? parentIds : childIds].filter(ids => ids.length).map(ids => ids.map(id => labels[id]).join(' + ')).join(' – ')
   ).filter((text, index) => text && (families[index].unlinkedParents.length || families[index].unlinkedChildren.length)),

@@ -39,14 +39,13 @@ test.describe('on a touch phone', () => {
     const start = { x: before.x + 20, y: before.y + 20 };
     await touch(client, 'touchStart', [start]);
     for (let step = 1; step <= 8; step++) await touch(client, 'touchMove', [{ x: start.x + step * 10, y: start.y + step * 6 }]);
+    await page.waitForTimeout(150); // rests: Chromium swallows the first tap after a flick
     await touch(client, 'touchEnd', []);
     const after = await card.boundingBox();
     expect(after.x - before.x).toBeCloseTo(80, 0);
     expect(after.y - before.y).toBeCloseTo(48, 0);
     await expect(page.locator('#family-tree-details')).not.toHaveClass(/ft-details-open/);
 
-    // Chromium treats a tap arriving within milliseconds of a drag as stopping the fling, so pause like a person.
-    await page.waitForTimeout(400);
     await page.getByRole('button', { name: 'Select Leo Taylor', exact: true }).tap();
     const sheet = page.locator('#family-tree-details');
     await expect(sheet).toHaveClass(/ft-details-open/);

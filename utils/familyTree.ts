@@ -2,7 +2,7 @@ import type { FamilyTreeArchive, FamilyTreeData, FamilyTreeFamily } from '../typ
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread' | 'namesNotRestored'
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'parentHasPartner' | 'sharedChildren' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread' | 'namesNotRestored'
   | 'changedElsewhere' | 'goneElsewhere' | 'startedElsewhere' | 'suggestionHandled';
 
 const messages: Record<FamilyTreeErrorCode, string> = {
@@ -16,6 +16,8 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   duplicateRelation: 'This person already has that relationship in the tree.',
   parentLimit: 'This person already has two parents.',
   spouseLimit: 'This person already has a spouse in the tree.',
+  parentHasPartner: 'This person already has a partner in the tree, and a couple shares its children.',
+  sharedChildren: 'Both already have children, who would become children of both.',
   cycle: 'A person cannot be their own ancestor or marry their ancestor.',
   parentConflict: 'This person already belongs to another pair of parents.',
   generationConflict: 'This relationship would place a person in conflicting generations.',
@@ -180,6 +182,7 @@ export interface FamilyMemberChoice {
   birthDate?: string; // For a new person, to tell them apart from someone with the same name.
   maidenName?: string; // Likewise.
   newId?: string; // For a new person: an id chosen beforehand.
+  shareChildren?: boolean; // The user agreed that the children of both become children of the couple.
 }
 
 /** Links someone to the tree. A name alone means the person who already has it, or a new person. */
@@ -206,13 +209,25 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
   const createFamily = (parentIds: string[], childIds: string[]): FamilyTreeFamily => {
     const family = { id: makeId(), parentIds, childIds }; tree.families.push(family); return family;
   };
+  /** Two parents without a partner become a couple, which shares the children of both. */
+  const join = (family: FamilyTreeFamily, other: FamilyTreeFamily) => {
+    if (!choice.shareChildren) fail('sharedChildren');
+    family.parentIds.push(...other.parentIds);
+    family.childIds.push(...other.childIds);
+    tree.families = tree.families.filter(candidate => candidate !== other);
+  };
   if (relation.type === 'parent') {
     if (!targetId) fail('invalidTarget');
     if (person.id === targetId) fail('cycle');
     const ownParents = tree.families.find(family => family.childIds.includes(targetId));
     if (ownParents?.parentIds.includes(person.id)) fail('duplicateRelation');
     if (ownParents && ownParents.parentIds.length >= 2) fail('parentLimit');
-    if (ownParents) ownParents.parentIds.push(person.id);
+    if (ownParents) {
+      const otherFamily = tree.families.find(family => family.parentIds.includes(person!.id));
+      if (!otherFamily) ownParents.parentIds.push(person.id);
+      else if (otherFamily.parentIds.length >= 2) fail('parentHasPartner');
+      else join(ownParents, otherFamily);
+    }
     else {
       // Reusing a known parent also reuses their existing couple and siblings.
       const parentFamily = tree.families.find(family => family.parentIds.includes(person!.id));
@@ -227,8 +242,9 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
     if (family && family.parentIds.length >= 2) fail('spouseLimit');
     const spouseFamily = tree.families.find(candidate => candidate.parentIds.includes(person!.id));
     if (spouseFamily) {
-      if (spouseFamily.parentIds.length >= 2 || family) fail('spouseLimit');
-      spouseFamily.parentIds.push(targetId);
+      if (spouseFamily.parentIds.length >= 2) fail('spouseLimit');
+      if (family) join(family, spouseFamily);
+      else spouseFamily.parentIds.push(targetId);
     } else if (family) family.parentIds.push(person.id);
     else createFamily([targetId, person.id], []);
   } else if (relation.type === 'child') {
