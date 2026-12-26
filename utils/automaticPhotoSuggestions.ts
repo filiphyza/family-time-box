@@ -5,7 +5,7 @@ import { matchIndexedPhotoScenes, validSimilarityIndex } from '../services/scene
 import { buildFaceReferences, suggestFace, validFaceIndex } from './faceMatching';
 import { buildMetadataSuggestions, type MetadataSuggestion } from './photoSuggestions';
 import { personNameKey } from './people';
-import { isRejectedFace } from './recognizedFaces';
+import { mayBePerson, peopleById } from './recognizedFaces';
 
 export interface SuggestionDomains { faces: boolean; metadata: boolean }
 
@@ -32,11 +32,12 @@ export function applyAutomaticPhotoSuggestions(photo: Photo, archivePhotos: Phot
     ...(faces ? { faces: false } : {}), ...(metadata ? { metadata: false } : {}) } };
   if (faces) {
     const references = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
+    const tree = peopleById(familyPeople);
     const tags = [...(photo.faceTags || [])];
     const people = [...(photo.people || [])];
     for (const face of photo.faceRecognition!.faces) {
       if (hasFaceTag(face, tags)) continue;
-      const match = suggestFace(face, references.filter(reference => !isRejectedFace(photo, face, reference)));
+      const match = suggestFace(face, references.filter(reference => mayBePerson(photo, face, reference, tree)));
       if (!match || tags.some(tag => match.personId && tag.personId ? tag.personId === match.personId : personNameKey(tag.name) === personNameKey(match.name))) continue;
       const addedPerson = !people.some(name => personNameKey(name) === personNameKey(match.name));
       tags.push({ id: crypto.randomUUID(), name: match.name, ...(match.personId ? { personId: match.personId } : {}),

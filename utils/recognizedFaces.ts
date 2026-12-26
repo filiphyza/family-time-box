@@ -15,6 +15,22 @@ const inFace = (face: IndexedFace, { x, y }: { x: number; y: number }) => x >= f
 export const isRejectedFace = (photo: Pick<Photo, 'rejectedFaces'>, face: IndexedFace, person: Person) =>
   (photo.rejectedFaces || []).some(entry => inFace(face, entry) && isSamePerson(entry, person));
 
+const year = (date?: string) => Number(/^\d{4}/.exec(date || '')?.[0]) || undefined;
+const GUESSED_DATE_YEARS = 5; // how far off a photo date that nobody confirmed may be
+/** Whether someone lived when the photo was taken, as far as the dates tell. */
+export const livedAtPhoto = (photo: Pick<Photo, 'dateOfPhoto' | 'unconfirmed' | 'aiMetadata'>, person?: Pick<FamilyTreePerson, 'birthDate' | 'deathDate'>): boolean => {
+  const taken = year(photo.dateOfPhoto);
+  if (!taken || !person) return true;
+  const guessed = photo.unconfirmed?.date || (photo.aiMetadata?.dateOfPhoto && photo.aiMetadata.dateOfPhoto.value === photo.dateOfPhoto);
+  const tolerance = guessed ? GUESSED_DATE_YEARS : 0;
+  return taken + tolerance >= (year(person.birthDate) ?? -Infinity) && taken - tolerance <= (year(person.deathDate) ?? Infinity);
+};
+
+/** Whether a face on the photo may be offered as this person at all, however similar they are. */
+export const mayBePerson = (photo: Photo, face: IndexedFace, person: Person, tree: ReadonlyMap<string, FamilyTreePerson>): boolean =>
+  !isRejectedFace(photo, face, person) && livedAtPhoto(photo, person.personId ? tree.get(person.personId) : undefined);
+export const peopleById = (people: FamilyTreePerson[]): ReadonlyMap<string, FamilyTreePerson> => new Map(people.map(person => [person.id, person]));
+
 export const rejectFace = <T extends Pick<Photo, 'rejectedFaces'>>(photo: T, point: { x: number; y: number }, { name, personId }: Person): T =>
   ({ ...photo, rejectedFaces: [...(photo.rejectedFaces || []), { x: point.x, y: point.y, name, ...(personId ? { personId } : {}) }] });
 
@@ -39,6 +55,8 @@ export class ArchiveFaceMatcher {
   private knownFaces = new Set<number[]>();
   private compared = new WeakMap<number[], { upTo: number; similar: Map<number[], number> }>(); // by the untagged face
   private references = new Map<number[], FaceReference>(); // by the tagged face; those of the last finished update
+
+  private tree = peopleById([]);
 
   constructor(modelId: string) { this.modelId = modelId; }
 
@@ -74,6 +92,7 @@ export class ArchiveFaceMatcher {
       }
     }
     this.references = references;
+    this.tree = peopleById(people);
     return true;
   }
 
@@ -85,7 +104,7 @@ export class ArchiveFaceMatcher {
       const candidates: { reference: FaceReference; similarity: number }[] = [];
       for (const [embedding, similarity] of this.compared.get(face.embedding)?.similar || []) {
         const reference = this.references.get(embedding);
-        if (reference && reference.photoId !== photo.id && !isRejectedFace(photo, face, reference)) candidates.push({ reference, similarity });
+        if (reference && reference.photoId !== photo.id && mayBePerson(photo, face, reference, this.tree)) candidates.push({ reference, similarity });
       }
       const person = pickFaceMatch(candidates);
       if (person && !(photo.faceTags || []).some(tag => isSamePerson(tag, person))) found.push({ face, person });

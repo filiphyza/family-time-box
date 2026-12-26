@@ -180,3 +180,34 @@ test('the archive-wide comparison agrees with the one in the editor, step by ste
   expect(result.second.different).toBe(0);
   expect(result.oneMore).toBeLessThan(result.all);
 });
+
+test('nobody is suggested on a photo taken before their birth or after their death', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async MODEL => {
+    const { ArchiveFaceMatcher, livedAtPhoto } = await import('/utils/recognizedFaces.ts');
+    const { applyAutomaticPhotoSuggestions } = await import('/utils/automaticPhotoSuggestions.ts');
+    const pavol = { birthDate: '1946-05-02', deathDate: '2016' };
+    const lived = [['1925'], ['1945'], ['1946'], ['2016-12'], ['2017'], [''], ['1941', { date: true }], ['1940', { date: true }], ['2021', { date: true }], ['2022', { date: true }]]
+      .map(([dateOfPhoto, unconfirmed]) => livedAtPhoto({ dateOfPhoto, unconfirmed }, pavol));
+    lived.push(livedAtPhoto({ dateOfPhoto: '1925' }, { birthDate: '--05' }), livedAtPhoto({ dateOfPhoto: '1925' }, undefined));
+    // An AI's date is a guess as well, until someone changes it.
+    lived.push(livedAtPhoto({ dateOfPhoto: '1942', aiMetadata: { dateOfPhoto: { value: '1942', sourcePhotoIds: [] } } }, pavol));
+
+    const vector = (a, b) => { const norm = Math.hypot(a, b); return [a / norm, b / norm, ...Array(126).fill(0)]; };
+    const photo = (id, dateOfPhoto, embedding, more = {}) => ({ id, dateOfPhoto, people: [], faceTags: [], ...more,
+      faceRecognition: { modelId: MODEL, faces: [{ id: 'f', x: 10, y: 10, width: 20, height: 20, confidence: 0.9, embedding }] } });
+    const people = [{ id: 'son', name: 'Pavol', ...pavol }, { id: 'father', name: 'Ján', birthDate: '1900', deathDate: '1970' }];
+    const tagged = (id, name, embedding) => photo(id, '1960', embedding, { people: [name], faceTags: [{ id, name, x: 20, y: 20 }] });
+    // The unknown face looks most like the son, and quite like the father.
+    const archive = [tagged('r1', 'Pavol', vector(1, 0)), tagged('r2', 'Ján', vector(0.5, 1))];
+    const matcher = new ArchiveFaceMatcher(MODEL);
+    const unknown = Object.fromEntries(['1925', '1960', '1990', '2020'].map(date => [date, photo(date, date, vector(1, 0.3))]));
+    await matcher.update([...archive, ...Object.values(unknown)], people, async () => {}, () => false);
+    const names = date => matcher.suggest(unknown[date]).map(item => item.person.name);
+    const automatic = date => applyAutomaticPhotoSuggestions({ ...unknown[date], autoSuggestions: { faces: true, metadata: false } }, archive, people, { faces: true, metadata: false }).people;
+    return { lived, names: ['1925', '1960', '1990', '2020'].map(names), automatic: ['1925', '1960', '2020'].map(automatic) };
+  }, MODEL);
+  expect(result.lived).toEqual([false, false, true, true, false, true, true, false, true, false, true, true, true]);
+  expect(result.names).toEqual([['Ján'], ['Pavol'], ['Pavol'], []]);
+  expect(result.automatic).toEqual([['Ján'], ['Pavol'], []]);
+});

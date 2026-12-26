@@ -14,7 +14,7 @@ import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery'
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
 import { FaceCutout } from './FaceCutout';
-import { faceCenter, isRejectedFace, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
+import { faceCenter, mayBePerson, peopleById, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
 import { withPhotoDetail } from '../utils/photoDetails';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
@@ -340,7 +340,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
   const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
-  const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences.filter(reference => !isRejectedFace(photo, face, reference))) })) || [];
+  const tree = useMemo(() => peopleById(familyPeople), [familyPeople]);
+  const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences.filter(reference => mayBePerson(photo, face, reference, tree))) })) || [];
   const suggestionCount = similarCount + faceSuggestions.filter(item => item.match).length;
   const matchLabel = (match: PersonChoice) => directory.label({ key: match.personId ? idKey(match.personId) : nameKey(match.name), name: match.name });
   const peopleOnPhoto = directory.onPhoto(photo);
