@@ -15,11 +15,12 @@ export const collectArchivePeople = (photos: Pick<Photo, 'people' | 'faceTags'>[
   return [...names.values()].sort((a, b) => a.localeCompare(b));
 };
 
-const isEntryOf = (entry: { name: string; personId?: string }, person: { name: string; personId?: string }) => entry.personId && person.personId ? entry.personId === person.personId
+/** By tree id when both have one, otherwise by name. */
+export const isSamePerson = (entry: { name: string; personId?: string }, person: { name: string; personId?: string }) => entry.personId && person.personId ? entry.personId === person.personId
   : personNameKey(entry.name) === personNameKey(person.name);
 /** Whether the family marked this person on the photo as a guess. */
 export const isUnconfirmedPerson = (photo: Pick<Photo, 'unconfirmed'>, person: { name: string; personId?: string }): boolean =>
-  (photo.unconfirmed?.people || []).some(entry => isEntryOf(entry, person));
+  (photo.unconfirmed?.people || []).some(entry => isSamePerson(entry, person));
 
 const yearOf = (value?: string) => /^\d{4}/.exec(value || '')?.[0] || '';
 

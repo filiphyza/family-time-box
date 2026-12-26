@@ -65,6 +65,7 @@ export interface Photo {
   taggedAt?: Record<string, number>; // When a person (by person key) was last put on this photo by hand.
   tags: string[];
   faceTags: FaceTag[]; // Spatial tags
+  rejectedFaces?: { x: number; y: number; name: string; personId?: string }[]; // The face at this point is not this person.
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
   similarityIndex?: PhotoSimilarityIndex;
   dateOfPhoto: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.

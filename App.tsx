@@ -35,6 +35,7 @@ import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
+import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
 import { BulkEditDialog } from './components/BulkEditDialog';
 import { SelectionBar } from './components/SelectionBar';
@@ -613,6 +614,10 @@ const App: React.FC = () => {
     return createPeopleDirectory(familyTree, photos, language, documents.people.map(entry => resolveCorrespondent(entry, index)));
   }, [familyTree, photos, language, documents.people]);
 
+  // Faces the app recognizes but nobody tagged; found in the background, for the review.
+  const familyPeople = useMemo(() => familyTree?.people || [], [familyTree]);
+  const recognized = useRecognizedFaces({ photos, familyPeople, enabled: !isLoading && !indexesLoading && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
+
   const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
   // Searching or filtering is about the whole archive, so it leaves the new uploads.
@@ -635,7 +640,7 @@ const App: React.FC = () => {
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
@@ -645,7 +650,7 @@ const App: React.FC = () => {
   const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
   useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
   useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
-  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes)), [filteredPhotos, directory, reviewTypes]);
+  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized)), [filteredPhotos, directory, reviewTypes, recognized]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startSlideshow = () => {
     if (!filteredPhotos.length) return;
@@ -966,7 +971,7 @@ const App: React.FC = () => {
               {/* Review: like Play, it goes through the photos the filters show */}
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 <div className="hidden sm:block">{selectButton}</div>
-                {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
@@ -1098,6 +1103,7 @@ const App: React.FC = () => {
                     getCurrentPhoto={getCurrentPhoto}
                     reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
                     reviewTypes={reviewTypes}
+                    recognized={recognized}
                 />
             ) : (
                 <Slideshow

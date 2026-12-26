@@ -1555,6 +1555,7 @@ class StorageService {
     delete replacement.thumbnailUrl;
     delete replacement.thumbnailSource;
     delete replacement.faceRecognition;
+    delete replacement.rejectedFaces;
     delete replacement.similarityIndex;
     delete replacement.autoSuggestions;
     const checkFolder = this.folderCheck(adapter);
