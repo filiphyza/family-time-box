@@ -70,6 +70,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   const [relation, setRelation] = useState<Relation | null>(null);
   // A new person whose name is taken: their year of birth is asked for.
   const [namesake, setNamesake] = useState<{ name: string; year: string } | null>(null);
+  // Someone chosen who has children too: the user is asked whether all of them are children of both.
+  const [sharing, setSharing] = useState<{ choice: PickedPerson; first: string; second: string; children: string[] } | null>(null);
   const [detaching, setDetaching] = useState<FamilyLink | null>(null);
   const [avatarFor, setAvatarFor] = useState<FamilyTreePerson | null>(null);
   // The tree as it was when the open form was filled in: only what is changed there since is saved.
@@ -337,20 +339,27 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   }, [relation]);
 
   const relationOpener = useRef<HTMLElement | null>(null);
-  const openRelation = (next: Relation) => { relationOpener.current = document.activeElement as HTMLElement | null; setError(null); setNamesake(null); setRelation(next); };
+  const openRelation = (next: Relation) => { relationOpener.current = document.activeElement as HTMLElement | null; setError(null); setNamesake(null); setSharing(null); setRelation(next); };
   const closeRelation = () => {
     if (saveLock.current) return;
-    setRelation(null); setError(null); setNamesake(null);
+    setRelation(null); setError(null); setNamesake(null); setSharing(null);
     // Give focus back to the button that opened the dialog.
     requestAnimationFrame(() => { if (relationOpener.current?.isConnected) relationOpener.current.focus({ preventScroll: true }); });
   };
-  const commit = async (choice: PickedPerson, action: Relation, birthDate?: string) => {
+  const commit = async (choice: PickedPerson, action: Relation, birthDate?: string, shareChildren?: boolean) => {
     if (saveLock.current) return;
     setError(null);
     let next: FamilyTreeData;
-    try { next = addFamilyMember(tree, choice.name, action, { personId: choice.personId, createNew: choice.createNew, birthDate }); }
+    try { next = addFamilyMember(tree, choice.name, action, { personId: choice.personId, createNew: choice.createNew, birthDate, shareChildren }); }
     catch (cause) {
       const code = (cause as { code?: keyof typeof t.treeErrors }).code;
+      if (code === 'sharedChildren' && action.personId) {
+        const person = tree.people.find(person => choice.personId ? person.id === choice.personId : personNameKey(person.name) === personNameKey(choice.name))!;
+        const own = tree.families.find(family => (action.type === 'parent' ? family.childIds : family.parentIds).includes(action.personId!))!;
+        const other = tree.families.find(family => family.parentIds.includes(person.id))!;
+        setSharing({ choice, first: own.parentIds[0], second: person.id, children: [...own.childIds, ...other.childIds] });
+        return;
+      }
       if (code === 'duplicateName' && !birthDate) { setNamesake({ name: choice.name, year: '' }); return; }
       setError(code && t.treeErrors[code] || t.treeInvalidRelation);
       return;
@@ -361,7 +370,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       await onSave(next, tree);
       const added = next.people.find(person => !people.has(person.id)) || next.people.find(person => choice.personId ? person.id === choice.personId : personNameKey(person.name) === personNameKey(choice.name));
       if (added) { focusAfterSave.current = added.id; setSelectedId(added.id); }
-      setRelation(null); setNamesake(null);
+      setRelation(null); setNamesake(null); setSharing(null);
     } catch (cause) {
       const refusal = saveRefusal(cause);
       // Added elsewhere meanwhile.
@@ -657,7 +666,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
         <div className="ft-dialog-header"><h2 id="tree-dialog-title">{relationTitle}</h2><button type="button" onClick={closeRelation} disabled={saving} aria-label={t.close}><X size={20} /></button></div>
         <p className="ft-dialog-context">{t.treeRelationFor}: <strong>{relationNames}</strong></p>
         <p id="tree-dialog-description">{t.treeSharedPeople}</p>
-        <fieldset disabled={saving}>{namesake ? <form className="ft-namesake" onSubmit={event => {
+        <fieldset disabled={saving}>{sharing ? <div className="ft-namesake">
+          <p role="status">{t.treeShareChildren.replace('{first}', () => labelOf(sharing.first)).replace('{second}', () => labelOf(sharing.second)).replace('{children}', () => sharing.children.map(labelOf).join(', '))}</p>
+          <button type="button" autoFocus className="ft-action ft-action-primary" onClick={() => void commit(sharing.choice, relation, undefined, true)}><UserPlus size={16} />{t.treeShareConfirm}</button>
+        </div> : namesake ? <form className="ft-namesake" onSubmit={event => {
           event.preventDefault();
           if (isPartialDate(namesake.year)) void commit({ name: namesake.name, createNew: true }, relation, namesake.year);
           else setError(t.treeErrors.invalidDate);

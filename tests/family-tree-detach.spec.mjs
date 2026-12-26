@@ -89,6 +89,54 @@ test('a child of one parent is detached, and attached again from the parent', as
   await expect.poll(() => families(page)).toEqual(['Anna: Emil', 'Boris+Cyrila: Anna, Dušan']);
 });
 
+test('a second parent who has children of their own is added from the child, once the user agrees to share them', async ({ page }) => {
+  await seed(page);
+  let details = await select(page, 'Boris'); // Boris goes, and gets a child of his own
+  await detach(details, 'Anna').click();
+  await dialogOf(page).getByRole('radio', { name: /^Boris/ }).check();
+  await dialogOf(page).getByRole('button', { name: 'Detach', exact: true }).click();
+  await expect(dialogOf(page)).toHaveCount(0);
+  await add(page, details, 'Add child', 'Filip');
+  await expect.poll(() => families(page)).toEqual(['Anna: Emil', 'Boris: Filip', 'Cyrila: Anna, Dušan']);
+
+  details = await select(page, 'Anna');
+  await add(page, details, 'Add parent', 'Boris');
+  const dialog = page.getByRole('dialog', { name: 'Add parent', exact: true });
+  await expect(dialog.getByRole('status')).toContainText('children of both: Anna (? - ?), Dušan (? - ?), Filip (? - ?).');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(await families(page)).toEqual(['Anna: Emil', 'Boris: Filip', 'Cyrila: Anna, Dušan']);
+  await add(page, details, 'Add parent', 'Boris');
+  await dialog.getByRole('button', { name: 'Yes, they are children of both', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => families(page)).toEqual(['Anna: Emil', 'Boris+Cyrila: Anna, Dušan, Filip']);
+});
+
+test('joining two parents: partners, other devices, and what cannot be stored', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { addFamilyMember } = await import('/utils/familyTree.ts');
+    const { treeEdit, applyTreeEdit, treeEditSummary } = await import('/utils/treeChanges.ts');
+    const tree = (...families) => ({ rootId: 'c', people: ['c', 'a', 'b', 'x', 'k', 'm'].map(id => ({ id, name: id.toUpperCase() })), families: families.map(([parents, children]) => ({ id: parents, parentIds: [...parents], childIds: [...children] })) });
+    const show = value => value.families.map(family => `${[...family.parentIds].sort().join('')}: ${[...family.childIds].sort().join('')}`).sort();
+    const attempt = action => { try { return show(action()); } catch (error) { return error.code; } };
+    const apart = tree(['a', 'c'], ['b', 'k']);
+    const parent = (from, share) => addFamilyMember(from, 'B', { type: 'parent', personId: 'c' }, { personId: 'b', shareChildren: share });
+    const edit = treeEdit(apart, parent(apart, true)), { linked, detached } = treeEditSummary(edit);
+    return {
+      asks: attempt(() => parent(apart)), joined: attempt(() => parent(apart, true)),
+      spouse: attempt(() => addFamilyMember(apart, 'B', { type: 'spouse', personId: 'a' }, { personId: 'b', shareChildren: true })),
+      partner: attempt(() => parent(tree(['a', 'c'], ['bx', 'k']), true)),
+      generations: attempt(() => parent(tree(['a', 'c'], ['b', 'k'], ['k', 'a']), true)),
+      merged: attempt(() => applyTreeEdit(tree(['a', 'cm'], ['b', 'k']), edit)), twice: attempt(() => applyTreeEdit(applyTreeEdit(apart, edit), edit)),
+      moreChildrenElsewhere: attempt(() => applyTreeEdit(tree(['a', 'c'], ['b', 'km']), edit)), detached, linked: linked.length,
+    };
+  });
+  expect(result).toEqual({
+    asks: 'sharedChildren', joined: ['ab: ck'], spouse: ['ab: ck'], partner: 'parentHasPartner', generations: expect.stringMatching(/cycle|generationConflict/),
+    merged: ['ab: ckm'], twice: ['ab: ck'], moreChildrenElsewhere: 'changedElsewhere', detached: [], linked: 1,
+  });
+});
+
 test('a failed save says so and changes nothing', async ({ page }) => {
   await seed(page);
   const details = await select(page, 'Anna');
