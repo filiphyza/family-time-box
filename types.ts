@@ -46,6 +46,13 @@ export interface AiMetadataValue {
   reason?: string; // Short evidence shown to the reviewer.
 }
 
+/** The event a photo belongs to, stored on each of its photos. */
+export interface SeriesRef {
+  id: string;
+  name: string;
+  cover?: boolean; // This photo stands for the series in the gallery.
+}
+
 export interface Photo {
   id: string;
   originalUrl: string; // Base64 or Blob URL
@@ -64,6 +71,7 @@ export interface Photo {
   personIds?: string[]; // Tree ids of people chosen for this photo; they tell people with the same name apart.
   taggedAt?: Record<string, number>; // When a person (by person key) was last put on this photo by hand.
   tags: string[];
+  series?: SeriesRef; // A wedding, a trip…; one at most.
   faceTags: FaceTag[]; // Spatial tags
   rejectedFaces?: { x: number; y: number; name: string; personId?: string }[]; // The face at this point is not this person.
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
@@ -143,6 +151,7 @@ export interface AppSettings {
   storageType?: StorageType; // Missing: the saved settings could not be read, so no archive may be opened until one is chosen.
   slideSeconds?: number; // Slideshow: seconds per photo (default 10).
   showPlaces?: boolean; // Photos: place next to the date under each photo (default on).
+  groupSeries?: boolean; // Photos: one item per photo series (default off).
   firebaseConfig?: FirebaseConfig;
 }
 export interface AvatarCrop {

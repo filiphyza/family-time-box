@@ -73,12 +73,12 @@ const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave
 };
 
 interface SettingsModalProps {
-  currentLanguage: Language;
+  language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, onLanguageChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentLanguage, onLanguageChange, onClose }) => {
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
   const [activeTab, setActiveTab] = useState<'general' | 'storage'>('general');
@@ -294,6 +294,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, o
                     <span className="min-w-0 space-y-1">
                       <span className="block font-medium text-slate-300">{t.showPlacesLabel}</span>
                       <span id="show-places-help" className="block text-xs leading-relaxed text-slate-400">{t.showPlacesHelp}</span>
+                    </span>
+                </label>
+
+                <label className="flex min-h-[44px] cursor-pointer items-start gap-3">
+                    <input type="checkbox" checked={settings.groupSeries === true} aria-describedby="group-series-help"
+                      onChange={event => { const groupSeries = event.target.checked; setSettings(current => ({ ...current, groupSeries })); }}
+                      className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[rgb(var(--rk-action))]" />
+                    <span className="min-w-0 space-y-1">
+                      <span className="block font-medium text-slate-300">{t.groupSeriesLabel}</span>
+                      <span id="group-series-help" className="block text-xs leading-relaxed text-slate-400">{t.groupSeriesHelp}</span>
                     </span>
                 </label>
 

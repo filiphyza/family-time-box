@@ -46,6 +46,13 @@ export const formatPartialDate = (value: string, language: Language): string => 
   return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', ...(day ? { day: 'numeric' as const } : {}), timeZone: 'UTC' }).format(date);
 };
 
+/** Two dates of one year in order, without repeating what they share: "August 3 – 4, 2003". */
+export const formatDateRange = (first: string, last: string, language: Language): string => {
+  if (first.length !== last.length || first.length < 7) return `${formatPartialDate(first, language)} – ${formatPartialDate(last, language)}`;
+  const [from, to] = [first, last].map(value => { const [year, month, day] = value.split('-').map(Number); return new Date(Date.UTC(year, month - 1, day || 1)); });
+  return new Intl.DateTimeFormat(language === 'sk' ? 'sk' : 'en', { year: 'numeric', month: 'long', ...(first.length === 10 ? { day: 'numeric' as const } : {}), timeZone: 'UTC' }).formatRange(from, to);
+};
+
 // Captions use the same localized date wording as the UI, while the stored
 // date and its precision remain unchanged.
 /** Marks a value the family is not sure about where there is no room for a badge. */

@@ -1,4 +1,5 @@
 import type { Photo } from '../types';
+import { sameValue } from './photoChanges';
 
 export type DetailField = 'dateOfPhoto' | 'location';
 export const DETAIL_FIELDS: readonly DetailField[] = ['dateOfPhoto', 'location'];
@@ -29,11 +30,11 @@ export const applyBulkEdit = (photo: Photo, edit: BulkEdit): Photo => {
 };
 
 /** The part of a photo a bulk edit touches, kept for undoing it. */
-export type PhotoDetails = Pick<Photo, DetailField | 'unconfirmed' | 'aiMetadata' | 'autoSuggestions'>;
-export const photoDetails = ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions }: Photo): PhotoDetails =>
-  ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions });
+export type PhotoDetails = Pick<Photo, DetailField | 'unconfirmed' | 'aiMetadata' | 'autoSuggestions' | 'series'>;
+export const photoDetails = ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series }: Photo): PhotoDetails =>
+  ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series });
 
-/** Puts back what a bulk edit changed. A date or place changed again since then stays. */
+/** Puts back what a bulk edit changed. A date, place or series changed again since then stays. */
 export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDetails): Photo => {
   const next: Photo = { ...photo };
   let kept = false;
@@ -46,6 +47,7 @@ export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDet
     const suggestion = before.aiMetadata?.[field];
     if (suggestion) next.aiMetadata = { ...next.aiMetadata, [field]: suggestion };
   }
+  if (sameValue(photo.series, after.series)) { if (before.series) next.series = before.series; else delete next.series; }
   if (!kept && before.autoSuggestions) next.autoSuggestions = before.autoSuggestions;
   return next;
 };

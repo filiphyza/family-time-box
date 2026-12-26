@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Photo, Language } from '../types';
 import { translations } from '../utils/translations';
+import { groupPhotos, type GalleryItem, type PhotoSeries } from '../utils/photoSeries';
 import { PhotoCard } from './PhotoCard';
+import { SeriesCard } from './SeriesCard';
 import './PhotoGrid.css';
 
 const BATCH_SIZE = 24;
@@ -31,6 +33,8 @@ const aspectOf = (photo: Photo) => {
 interface PhotoGalleryProps {
   photos: Photo[];
   onPhotoClick: (photo: Photo) => void;
+  /** Given when each photo series is to be one item. */
+  onSeriesClick?: (series: PhotoSeries) => void;
   language: Language;
   peopleLabels: (photo: Photo) => string[];
   showPlaces: boolean;
@@ -39,24 +43,34 @@ interface PhotoGalleryProps {
   onSelect: (ids: string[], selected: boolean) => void;
 }
 
-export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language, peopleLabels, showPlaces, selection, onSelect }) => {
+export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, onSeriesClick, language, peopleLabels, showPlaces, selection, onSelect }) => {
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
   const [, setAspectVersion] = useState(0);
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const gridId = useId();
   const t = translations[language];
-  const shownCount = Math.min(visibleCount, photos.length);
-  const hasMore = shownCount < photos.length;
+  const grouped = Boolean(onSeriesClick);
+  const items = useMemo<GalleryItem[]>(() => grouped ? groupPhotos(photos) : photos.map(photo => ({ photo })), [photos, grouped]);
+  const shownCount = Math.min(visibleCount, items.length);
+  const hasMore = shownCount < items.length;
 
   // Shift + click takes everything between the last clicked photo and this one.
   const lastClicked = useRef<string | null>(null);
-  const handleClick = (photo: Photo, event: React.MouseEvent) => {
-    if (!selection) return onPhotoClick(photo);
-    const from = event.shiftKey ? photos.findIndex(item => item.id === lastClicked.current) : -1;
-    const to = photos.indexOf(photo);
-    if (from < 0) onSelect([photo.id], !selection.has(photo.id));
-    else onSelect(photos.slice(Math.min(from, to), Math.max(from, to) + 1).map(item => item.id), true);
-    lastClicked.current = photo.id;
+  const idsOf = (item: GalleryItem) => item.series ? item.series.photos.map(photo => photo.id) : [item.photo.id];
+  const selectItem = (key: string, event: React.MouseEvent) => {
+    const position = (id: string | null) => items.findIndex(item => (item.series || item.photo).id === id);
+    const from = event.shiftKey ? position(lastClicked.current) : -1, to = position(key);
+    const ids = idsOf(items[to]);
+    if (from < 0) onSelect(ids, !ids.every(id => selection!.has(id)));
+    else onSelect(items.slice(Math.min(from, to), Math.max(from, to) + 1).flatMap(idsOf), true);
+    lastClicked.current = key;
+  };
+  const handleClick = (photo: Photo, event: React.MouseEvent) => selection ? selectItem(photo.id, event) : onPhotoClick(photo);
+  const handleSeriesClick = (series: PhotoSeries, event: React.MouseEvent) => selection ? selectItem(series.id, event) : onSeriesClick?.(series);
+  const seriesSelected = ({ photos }: PhotoSeries) => {
+    if (!selection) return undefined;
+    const count = photos.filter(photo => selection.has(photo.id)).length;
+    return count === photos.length ? true : count ? 'mixed' : false;
   };
 
   const handleAspect = useCallback((photoId: string, aspect: number) => {
@@ -80,7 +94,7 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
       requested = true;
       endInRange.current = false;
       lastBatchScroll.current = window.scrollY;
-      setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length));
+      setVisibleCount(count => Math.min(count + BATCH_SIZE, items.length));
     };
     const tryLoad = () => {
       if (endInRange.current && window.scrollY > lastBatchScroll.current + 1) loadBatch();
@@ -98,24 +112,26 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
     observer.observe(loadMoreRef.current);
     fillObserver.observe(loadMoreRef.current);
     return () => { observer.disconnect(); fillObserver.disconnect(); window.removeEventListener('scroll', tryLoad); };
-  }, [hasMore, visibleCount, photos.length]);
+  }, [hasMore, visibleCount, items.length]);
 
   return (
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
-        {photos.slice(0, shownCount).map(photo => (
+        {items.slice(0, shownCount).map(({ photo, series }) => series ? (
+          <SeriesCard key={`series-${series.id}`} series={series} onClick={handleSeriesClick} selected={seriesSelected(series)} language={language} aspect={aspectOf(series.cover)} onAspect={handleAspect} />
+        ) : (
           <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">
         <p aria-live="polite" aria-label={t.galleryProgress} className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-soft">
-          {t.galleryProgress}: {shownCount} / {photos.length}
+          {t.galleryProgress}: {shownCount} / {items.length}
         </p>
         {hasMore && (
           <button
             type="button"
             aria-controls={gridId}
-            onClick={() => setVisibleCount(count => Math.min(count + BATCH_SIZE, photos.length))}
+            onClick={() => setVisibleCount(count => Math.min(count + BATCH_SIZE, items.length))}
             className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold text-ink hover:bg-vellum"
           >
             {t.galleryLoadMore}
