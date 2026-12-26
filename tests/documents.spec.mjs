@@ -280,6 +280,70 @@ test('phones get a third tab and Slovak says Dokumenty', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+/** The page under a point of the window, as a share of that page: it stays there while zooming around the point. */
+const spotAt = (scope, x, y) => scope.locator('.doc-scroll').evaluate((element, [x, y]) => {
+  for (const image of element.querySelectorAll('.doc-page img')) {
+    const box = image.getBoundingClientRect();
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return { page: image.alt.split(':')[0], x: (x - box.left) / box.width, y: (y - box.top) / box.height };
+  }
+  return null;
+}, [x, y]);
+const expectSpot = (actual, expected) => {
+  expect(actual?.page).toBe(expected.page);
+  expect(Math.abs(actual.x - expected.x)).toBeLessThan(0.02); expect(Math.abs(actual.y - expected.y)).toBeLessThan(0.02);
+};
+const pageWidth = scope => scope.locator('.doc-page img').first().evaluate(image => image.getBoundingClientRect().width);
+
+test('a page is zoomed by the wheel with Ctrl, a double click and the buttons, and dragged around', async ({ page }) => {
+  await seed(page, [{ id: 'first', pages: 3 }, { id: 'second', pages: 1 }]);
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).click();
+  await tile(page, 'first').click();
+  const scope = viewer(page), pages = scope.locator('.doc-scroll');
+  await expect(position(scope)).toHaveText('1 / 3');
+  const whole = await pageWidth(scope), area = await pages.boundingBox();
+  const at = { x: area.x + area.width / 2 + 60, y: area.y + area.height / 2 - 80 };
+  const spot = await spotAt(scope, at.x, at.y);
+  await page.mouse.move(at.x, at.y);
+  await page.keyboard.down('Control');
+  for (let turn = 0; turn < 3; turn++) await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  await expect.poll(() => pageWidth(scope)).toBeGreaterThan(whole * 3);
+  expectSpot(await spotAt(scope, at.x, at.y), spot);
+  expect(await page.evaluate(() => [devicePixelRatio, visualViewport.scale, document.documentElement.scrollWidth <= innerWidth])).toEqual([1, 1, true]); // only the page grew
+
+  const before = await pages.evaluate(element => [element.scrollLeft, element.scrollTop]);
+  await page.mouse.down(); await page.mouse.move(at.x - 50, at.y - 40, { steps: 5 }); await page.mouse.up();
+  const after = await pages.evaluate(element => [element.scrollLeft, element.scrollTop]);
+  expect(Math.round(after[0] - before[0])).toBe(50); expect(Math.round(after[1] - before[1])).toBe(40);
+
+  // Turning the page keeps the zoom; the arrows read a zoomed page before going on.
+  await page.keyboard.press('PageDown');
+  await expect(position(scope)).toHaveText('2 / 3');
+  await expect.poll(() => pageInView(scope)).toBe(2);
+  await page.keyboard.press('ArrowDown');
+  await expect(position(scope)).toHaveText('2 / 3');
+  await scope.getByRole('button', { name: 'Show the whole page', exact: true }).click();
+  await expect.poll(() => pageWidth(scope)).toBeCloseTo(whole, 0);
+  await expect.poll(() => pageInView(scope)).toBe(2);
+
+  await page.mouse.dblclick(at.x, at.y);
+  await expect.poll(() => pageWidth(scope)).toBeCloseTo(whole * 2.5, 0);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect.poll(() => pageWidth(scope)).toBeCloseTo(whole, 0);
+  await expect(scope.getByRole('button', { name: 'Zoom out', exact: true })).toBeDisabled();
+  await scope.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect.poll(() => pageWidth(scope)).toBeCloseTo(whole * 1.5, 0);
+
+  // The next document starts whole; the reading size can be zoomed as well.
+  await page.keyboard.press('ArrowRight');
+  await expect(scope.getByRole('button', { name: 'Zoom out', exact: true })).toBeDisabled();
+  await scope.getByRole('button', { name: 'Fit width, for reading', exact: true }).click();
+  const wide = await pageWidth(scope);
+  expect(wide).toBeGreaterThan(whole);
+  await scope.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect.poll(() => pageWidth(scope)).toBeCloseTo(wide * 1.5, 0);
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test('a swipe sideways changes the document, up and down the page, and the side arrows stay hidden', async ({ page }) => {
@@ -308,6 +372,45 @@ test.describe('on a phone', () => {
       await expect(at).toHaveText('2 / 2');
       await swipe(scope, 200, 0);
       await expect(at).toHaveText('1 / 2');
+      await page.keyboard.press('Escape');
+      await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
+    }
+  });
+
+  test('two fingers zoom only the page, one finger moves it, and a swipe changes the document only at full size', async ({ page }) => {
+    await seed(page, [{ id: 'first', pages: 2 }, { id: 'second', pages: 1 }]);
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, ...touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const at = page.getByLabel('Document position', { exact: true });
+    for (const scope of [editor(page), viewer(page)]) {
+      await tile(page, 'first').click();
+      const pages = scope.locator('.doc-scroll');
+      await expect(at).toHaveText('1 / 2');
+      const whole = await pageWidth(scope), area = await pages.boundingBox();
+      const x = area.x + area.width / 2 + 20, y = area.y + area.height / 2 - 40;
+      const spot = await spotAt(scope, x, y);
+      const fingers = spread => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
+      await touch('touchStart', ...fingers(30));
+      for (let step = 1; step <= 10; step++) { await touch('touchMove', ...fingers(30 + 6 * step)); await page.waitForTimeout(16); }
+      await touch('touchEnd');
+      await expect.poll(async () => await pageWidth(scope) / whole).toBeCloseTo(3, 1);
+      expectSpot(await spotAt(scope, x, y), spot);
+      expect(await page.evaluate(() => visualViewport.scale)).toBe(1);
+
+      const left = await pages.evaluate(element => element.scrollLeft);
+      await touch('touchStart', { x, y });
+      for (let step = 1; step <= 12; step++) { await touch('touchMove', { x: x - 10 * step, y }); await page.waitForTimeout(16); }
+      await page.waitForTimeout(120); // rests, so that the page does not run on
+      await touch('touchEnd');
+      expect(await pages.evaluate(element => element.scrollLeft)).toBeGreaterThan(left + 60);
+      await expect(at).toHaveText('1 / 2');
+
+      const controls = await scope.getByRole('group', { name: 'Page controls' }).boundingBox();
+      expect(controls.x).toBeGreaterThanOrEqual(0); expect(controls.x + controls.width).toBeLessThanOrEqual(390);
+      await scope.getByRole('button', { name: 'Show the whole page', exact: true }).click();
+      await expect.poll(() => pageWidth(scope)).toBeCloseTo(whole, 0);
+      await page.touchscreen.tap(x, y); await page.touchscreen.tap(x, y);
+      await expect.poll(async () => await pageWidth(scope) / whole).toBeCloseTo(2.5, 1);
       await page.keyboard.press('Escape');
       await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     }

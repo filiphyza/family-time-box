@@ -10,12 +10,11 @@
 @media (max-width: 639px) { .doc-sheet, .doc-paper { inset: -4px; } .doc-sheet-1 { transform: translate(3px, 3px); } .doc-sheet-2 { transform: translate(6px, 6px); } }
 
 /* Reading a document: pages follow each other downwards, documents sideways. */
-.doc-scroll { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.doc-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; touch-action: pan-x pan-y; user-select: none; }
 .doc-scroll.is-page { scroll-snap-type: y mandatory; }
-.doc-page { margin: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px 76px; }
-.is-page .doc-page { height: 100%; scroll-snap-align: start; scroll-snap-stop: always; }
-.is-page .doc-page img { max-width: 100%; max-height: 100%; object-fit: contain; }
-.is-width .doc-page { padding-bottom: 16px; }
-.is-width .doc-page:last-child { padding-bottom: 76px; }
-.is-width .doc-page img { width: 100%; max-width: 1200px; height: auto; }
-.doc-page img { background: rgb(var(--rk-print-mat)); box-shadow: var(--shadow-print); }
+/* Everything grows by the same --doc-zoom, so the point under the fingers can stay in place (usePageZoom). */
+.doc-page { --z: var(--doc-zoom, 1); margin: 0; display: flex; align-items: center; justify-content: center; width: calc(100% * var(--z)); padding: calc(16px * var(--z)) calc(16px * var(--z)) calc(76px * var(--z)); }
+.is-page .doc-page { height: calc(var(--doc-height, 100%) * var(--z)); scroll-snap-align: start; scroll-snap-stop: always; }
+.is-width .doc-page { padding-bottom: calc(16px * var(--z)); }
+.is-width .doc-page:last-child { padding-bottom: calc(76px * var(--z)); }
+.doc-page img { flex: none; max-width: none; height: auto; background: rgb(var(--rk-print-mat)); box-shadow: var(--shadow-print); }

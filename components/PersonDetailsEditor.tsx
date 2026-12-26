@@ -6,7 +6,7 @@ import { partialDateDraft, serializePartialDate, formatPartialDate, type Partial
 import { getPersonNameParts, personLabel, type MaidenNameInfo } from '../utils/people';
 import { translations } from '../utils/translations';
 
-const personError = (error: unknown, language: Language) => {
+export const personError = (error: unknown, language: Language) => {
   const t = translations[language];
   const code = (error as { code?: keyof typeof t.treeErrors })?.code;
   return code && t.treeErrors[code] || t.treeSaveFailed;

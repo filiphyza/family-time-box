@@ -34,9 +34,10 @@ export const TreeNotices: React.FC<Props> = ({ refused, onClose, waiting, lost, 
       {lost.length > 0 && <div role="alert" className="space-y-2 border border-oxblood bg-paper p-3 text-sm text-oxblood">
         <p>{t.treeLostIntro}</p>
         <ul className="list-disc space-y-1 pl-5">
-          {lost.map(({ key, added, removed, linked, changed }) => <React.Fragment key={key}>
+          {lost.map(({ key, added, removed, linked, detached, changed }) => <React.Fragment key={key}>
             {added.length > 0 && <li>{t.treeLostAdded}: {added.join(', ')}</li>}
             {linked.length > 0 && <li>{t.treeLostLinked}: {linked.join('; ')}</li>}
+            {detached.length > 0 && <li>{t.treeLostDetached}: {detached.join('; ')}</li>}
             {removed.length > 0 && <li>{t.treeLostRemoved}: {removed.join(', ')}</li>}
             {changed.map(({ name, fields }, index) => <li key={index}>{name}: {describeFields(fields, language)}</li>)}
           </React.Fragment>)}

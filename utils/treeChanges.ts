@@ -191,14 +191,18 @@ export const applyTreeEdit = (stored: FamilyTreeData, edit: TreeEdit): FamilyTre
  */
 export const canRepeatTreeEdit = (edit: TreeEdit, seen: FamilyTreeData, stored: FamilyTreeData): boolean => !edit.added.length && sameValue(seen, stored);
 
-/** What an edit did, for the user: who was added, removed or linked, and the new details. */
-export interface TreeEditSummary { added: string[]; removed: string[]; linked: string[]; changed: { name: string; fields: Fields }[] }
+/** What an edit did, for the user: who was added, removed, linked or detached, and the new details. */
+export interface TreeEditSummary { added: string[]; removed: string[]; linked: string[]; detached: string[]; changed: { name: string; fields: Fields }[] }
 export const treeEditSummary = ({ added, removed, changed, families, labels }: TreeEdit): TreeEditSummary => ({
   added: added.map(personLabel), removed: removed.map(personLabel),
-  linked: families.map(({ parentIds, childIds, addedParents, addedChildren }) => {
+  linked: families.filter(family => family.addedParents.length || family.addedChildren.length).map(({ parentIds, childIds, addedParents, addedChildren }) => {
     // Everyone the edit linked, with those they were linked to.
     const children = addedParents.length ? childIds : addedChildren;
     return [parentIds, children].filter(ids => ids.length).map(ids => ids.map(id => labels[id]).join(' + ')).join(' – ');
   }).filter(Boolean),
+  detached: families.map(({ parentIds, childIds, unlinkedParents, unlinkedChildren }) =>
+    // Those who left, with those they left.
+    [unlinkedChildren.length ? unlinkedChildren : unlinkedParents, unlinkedChildren.length ? parentIds : childIds].filter(ids => ids.length).map(ids => ids.map(id => labels[id]).join(' + ')).join(' – ')
+  ).filter((text, index) => text && (families[index].unlinkedParents.length || families[index].unlinkedChildren.length)),
   changed: changed.map(({ before, name, fields, places, after }) => ({ name: personLabel(before), fields: { ...name, ...fields, ...(places ? { locations: after.locations || [] } : {}) } })),
 });

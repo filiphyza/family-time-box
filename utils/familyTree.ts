@@ -307,6 +307,18 @@ export const updateFamilyMember = (current: FamilyTreeData, personId: string, de
   return tree;
 };
 
+/** Takes someone out of a family, as one of its children or parents. Everyone stays in the tree. */
+export const detachFamilyMember = (current: FamilyTreeData, familyId: string, personId: string): FamilyTreeData => {
+  const tree = validateFamilyTree(current);
+  const family = tree.families.find(item => item.id === familyId);
+  if (!family || ![...family.parentIds, ...family.childIds].includes(personId)) fail('invalidTarget');
+  family.parentIds = family.parentIds.filter(id => id !== personId);
+  family.childIds = family.childIds.filter(id => id !== personId);
+  // A parent alone, or children without parents, are no family.
+  if (!family.parentIds.length || (family.parentIds.length === 1 && !family.childIds.length)) tree.families = tree.families.filter(item => item !== family);
+  return validateFamilyTree(tree);
+};
+
 export const canDeleteFamilyMember = (tree: FamilyTreeData, personId: string): boolean =>
   tree.people.some(person => person.id === personId) && !tree.families.some(family => family.parentIds.includes(personId) && family.childIds.length > 0);
 
