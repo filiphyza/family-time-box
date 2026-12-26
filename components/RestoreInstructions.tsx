@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { ChevronDown, Palette, RotateCcw, RotateCw } from 'lucide-react';
+import { Check, ChevronDown, Palette, RotateCcw, RotateCw } from 'lucide-react';
 import type { Language } from '../types';
 import { translations } from '../utils/translations';
-import { MAX_RESTORATION_NOTES, type QuarterTurns } from '../services/aiProvider';
+import { MAX_RESTORATION_NOTES, type QuarterTurns, type RestorationPreset } from '../services/aiProvider';
+import { RESTORATION_PRESETS } from '../services/restorationPrompt';
 
 interface RestoreInstructionsProps {
   language: Language;
@@ -10,6 +11,8 @@ interface RestoreInstructionsProps {
   onToggle: () => void;
   notes: string;
   onNotesChange: (notes: string) => void;
+  presets: readonly RestorationPreset[];
+  onPresetsChange: (presets: RestorationPreset[]) => void;
   rotation: QuarterTurns;
   onRotationChange: (rotation: QuarterTurns) => void;
   disabled?: boolean;
@@ -19,7 +22,7 @@ interface RestoreInstructionsProps {
 // the prompt builder strips anything markup-like and fences them, and rotation never reaches the
 // model as words (the scan is turned on a canvas first).
 export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
-  language, open, onToggle, notes, onNotesChange, rotation, onRotationChange, disabled,
+  language, open, onToggle, notes, onNotesChange, presets, onPresetsChange, rotation, onRotationChange, disabled,
 }) => {
   const t = translations[language];
   const panelId = useId();
@@ -27,21 +30,19 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
   const helpId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const colorRef = useRef<HTMLInputElement>(null);
-  const insertRef = useRef<(text: string, asSentence: boolean) => void>(() => {});
+  const insertRef = useRef<(text: string) => void>(() => {});
   const hasInput = notes.trim().length > 0 || rotation !== 0;
 
-  const insert = (text: string, asSentence: boolean) => {
+  const insert = (text: string) => {
     const area = textareaRef.current;
     const start = area?.selectionStart ?? notes.length;
     const end = area?.selectionEnd ?? notes.length;
     const before = notes.slice(0, start);
-    const after = notes.slice(end);
-    const separator = !before.trim() ? '' : asSentence ? (/[.,;!?]\s*$/.test(before) ? ' ' : '. ') : (/\s$/.test(before) ? '' : ' ');
-    const piece = `${separator}${text}`;
-    const next = (before.replace(asSentence ? /\s+$/ : /$/, '') + piece + after).slice(0, MAX_RESTORATION_NOTES);
+    const piece = `${!before.trim() || /\s$/.test(before) ? '' : ' '}${text}`;
+    const next = (before + piece + notes.slice(end)).slice(0, MAX_RESTORATION_NOTES);
     onNotesChange(next);
     requestAnimationFrame(() => {
-      const caret = Math.min(next.length, before.replace(asSentence ? /\s+$/ : /$/, '').length + piece.length);
+      const caret = Math.min(next.length, before.length + piece.length);
       area?.focus();
       area?.setSelectionRange(caret, caret);
     });
@@ -54,12 +55,13 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
   useEffect(() => {
     const input = colorRef.current;
     if (!input) return;
-    const onPicked = () => insertRef.current(input.value, false);
+    const onPicked = () => insertRef.current(input.value);
     input.addEventListener('change', onPicked);
     return () => input.removeEventListener('change', onPicked);
   }, [open]);
 
-  const chips = [t.restoreChipSharpen, t.restoreChipKeepBw, t.restoreChipBorders, t.restoreChipContrast, t.restoreChipSkin];
+  const presetNames: Record<RestorationPreset, string> = { defects: t.restoreChipDefects, sharpen: t.restoreChipSharpen, keepBw: t.restoreChipKeepBw,
+    borders: t.restoreChipBorders, contrast: t.restoreChipContrast, skin: t.restoreChipSkin };
   const rotations: { value: QuarterTurns; label: string; icon?: React.ReactNode }[] = [
     { value: 0, label: t.restoreRotateNone },
     { value: 3, label: t.restoreRotateLeft, icon: <RotateCcw size={14} aria-hidden="true" /> },
@@ -74,10 +76,24 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
         className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm font-semibold text-white"
       >
         <span>{t.restoreInstructions}{!open && hasInput && <span className="ml-2 inline-block h-2 w-2 rounded-full bg-sepia-400 align-middle" aria-hidden="true" />}</span>
+        {!open && <span className="ml-auto text-xs font-normal tabular-nums text-slate-400" aria-hidden="true">{presets.length} / {RESTORATION_PRESETS.length}</span>}
         <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
         <div id={panelId} className="space-y-3 border-t border-hairline p-3">
+          <fieldset className="space-y-1">
+            <legend className="text-xs font-medium text-slate-200">{t.restorePresets}</legend>
+            <div className="flex flex-wrap gap-1.5">
+              {RESTORATION_PRESETS.map(preset => {
+                const on = presets.includes(preset);
+                return <button key={preset} type="button" aria-pressed={on} disabled={disabled} title={preset === 'keepBw' ? t.restoreKeepBwHelp : undefined}
+                  onClick={() => onPresetsChange(on ? presets.filter(item => item !== preset) : [...presets, preset])}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs disabled:opacity-50 ${on ? 'border-sepia-500 bg-sepia-900/40 text-sepia-100' : 'border-slate-600 text-slate-200 hover:bg-slate-700'}`}>
+                  {on && <Check size={12} aria-hidden="true" />}{presetNames[preset]}
+                </button>;
+              })}
+            </div>
+          </fieldset>
           <div className="space-y-1">
             <label htmlFor={notesId} className="text-xs font-medium text-slate-200">{t.restoreInstructionsLabel}</label>
             <textarea
@@ -91,17 +107,7 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
               <p id={helpId}>{t.restoreInstructionsHelp}</p>
               <span className="shrink-0 tabular-nums" aria-live="polite">{MAX_RESTORATION_NOTES - notes.length} {t.restoreInstructionsCount}</span>
             </div>
-          </div>
-
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-slate-200">{t.restoreQuickAdd}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {chips.map(chip => (
-                <button key={chip} type="button" disabled={disabled} onClick={() => insert(chip, true)}
-                  className="rounded-full border border-slate-600 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50">
-                  + {chip}
-                </button>
-              ))}
+            <div>
               <label className={`inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-600 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700 ${disabled ? 'pointer-events-none opacity-50' : ''}`} title={t.restoreColorHelp}>
                 <Palette size={12} aria-hidden="true" />
                 {t.restoreColor}

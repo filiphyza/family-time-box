@@ -13,6 +13,7 @@ import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
+import { RESTORATION_PRESETS } from '../services/restorationPrompt';
 import { FaceCutout } from './FaceCutout';
 import { faceCenter, mayBePerson, peopleById, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
 import { withPhotoDetail } from '../utils/photoDetails';
@@ -121,10 +122,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const imageRef = useRef<HTMLImageElement>(null);
   const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
   const [restoreNotes, setRestoreNotes] = useState('');
+  const [restorePresets, setRestorePresets] = useState<readonly AiService.RestorationPreset[]>(RESTORATION_PRESETS);
   const [restoreRotation, setRestoreRotation] = useState<AiService.QuarterTurns>(0);
   useUnsavedInput(Boolean(restoreNotes.trim() || restoreRotation));
-  // Notes describe one photo; never carry them over to the next one.
-  useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); }, [photo.id]);
+  // Instructions are for one photo; the next one starts with every preset and no notes.
+  useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); setRestorePresets(RESTORATION_PRESETS); }, [photo.id]);
 
   const t = translations[language];
   const aiPanelId = useId();
@@ -151,7 +153,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
     const used = await runAiRequest({
       target: restoreTarget, name: photo.fileName,
-      order: () => AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, rotation: restoreRotation }, provider),
+      order: () => AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, presets: restorePresets, rotation: restoreRotation }, provider),
       deliver: (archive, restoredUrl) => onAiResult(archive, photo, { restoredUrl }),
       keep: image => ({ image }),
       explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
@@ -713,6 +715,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             <RestoreInstructions
               language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
               notes={restoreNotes} onNotesChange={setRestoreNotes}
+              presets={restorePresets} onPresetsChange={setRestorePresets}
               rotation={restoreRotation} onRotationChange={setRestoreRotation}
               disabled={isRestoring}
             />

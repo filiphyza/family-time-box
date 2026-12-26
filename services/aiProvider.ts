@@ -5,7 +5,7 @@ export { MAX_DOCUMENT_PAGES };
 import { getSharedAiSettings, type CaptionProvider, type RestorationProvider } from './aiKeys';
 export type { CaptionProvider, RestorationProvider } from './aiKeys';
 import type { RestorationOptions } from './restorationPrompt';
-export type { RestorationOptions, QuarterTurns } from './restorationPrompt';
+export type { RestorationOptions, RestorationPreset, QuarterTurns } from './restorationPrompt';
 export { MAX_RESTORATION_NOTES } from './restorationPrompt';
 import * as Gemini from './geminiService';
 import * as Claude from './claudeService';
