@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
-import { DocumentsView, FamilyTree } from './components/lazyViews';
+import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
 import { PhotoEditor, type PhotoAiResult, type PhotoTool } from './components/PhotoEditor';
@@ -9,7 +9,6 @@ import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
-import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
@@ -28,7 +27,7 @@ import { useFamilyTree } from './hooks/useFamilyTree';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
-import { AddToSeriesDialog, EditSeriesDialog, type SaveSeries } from './components/SeriesDialogs';
+import type { SaveSeries } from './components/SeriesDialogs';
 import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
@@ -39,7 +38,6 @@ import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
-import { BulkEditDialog } from './components/BulkEditDialog';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
@@ -841,7 +839,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!archiveShown) return;
     const timer = setTimeout(() => {
-      const preload = () => { FamilyTree.preload(); DocumentsView.preload(); };
+      const preload = () => { FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
       if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
     }, 1500);
     return () => clearTimeout(timer);
@@ -1068,9 +1066,12 @@ const App: React.FC = () => {
           onSelectAll={() => selectPhotos(shownPhotos.map(photo => photo.id), true)} onClear={() => setSelection(new Set())}
           onEdit={openBulkEdit} onSeries={groupSeries ? () => openSeriesDialog('add') : undefined} onDone={() => setSelection(null)} language={language} />
       )}
-      {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
-      {seriesDialog === 'add' && <AddToSeriesDialog photos={selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
-      {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+      {/* The dialogs are modal; this only places the message when their script is missing. */}
+      {(bulkIds || seriesDialog) && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
+        {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
+        {seriesDialog === 'add' && <AddToSeriesDialog photos={selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+        {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+      </div>}
       {bulkResult && !selection && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
           <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
@@ -1113,11 +1114,9 @@ const App: React.FC = () => {
 
       {/* Settings Modal */}
       {showSettings && (
-        <SettingsModal 
-            currentLanguage={language}
-            onLanguageChange={handleLanguageChange}
-            onClose={handleSettingsClosed}
-        />
+        <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
+          <SettingsModal language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+        </div>
       )}
 
       {/* Viewing / Editing Modals */}

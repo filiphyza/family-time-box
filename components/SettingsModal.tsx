@@ -73,12 +73,12 @@ const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave
 };
 
 interface SettingsModalProps {
-  currentLanguage: Language;
+  language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ currentLanguage, onLanguageChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentLanguage, onLanguageChange, onClose }) => {
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
   const [activeTab, setActiveTab] = useState<'general' | 'storage'>('general');

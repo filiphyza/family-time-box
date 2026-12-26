@@ -370,3 +370,22 @@ test('a reload asks before it loses text that was typed but not saved yet', asyn
     await check(editor);
   }
 });
+
+test('when the series dialog is missing, that can be closed, and trying again opens it', async ({ page }) => {
+  const state = { missing: true };
+  await page.route('**/assets/SeriesDialogs-*.js', route => state.missing ? missing(route) : route.continue());
+  await openLocalArchive(page, PAUSED);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('checkbox', { name: /Group photo series/ }).check();
+  await page.getByRole('button', { name: 'Save Configuration' }).click();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.locator('main .rk-tile').first().click();
+  const add = page.getByRole('button', { name: 'Add to series', exact: true });
+  await add.click();
+  await page.getByRole('alert').getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await add.click();
+  state.missing = false;
+  await page.getByRole('alert').getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Add to series', exact: true })).toBeVisible();
+});
