@@ -47,8 +47,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
   const [error, setError] = useState<string[] | null>(null);
   const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
   // Instructions belong to one page; they never carry over to the next one.
-  const [instructions, setInstructions] = useState<{ pageId: string; notes: string; rotation: AiService.QuarterTurns }>({ pageId, notes: '', rotation: 0 });
-  const { notes: restoreNotes, rotation: restoreRotation } = instructions.pageId === pageId ? instructions : { notes: '', rotation: 0 as const };
+  const [instructions, setInstructions] = useState<{ pageId: string; notes: string; presets: AiService.RestorationPreset[]; rotation: AiService.QuarterTurns }>({ pageId, notes: '', presets: [], rotation: 0 });
+  const pageInstructions = instructions.pageId === pageId ? instructions : { pageId, notes: '', presets: [], rotation: 0 as const };
+  const { notes: restoreNotes, presets: restorePresets, rotation: restoreRotation } = pageInstructions;
   useUnsavedInput(Boolean(instructions.notes.trim() || instructions.rotation));
   const page = document.pages.find(item => item.id === pageId) || document.pages[0];
   const pageRestoring = restoringIds.has(page.id);
@@ -201,15 +202,16 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </EditorSection>
 
             <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
-              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, rotation: restoreRotation })} disabled={pageRestoring}
+              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets, rotation: restoreRotation })} disabled={pageRestoring}
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
               </button>
               <AiFailure target={aiTarget('restore', document.id, page.id)} language={language} />
               <p className="text-xs text-ink-soft">{d.restoreHelp}</p>
               <RestoreInstructions language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
-                notes={restoreNotes} onNotesChange={notes => setInstructions({ pageId, notes, rotation: restoreRotation })}
-                rotation={restoreRotation} onRotationChange={rotation => setInstructions(current => ({ pageId, notes: current.pageId === pageId ? current.notes : '', rotation }))} disabled={pageRestoring} />
+                notes={restoreNotes} onNotesChange={notes => setInstructions({ ...pageInstructions, notes })}
+                presets={restorePresets} onPresetsChange={presets => setInstructions({ ...pageInstructions, presets })}
+                rotation={restoreRotation} onRotationChange={rotation => setInstructions(current => ({ ...(current.pageId === pageId ? current : pageInstructions), rotation }))} disabled={pageRestoring} />
             </EditorSection>
 
             <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">

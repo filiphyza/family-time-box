@@ -62,7 +62,7 @@ export const restorePhoto = async (image: string, options: RestorationOptions = 
     model: GEMINI_MODELS.restoration,
     contents: { parts: [
       { inlineData },
-      { text: buildRestorationPrompt(options.notes, options.kind) },
+      { text: buildRestorationPrompt(options) },
     ] },
     config: RESTORATION_CONFIG,
   });
