@@ -86,6 +86,22 @@ const cosine = (a: number[], b: number[]): number => {
   return Math.max(-1, Math.min(1, dot / Math.sqrt(aa * bb)));
 };
 
+/** The most similar person, unless nobody is similar enough or a second one is nearly as similar. */
+export const pickFaceMatch = (
+  candidates: { reference: Pick<FaceReference, 'name' | 'personId'>; similarity: number }[], threshold = FACE_MATCH_THRESHOLD, margin = FACE_MATCH_MARGIN,
+): FaceSuggestion | null => {
+  const identities = new Map<string, FaceSuggestion>();
+  for (const { reference, similarity } of candidates) {
+    const identity = reference.personId ? `id:${reference.personId}` : `name:${personNameKey(reference.name)}`;
+    if (similarity > (identities.get(identity)?.similarity ?? -Infinity)) {
+      identities.set(identity, { name: reference.name, ...(reference.personId ? { personId: reference.personId } : {}), similarity });
+    }
+  }
+  const ranked = [...identities.values()].sort((a, b) => b.similarity - a.similarity);
+  if (!ranked.length || ranked[0].similarity < threshold || (ranked[1] && ranked[0].similarity - ranked[1].similarity < margin)) return null;
+  return ranked[0];
+};
+
 export const suggestFace = (
   face: { embedding: number[] }, references: FaceReference[],
   options: { threshold?: number; margin?: number } = {},
@@ -94,16 +110,7 @@ export const suggestFace = (
   const threshold = options.threshold ?? FACE_MATCH_THRESHOLD;
   const margin = options.margin ?? FACE_MATCH_MARGIN;
   if (!Number.isFinite(threshold) || threshold < -1 || threshold > 1 || !Number.isFinite(margin) || margin < 0) return null;
-  const identities = new Map<string, FaceSuggestion>();
-  for (const reference of references) {
-    if (!validEmbedding(reference.embedding) || typeof reference.name !== 'string' || !normalizePersonName(reference.name)) continue;
-    const identity = reference.personId ? `id:${reference.personId}` : `name:${personNameKey(reference.name)}`;
-    const similarity = cosine(face.embedding, reference.embedding);
-    if (similarity > (identities.get(identity)?.similarity ?? -Infinity)) {
-      identities.set(identity, { name: reference.name, ...(reference.personId ? { personId: reference.personId } : {}), similarity });
-    }
-  }
-  const ranked = [...identities.values()].sort((a, b) => b.similarity - a.similarity);
-  if (!ranked.length || ranked[0].similarity < threshold || (ranked[1] && ranked[0].similarity - ranked[1].similarity < margin)) return null;
-  return ranked[0];
+  return pickFaceMatch(references
+    .filter(reference => validEmbedding(reference.embedding) && typeof reference.name === 'string' && normalizePersonName(reference.name))
+    .map(reference => ({ reference, similarity: cosine(face.embedding, reference.embedding) })), threshold, margin);
 };

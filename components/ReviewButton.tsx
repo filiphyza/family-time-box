@@ -6,12 +6,13 @@ import { usePopover } from '../hooks/usePopover';
 import { translations } from '../utils/translations';
 import { ALL_REVIEW_TYPES, REVIEW_TYPES, reviewItems, reviewType, type ReviewSource, type ReviewType } from '../utils/photoReview';
 import type { PeopleIndex } from '../utils/personDirectory';
+import type { FaceSuggester } from '../utils/recognizedFaces';
 
 const SOURCES: ReviewSource[] = ['ai', 'family'];
 const sourceName = (source: ReviewSource, language: Language) => source === 'ai' ? translations[language].reviewAi : translations[language].reviewUnconfirmed;
 const fieldName = (type: ReviewType, language: Language) => {
   const t = translations[language];
-  return { dateOfPhoto: t.reviewDates, location: t.reviewPlaces, person: t.reviewPeople, description: t.reviewDescriptions }[type.split(':')[1] as 'dateOfPhoto'];
+  return { dateOfPhoto: t.reviewDates, location: t.reviewPlaces, person: t.reviewPeople, face: t.reviewFaces, description: t.reviewDescriptions }[type.split(':')[1] as 'dateOfPhoto'];
 };
 
 /** What the review is narrowed to, or an empty text when it covers everything (or nothing). */
@@ -25,6 +26,7 @@ export const reviewScope = (types: readonly ReviewType[], language: Language): s
 interface ReviewButtonProps {
   photos: Photo[]; // the photos the gallery filters show
   index: PeopleIndex;
+  recognized: FaceSuggester;
   types: readonly ReviewType[];
   onTypesChange: (types: readonly ReviewType[]) => void;
   waiting: number; // photos in the review with these types
@@ -33,7 +35,7 @@ interface ReviewButtonProps {
 }
 
 /** Starts the review; the arrow beside it chooses which kinds of details it goes through. */
-export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, types, onTypesChange, waiting, onStart, language }) => {
+export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, recognized, types, onTypesChange, waiting, onStart, language }) => {
   const t = translations[language];
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -45,11 +47,11 @@ export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, types
     const result = new Map<ReviewType | ReviewSource, number>();
     if (!open) return result;
     for (const photo of photos) {
-      const items = reviewItems(photo, index);
+      const items = reviewItems(photo, index, recognized);
       for (const key of new Set([...items.map(reviewType), ...items.map(item => item.source)])) result.set(key, (result.get(key) || 0) + 1);
     }
     return result;
-  }, [open, photos, index]);
+  }, [open, photos, index, recognized]);
 
   const set = (changed: readonly ReviewType[], chosen: boolean) =>
     onTypesChange(ALL_REVIEW_TYPES.filter(type => changed.includes(type) ? chosen : types.includes(type)));

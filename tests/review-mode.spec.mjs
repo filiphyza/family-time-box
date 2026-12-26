@@ -107,7 +107,7 @@ test('AI suggestions are reviewed apart from unconfirmed details', async ({ page
   await expect(start(page)).toHaveText('Review(4)');
   await choose(page).click();
   // Each type says how many photos it has; the groups count a photo once.
-  await expect(types(page).locator('label')).toHaveText(['AI suggestions2', 'Dates1', 'Places2', 'People1', 'Descriptions1', 'Unconfirmed details3', 'Dates3', 'Places1', 'People2']);
+  await expect(types(page).locator('label')).toHaveText(['AI suggestions2', 'Dates1', 'Places2', 'People1', 'Recognized faces without a tag0', 'Descriptions1', 'Unconfirmed details3', 'Dates3', 'Places1', 'People2']);
   await type(page, 'Unconfirmed details').uncheck();
   await expect(start(page)).toHaveText('Review: AI suggestions(2)');
   await page.keyboard.press('Escape');

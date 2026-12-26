@@ -1,11 +1,13 @@
 import React from 'react';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, X } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
 import type { ReviewItem } from '../utils/photoReview';
-import type { PeopleDirectory } from '../utils/personDirectory';
+import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
+import { faceCenter } from '../utils/recognizedFaces';
 import { AiSuggestionBadge } from './AiSuggestionBadge';
+import { FaceCutout } from './FaceCutout';
 import { UnconfirmedBadge } from './Unconfirmed';
 
 interface ReviewPanelProps {
@@ -17,14 +19,16 @@ interface ReviewPanelProps {
   language: Language;
   othersLeft: number; // photos still waiting, besides this one
   onConfirm: (item: ReviewItem) => void;
+  onReject: (item: ReviewItem & { field: 'face' }) => void; // this face is someone else
   onNext: () => void;
   onDone: () => void;
 }
 
 /** Review mode: what waits for confirmation on this photo, and the way to the next one. */
-export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, otherItems, directory, language, othersLeft, onConfirm, onNext, onDone }) => {
+export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, otherItems, directory, language, othersLeft, onConfirm, onReject, onNext, onDone }) => {
   const t = translations[language];
   const describe = (item: ReviewItem) => item.field === 'person' ? { label: t.people, value: directory.label(item.person) }
+    : item.field === 'face' ? { label: t.reviewFace, value: directory.label({ key: choiceKey(item.person), name: item.person.name }) }
     : item.field === 'dateOfPhoto' ? { label: t.dateTaken, value: formatPartialDate(photo.dateOfPhoto, language) }
     : item.field === 'location' ? { label: t.location, value: photo.location || '' }
     : { label: t.description, value: photo.description };
@@ -39,15 +43,22 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, o
       <ul className="divide-y divide-hairline">
         {items.map(item => {
           const { label, value } = describe(item);
-          return <li key={item.field === 'person' ? item.person.key : item.field} className="flex items-center justify-between gap-3 py-2">
-            <div className="min-w-0 space-y-1">
+          return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' ? 'flex-wrap' : ''}`}>
+            {item.field === 'face' && <FaceCutout src={photo.originalUrl} {...faceCenter(item.face)} face={item.face} side={72} />}
+            <div className={`min-w-0 space-y-1 ${item.field === 'face' ? 'flex-1' : ''}`}>
               <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge language={language} compact /> : <UnconfirmedBadge language={language} />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>
+            <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : 'contents'}>
+            {item.field === 'face' && <button type="button" aria-label={`${t.notThisPerson}: ${value}`} onClick={() => onReject(item)}
+              className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded border border-edge px-3 text-sm font-semibold text-ink hover:border-ink-soft">
+              <X size={16} aria-hidden="true" />{t.notThisPerson}
+            </button>}
             <button type="button" aria-label={`${t.reviewConfirm}: ${label}, ${value}`} onClick={() => onConfirm(item)}
               className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded border border-edge px-3 text-sm font-semibold text-ink hover:border-ink-soft">
               <Check size={16} aria-hidden="true" />{t.reviewConfirm}
             </button>
+            </div>
           </li>;
         })}
       </ul>

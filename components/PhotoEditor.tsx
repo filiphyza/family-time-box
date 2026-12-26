@@ -13,6 +13,8 @@ import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
+import { FaceCutout } from './FaceCutout';
+import { faceCenter, isRejectedFace, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
 import { withPhotoDetail } from '../utils/photoDetails';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
@@ -61,22 +63,12 @@ interface PhotoEditorProps {
   tool: PhotoTool;
   onToolChange: (tool: PhotoTool) => void;
   reviewOthersLeft?: number; // Review mode: photos still waiting besides this one; undefined outside it.
+  recognized: FaceSuggester;
   reviewTypes: readonly ReviewType[]; // Review mode: the kinds of details it goes through.
 }
 
 /** What the photo is opened up for: naming faces, or (on a phone) just a larger look. */
 export type PhotoTool = 'tag' | 'large' | null;
-
-/** The face being named, cut out of the photo: the list may cover the photo itself. */
-const FaceCutout: React.FC<{ src: string; image: HTMLImageElement | null; x: number; y: number; face?: DetectedFace }> = ({ src, image, x, y, face }) => {
-  if (!image?.naturalWidth) return null;
-  const side = 56, { naturalWidth: width, naturalHeight: height } = image;
-  const span = face ? 1.5 * Math.max(face.width / 100 * width, face.height / 100 * height) : 0.18 * Math.max(width, height);
-  const scale = side / span;
-  return <div aria-hidden="true" className="relative shrink-0 overflow-hidden rounded border border-edge bg-black" style={{ width: side, height: side }}>
-    <img src={src} alt="" className="absolute max-w-none" style={{ width: width * scale, height: height * scale, left: side / 2 - x / 100 * width * scale, top: side / 2 - y / 100 * height * scale }} />
-  </div>;
-};
 
 export const EditorSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) =>
   <section className="space-y-4 border-t border-hairline pt-5"><h3 className="font-display text-lg italic text-ink">{title}</h3>{children}</section>;
@@ -100,7 +92,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -264,10 +256,16 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     const removed = (current.faceTags || []).find(tag => tag.id === id);
     const faceTags = (current.faceTags || []).filter(tag => tag.id !== id);
     const namesake = removed && resolvePhotoPeople(current, directory.index).some(person => personNameKey(person.name) === personNameKey(removed.name) && person.key !== resolveFaceTag(removed, current, directory.index).key);
-    onUpdate({ ...current, faceTags,
+    onUpdate(rejectRemovedSuggestions(current, { ...current, faceTags,
       ...(removed?.aiSuggested && removed.aiAddedPerson && !namesake && !faceTags.some(tag => personNameKey(tag.name) === personNameKey(removed.name))
         ? { people: current.people.filter(name => personNameKey(name) !== personNameKey(removed.name)) } : {}),
-      ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
+      ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) }));
+  };
+
+  /** This face is someone else: the name is not offered for it again. */
+  const rejectRecognized = (face: { x: number; y: number; width: number; height: number }, person: PersonChoice) => {
+    const current = getCurrentPhoto(photo.id);
+    if (current && current.originalUrl === photo.originalUrl) onUpdate(rejectFace(current, faceCenter(face), person));
   };
 
   const confirmAiName = (person: PhotoPerson) => {
@@ -305,7 +303,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const updated = { ...removePhotoPerson(current, person.key, directory.index),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) };
-    onUpdate(updated);
+    onUpdate(rejectRemovedSuggestions(current, updated));
   };
 
   const updateField = (field: keyof Photo, value: any) => {
@@ -329,20 +327,20 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
-  const waitingItems = reviewItems(photo, directory.index);
+  const waitingItems = reviewItems(photo, directory.index, recognized);
   const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
   const confirmReviewItem = (item: ReviewItem) => {
     if (item.source === 'ai') {
-      if (item.field === 'person') confirmAiName(item.person); else confirmAiMetadata(item.field);
+      if (item.field === 'person') confirmAiName(item.person); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else confirmAiMetadata(item.field);
     } else if (item.field === 'person') togglePersonUnconfirmed(item.person);
-    else if (item.field !== 'description') setUnconfirmed(item.field === 'dateOfPhoto' ? 'date' : 'location', false);
+    else if (item.field === 'dateOfPhoto' || item.field === 'location') setUnconfirmed(item.field === 'dateOfPhoto' ? 'date' : 'location', false);
   };
 
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
   const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
-  const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences) })) || [];
+  const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences.filter(reference => !isRejectedFace(photo, face, reference))) })) || [];
   const suggestionCount = similarCount + faceSuggestions.filter(item => item.match).length;
   const matchLabel = (match: PersonChoice) => directory.label({ key: match.personId ? idKey(match.personId) : nameKey(match.name), name: match.name });
   const peopleOnPhoto = directory.onPhoto(photo);
@@ -516,7 +514,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               <div className={phone ? 'fixed inset-x-0 z-[70] flex flex-col border-b border-hairline bg-slate-800 p-3 shadow-float' : 'absolute z-40 bottom-24 left-4 right-4 mx-auto max-w-sm rounded border border-hairline shadow-float bg-slate-800 p-3'}
                 style={phone ? { top: visible.top, maxHeight: visible.height } : undefined} data-testid="name-face" onClick={event => event.stopPropagation()}>
                 <div className="mb-2 flex shrink-0 items-center gap-3">
-                  {phone && <FaceCutout src={activeImage} image={imageRef.current} x={pendingTag.x} y={pendingTag.y} face={visibleFaces.find(face => face.id === pendingTag.detectionId)} />}
+                  {phone && <FaceCutout src={activeImage} x={pendingTag.x} y={pendingTag.y} face={visibleFaces.find(face => face.id === pendingTag.detectionId)} />}
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-white">{t.whoIsThis}</p>
                     {phone && dismissFace}
@@ -552,7 +550,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
 
             {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} scope={reviewScope(reviewTypes, language)} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
-              othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onNext={navigation.onNext} onDone={onClose} />}
+              othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
 
             {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
 
@@ -667,6 +665,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                   <button type="button" className="text-left text-cyan-200 hover:underline" onClick={() => {
                     setViewOriginal(true); startTagging(); setPendingTag({ x: face.x + face.width / 2, y: face.y + face.height / 2, detectionId: face.id });
                   }}>{t.detectedFace} {index + 1}{match ? ` · ${matchLabel(match)}` : ` · ${t.recognitionUnknown}`}</button>
+                  {match && <button type="button" aria-label={`${t.notThisPerson}: ${matchLabel(match)}`} title={t.notThisPerson} className="ml-auto shrink-0 rounded border border-edge p-1 text-ink-soft hover:text-ink" onClick={() => rejectRecognized(face, match)}><X size={14} aria-hidden="true" /></button>}
                   {match && <button type="button" aria-label={`${t.confirmRecognition}: ${matchLabel(match)}`} className="shrink-0 rounded bg-sepia-700 px-2 py-1 text-on-oxblood hover:bg-sepia-600" onClick={() => {
                     const current = getCurrentPhoto(photo.id);
                     if (current && !hasFaceTag(face, current.faceTags || [])) { setViewOriginal(true); startTagging(); saveFaceTag(match, { x: face.x + face.width / 2, y: face.y + face.height / 2 }); }

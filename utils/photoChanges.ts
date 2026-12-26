@@ -11,7 +11,7 @@ export type PhotoChange =
   | { path: string[]; added: unknown[]; removed: unknown[] };
 
 const MAP_FIELDS = new Set<string>(['aiMetadata', 'autoSuggestions', 'unconfirmed', 'taggedAt']);
-const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags']);
+const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags', 'rejectedFaces']);
 const AI_FIELDS = ['dateOfPhoto', 'location', 'description'] as const;
 
 // Firestore does not keep the order of keys, so {a, b} and {b, a} are the same value.

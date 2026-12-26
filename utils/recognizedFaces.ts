@@ -1,0 +1,96 @@
+import type { FaceRecognitionIndex, FaceTag, FamilyTreePerson, Photo } from '../types';
+import { buildFaceReferences, FACE_MATCH_MARGIN, FACE_MATCH_THRESHOLD, pickFaceMatch, validFaceIndex, type FaceReference, type FaceSuggestion } from './faceMatching';
+import { isSamePerson } from './people';
+
+type IndexedFace = FaceRecognitionIndex['faces'][number];
+type Person = { name: string; personId?: string };
+/** A face without a tag that looks like someone the family tagged on other photos. */
+export interface RecognizedFace { face: IndexedFace; person: FaceSuggestion }
+export type FaceSuggester = (photo: Photo) => RecognizedFace[];
+
+export const faceCenter = (face: Pick<IndexedFace, 'x' | 'y' | 'width' | 'height'>) => ({ x: face.x + face.width / 2, y: face.y + face.height / 2 });
+const inFace = (face: IndexedFace, { x, y }: { x: number; y: number }) => x >= face.x && x <= face.x + face.width && y >= face.y && y <= face.y + face.height;
+
+/** The family said that this face is not this person. */
+export const isRejectedFace = (photo: Pick<Photo, 'rejectedFaces'>, face: IndexedFace, person: Person) =>
+  (photo.rejectedFaces || []).some(entry => inFace(face, entry) && isSamePerson(entry, person));
+
+export const rejectFace = <T extends Pick<Photo, 'rejectedFaces'>>(photo: T, point: { x: number; y: number }, { name, personId }: Person): T =>
+  ({ ...photo, rejectedFaces: [...(photo.rejectedFaces || []), { x: point.x, y: point.y, name, ...(personId ? { personId } : {}) }] });
+
+/** Taking away a suggested name says that it was wrong; it must not come back as a recognized face. */
+export const rejectRemovedSuggestions = <T extends Pick<Photo, 'rejectedFaces' | 'faceTags'>>(before: { faceTags?: FaceTag[] }, after: T): T =>
+  (before.faceTags || []).filter(tag => tag.aiSuggested && !(after.faceTags || []).some(kept => kept.id === tag.id)).reduce((photo, tag) => rejectFace(photo, tag, tag), after);
+
+const unit = (embedding: number[]) => {
+  const norm = Math.sqrt(embedding.reduce((sum, value) => sum + value * value, 0));
+  return Float64Array.from(embedding, value => value / norm);
+};
+// A person less similar than this neither matches nor makes the best match uncertain.
+const RELEVANT = FACE_MATCH_THRESHOLD - FACE_MATCH_MARGIN - 1e-6;
+
+/**
+ * Compares the untagged faces of the whole archive with the tagged ones. That is a lot of arithmetic, so it runs in
+ * short slices, and what was compared once is kept: a newly tagged face is compared with the others, nothing more.
+ */
+export class ArchiveFaceMatcher {
+  private modelId: string;
+  private known: { embedding: number[]; vector: Float64Array }[] = []; // every tagged face so far, in the order they came
+  private knownFaces = new Set<number[]>();
+  private compared = new WeakMap<number[], { upTo: number; similar: Map<number[], number> }>(); // by the untagged face
+  private references = new Map<number[], FaceReference>(); // by the tagged face; those of the last finished update
+
+  constructor(modelId: string) { this.modelId = modelId; }
+
+  private untagged = (photo: Photo): IndexedFace[] => validFaceIndex(photo.faceRecognition, this.modelId)
+    ? photo.faceRecognition.faces.filter(face => !(photo.faceTags || []).some(tag => inFace(face, tag))) : [];
+
+  /** False when it was stopped; the next update carries on from there. */
+  async update(photos: Photo[], people: FamilyTreePerson[], pause: () => Promise<void>, stopped: () => boolean): Promise<boolean> {
+    const references = new Map(buildFaceReferences(photos, people, this.modelId).map(reference => [reference.embedding, reference]));
+    for (const embedding of references.keys()) if (!this.knownFaces.has(embedding)) {
+      this.knownFaces.add(embedding);
+      this.known.push({ embedding, vector: unit(embedding) });
+    }
+    let sliceEnd = performance.now() + 8;
+    for (const photo of photos) {
+      for (const { embedding } of this.untagged(photo)) {
+        const row = this.compared.get(embedding) || { upTo: 0, similar: new Map<number[], number>() };
+        if (row.upTo < this.known.length) {
+          const vector = unit(embedding);
+          for (; row.upTo < this.known.length; row.upTo++) {
+            const other = this.known[row.upTo];
+            let similarity = 0;
+            for (let index = 0; index < vector.length; index++) similarity += vector[index] * other.vector[index];
+            if (similarity >= RELEVANT) row.similar.set(other.embedding, Math.min(1, similarity));
+          }
+          this.compared.set(embedding, row);
+        }
+      }
+      if (performance.now() > sliceEnd) {
+        await pause();
+        if (stopped()) return false;
+        sliceEnd = performance.now() + 8;
+      }
+    }
+    this.references = references;
+    return true;
+  }
+
+  /** The recognized faces of a photo as it is now. A person is offered for one face, and not when already tagged. */
+  suggest: FaceSuggester = photo => {
+    const found: RecognizedFace[] = [];
+    if (!this.references.size) return found;
+    for (const face of this.untagged(photo)) {
+      const candidates: { reference: FaceReference; similarity: number }[] = [];
+      for (const [embedding, similarity] of this.compared.get(face.embedding)?.similar || []) {
+        const reference = this.references.get(embedding);
+        if (reference && reference.photoId !== photo.id && !isRejectedFace(photo, face, reference)) candidates.push({ reference, similarity });
+      }
+      const person = pickFaceMatch(candidates);
+      if (person && !(photo.faceTags || []).some(tag => isSamePerson(tag, person))) found.push({ face, person });
+    }
+    return found.filter(item => !found.some(other => other !== item && isSamePerson(other.person, item.person) &&
+      (other.person.similarity > item.person.similarity || (other.person.similarity === item.person.similarity && found.indexOf(other) < found.indexOf(item)))));
+  };
+}
