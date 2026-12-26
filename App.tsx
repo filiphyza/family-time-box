@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
 import { DocumentsView, FamilyTree } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
@@ -12,7 +12,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { ArrowLeft, CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoChange } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
@@ -27,6 +27,8 @@ import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
+import { collectSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
+import { AddToSeriesDialog, EditSeriesDialog, type SaveSeries } from './components/SeriesDialogs';
 import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
@@ -40,7 +42,7 @@ import { ReviewButton } from './components/ReviewButton';
 import { BulkEditDialog } from './components/BulkEditDialog';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
-import { usePageScrollLock } from './hooks/useOverlay';
+import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
 import { leaveArchive, reloadApp } from './utils/lazyLoad';
@@ -74,6 +76,10 @@ const App: React.FC = () => {
   const photosRef = useRef(photos);
   photosRef.current = photos;
   const [isEditing, setIsEditing] = useState<boolean>(true);
+  const [openSeriesId, setOpenSeriesId] = useState<string | null>(null);
+  const [seriesDialog, setSeriesDialog] = useState<'add' | PhotoSeries | null>(null);
+  const galleryPlace = useRef({ scroll: 0, seriesId: '' }); // where to come back to from an open series
+  const seriesBackButton = useRef<HTMLButtonElement>(null);
   // Kept here so the choice stays while moving between photos.
   const [showFaceTags, setShowFaceTags] = useState(true);
   const [photoTool, setPhotoTool] = useState<PhotoTool>(null); // goes along from photo to photo
@@ -353,6 +359,7 @@ const App: React.FC = () => {
         // Filters set before the import would hide photos that have no details yet.
         setFilters(emptyFilters);
         setNewUploadIds(importedIds);
+        setOpenSeriesId(null);
         await loadData();
         setViewMode('gallery');
         window.scrollTo(0, 0);
@@ -499,8 +506,16 @@ const App: React.FC = () => {
     setSelection(left.length ? new Set(left) : null);
     return left;
   };
+  const openSeriesDialog = (dialog: 'add' | PhotoSeries) => { bulkChanges.current = []; setBulkResult(null); setSeriesDialog(dialog); };
+  const saveSeries: SaveSeries = async (ids, change, onProgress) => {
+    const { saved, left } = await changePhotos(ids, change, onProgress);
+    bulkChanges.current.push(...saved);
+    if (seriesDialog === 'add') setSelection(left.length ? new Set(left) : null);
+    return left;
+  };
   const closeBulkEdit = () => {
     setBulkIds(null);
+    setSeriesDialog(null);
     if (bulkChanges.current.length) setBulkResult({ total: bulkChanges.current.length, changes: bulkChanges.current, state: 'done' });
   };
   const undoBulk = async () => {
@@ -602,7 +617,7 @@ const App: React.FC = () => {
   };
   const handlePhotoClick = (photo: Photo) => {
       // Keep the visible gallery order stable while dates or filtered metadata are edited.
-      const sequence = filteredPhotos.map(item => item.id);
+      const sequence = shownPhotos.map(item => item.id);
       setPhotoSequence(sequence.includes(photo.id) ? sequence : photos.map(item => item.id));
       setReviewing(false);
       setSelectedPhoto(photo);
@@ -621,19 +636,41 @@ const App: React.FC = () => {
   const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
   // Searching or filtering is about the whole archive, so it leaves the new uploads.
-  const handleFiltersChange: typeof setFilters = next => { setNewUploadIds(null); setFilters(next); };
+  const handleFiltersChange: typeof setFilters = next => { setNewUploadIds(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
-    texts: [photo.fileName, photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
+    texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
   })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
-  const shownSelected = selection ? filteredPhotos.filter(photo => selection.has(photo.id)).length : 0;
+
+  // Photo series: one item each in the gallery; an open one narrows the page to its photos.
+  const groupSeries = storageService.getSettings().groupSeries === true;
+  const allSeries = useMemo(() => groupSeries ? collectSeries(photos) : [], [photos, groupSeries]);
+  const openSeries = allSeries.find(series => series.id === openSeriesId);
+  const shownPhotos = useMemo(() => openSeries ? filteredPhotos.filter(photo => photo.series?.id === openSeries.id) : filteredPhotos, [filteredPhotos, openSeries]);
+  const handleSeriesClick = (series: PhotoSeries) => { galleryPlace.current = { scroll: window.scrollY, seriesId: series.id }; setOpenSeriesId(series.id); };
+  const closeSeries = () => setOpenSeriesId(null);
+  const seriesShown = openSeries?.id;
+  const seriesBefore = useRef(seriesShown);
+  useLayoutEffect(() => {
+    if (seriesShown === seriesBefore.current) return;
+    seriesBefore.current = seriesShown;
+    if (seriesShown) { window.scrollTo(0, 0); seriesBackButton.current?.focus({ preventScroll: true }); return; }
+    const { scroll, seriesId } = galleryPlace.current;
+    window.scrollTo(0, scroll);
+    document.querySelector<HTMLElement>(`[data-series="${CSS.escape(seriesId)}"]`)?.focus({ preventScroll: true });
+  }, [seriesShown]);
+  useEffect(() => { if (openSeriesId && !seriesShown && !isLoading) setOpenSeriesId(null); }, [openSeriesId, seriesShown, isLoading]);
+  useEscapeKey(closeSeries, Boolean(openSeries) && viewMode === 'gallery' && !selectedPhoto && !selection && !showSettings && !showJobs);
+  const openGallery = () => { if (viewMode === 'gallery') closeSeries(); setViewMode('gallery'); };
+
+  const shownSelected = selection ? shownPhotos.filter(photo => selection.has(photo.id)).length : 0;
   const selectPhotos = (ids: string[], selected: boolean) => setSelection(current => {
     const next = new Set(current);
     for (const id of ids) if (selected) next.add(id); else next.delete(id);
     return next;
   });
-  const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); window.scrollTo(0, 0); };
+  const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); galleryPlace.current.scroll = 0; window.scrollTo(0, 0); };
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
@@ -650,13 +687,13 @@ const App: React.FC = () => {
   const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
   useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
   useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
-  const reviewQueue = useMemo(() => filteredPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized)), [filteredPhotos, directory, reviewTypes, recognized]);
+  const reviewQueue = useMemo(() => shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized)), [shownPhotos, directory, reviewTypes, recognized]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startSlideshow = () => {
-    if (!filteredPhotos.length) return;
-    setPhotoSequence(filteredPhotos.map(photo => photo.id));
+    if (!shownPhotos.length) return;
+    setPhotoSequence(shownPhotos.map(photo => photo.id));
     setPresenting(true);
-    setSelectedPhoto(filteredPhotos[0]);
+    setSelectedPhoto(shownPhotos[0]);
   };
   const startReview = () => {
     if (!reviewQueue.length) return;
@@ -814,10 +851,10 @@ const App: React.FC = () => {
   // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
   const galleryLoading = isLoading && !uploadProgress && photos.length === 0;
   const galleryMeta = useMemo(() => {
-    const span = yearSpan(filteredPhotos.map(photo => photo.dateOfPhoto));
-    const peopleTotal = familyTree?.people.length || directory.people.length;
-    return [`${filteredPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
-  }, [filteredPhotos, familyTree, directory, t]);
+    const span = openSeries ? seriesDates(shownPhotos, language) : yearSpan(shownPhotos.map(photo => photo.dateOfPhoto));
+    const peopleTotal = openSeries ? 0 : familyTree?.people.length || directory.people.length;
+    return [`${shownPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
+  }, [shownPhotos, openSeries, familyTree, directory, language, t]);
 
 
   const photosUnavailable = (
@@ -830,6 +867,10 @@ const App: React.FC = () => {
     </div>
   );
 
+  const galleryProps = {
+    onPhotoClick: handlePhotoClick, selection: selection ?? undefined, onSelect: selectPhotos, language,
+    peopleLabels: (photo: Photo) => directory.onPhoto(photo).map(directory.label), showPlaces: storageService.getSettings().showPlaces !== false,
+  };
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
@@ -849,14 +890,14 @@ const App: React.FC = () => {
       <header className="app-header rk-painted sticky top-0 z-30 shrink-0">
         <span aria-hidden="true" className="rk-backdrop rk-backdrop-header" />
         <div className="flex h-[var(--header-height)] items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
-          <button type="button" className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={() => setViewMode('gallery')} aria-label={t.appTitle}>
+          <button type="button" className="flex shrink-0 items-center gap-2 ftb-brand" data-brand="family-time-box" onClick={openGallery} aria-label={t.appTitle}>
             <span aria-hidden="true" className="ftb-brand-symbol" />
             <span className="ftb-brand-wordmark">{t.appTitle}</span>
           </button>
 
           <nav className="ml-auto hidden h-full items-stretch gap-1 sm:flex" aria-label={t.appTitle}>
             {pageTabs.map(({ mode, label, Icon }) => (
-              <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+              <button key={mode} type="button" onClick={() => mode === 'gallery' ? openGallery() : setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
                 className={`flex items-center gap-2 border-b-2 px-3 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
                 <Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}
               </button>
@@ -955,23 +996,30 @@ const App: React.FC = () => {
           </div>
         ) : (
           <div className="rk-gallery">
-            <div className="rk-titleband flex items-center gap-4 sm:gap-5">
+            <div className={`rk-titleband flex items-center gap-4 sm:gap-5 ${openSeries ? 'flex-wrap sm:flex-nowrap' : ''}`}>
               {/* Play: the gallery's hero action, a slideshow of the photos the filters show */}
               <button type="button" className="rk-hero-play" aria-label={t.playSlideshow}
-                title={filteredPhotos.length ? t.playSlideshow : t.playNoPhotos} aria-disabled={filteredPhotos.length === 0}
+                title={shownPhotos.length ? t.playSlideshow : t.playNoPhotos} aria-disabled={shownPhotos.length === 0}
                 onClick={startSlideshow}>
                 <Play size={22} fill="currentColor" strokeWidth={1.5} aria-hidden="true" />
               </button>
-              <div className="rk-titleblock">
+              <div className={`rk-titleblock ${openSeries ? 'order-first basis-full sm:order-none sm:basis-auto' : ''}`}>
+                {openSeries && <button ref={seriesBackButton} type="button" onClick={closeSeries} aria-label={t.seriesBack} className="-ml-1 flex min-h-[44px] items-center gap-1.5 px-1 text-sm font-semibold text-ink-soft hover:text-ink sm:min-h-[28px]">
+                  <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />{t.gallery}
+                </button>}
                 <div className="rk-title-line">
-                  <h1>{t.gallery}</h1>
+                  <h1>{openSeries ? openSeries.name : t.gallery}</h1>
                   {galleryMeta && !galleryLoading && !photoLoadError && <span className="rk-title-meta">{galleryMeta}</span>}
                 </div>
               </div>
               {/* Review: like Play, it goes through the photos the filters show */}
               <div className="ml-auto flex shrink-0 items-center gap-2">
+                {openSeries && isEditing && <button type="button" onClick={() => openSeriesDialog(openSeries)} aria-label={t.seriesEdit} title={t.seriesEdit}
+                  className="flex h-10 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink hover:bg-vellum lg:h-9">
+                  <Pencil size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden lg:inline">{t.seriesEdit}</span>
+                </button>}
                 <div className="hidden sm:block">{selectButton}</div>
-                {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {!galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
@@ -988,7 +1036,7 @@ const App: React.FC = () => {
               </div>
             )}
             {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
-            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : photoLoadError ? photosUnavailable : !archiveBlocked && filteredPhotos.length === 0 ? (
+            {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : photoLoadError ? photosUnavailable : !archiveBlocked && shownPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
                     {hasFilters(filters) && <button type="button" onClick={() => handleFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]">
@@ -999,16 +1047,13 @@ const App: React.FC = () => {
                     </button>
                 </div>
             ) : (
-                <PhotoGallery
-                  key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`}
-                  photos={filteredPhotos}
-                  onPhotoClick={handlePhotoClick}
-                  selection={selection ?? undefined}
-                  onSelect={selectPhotos}
-                  language={language}
-                  peopleLabels={photo => directory.onPhoto(photo).map(directory.label)}
-                  showPlaces={storageService.getSettings().showPlaces !== false}
-                />
+              <>
+                {openSeries && <PhotoGallery key={`${openSeries.id}${JSON.stringify([filters, photoSort])}`} photos={shownPhotos} {...galleryProps} />}
+                {/* Stays behind an open series, so that coming back finds it as it was. */}
+                <div hidden={Boolean(openSeries)}>
+                  <PhotoGallery key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`} photos={filteredPhotos} onSeriesClick={groupSeries ? handleSeriesClick : undefined} {...galleryProps} />
+                </div>
+              </>
             )}
             </div>
             {/* The last prints can be scrolled clear of the bar. */}
@@ -1018,12 +1063,14 @@ const App: React.FC = () => {
       </main>
 
       {selection && viewMode === 'gallery' && !archiveBlocked && !cloudGate && (
-        <SelectionBar count={selectedPhotos.length} hidden={selectedPhotos.length - shownSelected} shown={filteredPhotos.length}
-          allShownSelected={filteredPhotos.length > 0 && shownSelected === filteredPhotos.length}
-          onSelectAll={() => selectPhotos(filteredPhotos.map(photo => photo.id), true)} onClear={() => setSelection(new Set())}
-          onEdit={openBulkEdit} onDone={() => setSelection(null)} language={language} />
+        <SelectionBar count={selectedPhotos.length} hidden={selectedPhotos.length - shownSelected} shown={shownPhotos.length}
+          allShownSelected={shownPhotos.length > 0 && shownSelected === shownPhotos.length}
+          onSelectAll={() => selectPhotos(shownPhotos.map(photo => photo.id), true)} onClear={() => setSelection(new Set())}
+          onEdit={openBulkEdit} onSeries={groupSeries ? () => openSeriesDialog('add') : undefined} onDone={() => setSelection(null)} language={language} />
       )}
       {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
+      {seriesDialog === 'add' && <AddToSeriesDialog photos={selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+      {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
       {bulkResult && !selection && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
           <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
@@ -1041,7 +1088,7 @@ const App: React.FC = () => {
       {/* Phone page tabs (Rieky v2 bottom bar) */}
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>
         {pageTabs.map(({ mode, label, Icon }) => (
-          <button key={mode} type="button" onClick={() => setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+          <button key={mode} type="button" onClick={() => mode === 'gallery' ? openGallery() : setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 border-t-2 text-xs font-semibold ${viewMode === mode ? 'border-oxblood text-oxblood' : 'border-transparent text-ink-soft'}`}>
             <Icon size={20} strokeWidth={1.5} aria-hidden="true" />{label}
           </button>
