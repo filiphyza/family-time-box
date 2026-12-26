@@ -4,12 +4,13 @@ import { translations } from '../utils/translations';
 import { aiTarget, useAiRequests } from '../services/aiRequests';
 import { hasThumbnail } from '../utils/thumbnails';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Check, Loader2, Sparkles } from 'lucide-react';
 import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
 
 interface PhotoCardProps {
   photo: Photo;
-  onClick: (photo: Photo) => void;
+  onClick: (photo: Photo, event: React.MouseEvent) => void;
+  selected?: boolean; // given while photos are being selected
   language: Language;
   people: string[]; // as shown: with years
   showPlace: boolean;
@@ -19,7 +20,7 @@ interface PhotoCardProps {
 }
 
 /** One print in the justified PhotoGrid (Rieky v2): uncropped, captioned only when there is something to say. */
-export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, people, showPlace, aspect, onAspect }) => {
+export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, language, people, showPlace, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const isRestoring = useAiRequests().isRunning(aiTarget('restore', photo.id));
@@ -29,9 +30,10 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, 
   return (
     <button
       type="button"
-      onClick={() => onClick(photo)}
+      onClick={event => onClick(photo, event)}
+      aria-pressed={selected}
       title={label}
-      className="rk-tile group"
+      className={`rk-tile group ${selected ? 'is-selected' : ''}`}
       style={{ '--ar': aspect } as React.CSSProperties}
     >
       <span className="rk-frame">
@@ -51,6 +53,7 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, language, 
           alt={photo.description || "Family Photo"}
           className={`${loaded ? 'is-loaded' : ''} ${isRestoring ? 'is-busy' : ''}`}
         />
+        {selected !== undefined && <span aria-hidden="true" className="rk-check">{selected && <Check size={16} strokeWidth={3} />}</span>}
         <span className="rk-badges">
           {hasAiSuggestions(photo) && <AiSuggestionBadge language={language} compact />}
           {isRestoring && (

@@ -7,6 +7,10 @@ export interface Filterable { texts: unknown[]; personKeys: string[]; location?:
 
 export const emptyFilters = (): FilterState => ({ searchTerm: '', people: [], locations: [], startDate: '', endDate: '' });
 
+/** Whether anything is searched for or filtered by. */
+export const hasFilters = ({ searchTerm, people, locations, startDate, endDate }: FilterState) =>
+  Boolean(searchTerm || people.length || locations.length || startDate || endDate);
+
 export const filterArchive = <T>(items: T[], filters: FilterState, describe: (item: T) => Filterable): T[] => {
   const matches = searchMatcher(filters.searchTerm);
   const people = new Set(filters.people);

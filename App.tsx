@@ -12,8 +12,8 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { SettingsModal } from './components/SettingsModal';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { LayoutGrid, FileText, PlusCircle, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
-import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto } from './utils/photoChanges';
+import { CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoChange } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { prepareImageUpload } from './utils/imageUpload';
@@ -21,7 +21,7 @@ import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations } from './utils/locations';
-import { emptyFilters, filterArchive, yearSpan } from './utils/archiveFilters';
+import { emptyFilters, filterArchive, hasFilters, yearSpan } from './utils/archiveFilters';
 import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
@@ -36,6 +36,9 @@ import { similaritySourceRevision } from './services/sceneEmbedding';
 import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { ReviewButton } from './components/ReviewButton';
+import { BulkEditDialog } from './components/BulkEditDialog';
+import { SelectionBar } from './components/SelectionBar';
+import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
@@ -45,6 +48,9 @@ import { useUnsavedInput } from './hooks/useUnsavedInput';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
+
+class PhotoGone extends Error {}
+interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
 
 const App: React.FC = () => {
   const tree = useFamilyTree((before, after) => showStoredTree(before, after));
@@ -117,6 +123,11 @@ const App: React.FC = () => {
   // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
   // otherwise land after every dated photo, far below the screen.
   const [newUploadIds, setNewUploadIds] = useState<ReadonlySet<string> | null>(null);
+  // Selecting photos in the gallery, to change them together; null when not selecting.
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
+  const [bulkIds, setBulkIds] = useState<string[] | null>(null); // the photos in the open dialog
+  const bulkChanges = useRef<BulkChange[]>([]); // what the open dialog has saved so far
+  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
 
@@ -149,6 +160,7 @@ const App: React.FC = () => {
     setPhotos([]);
     setPhotoSaveErrors({}); // the edits they stood for are gone from the page, whether or not the load succeeds
     setSelectedPhoto(null);
+    setSelection(null); setBulkIds(null); setBulkResult(null);
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();
     setIsLoading(true);
@@ -434,6 +446,76 @@ const App: React.FC = () => {
     }
   };
 
+  /**
+   * Changes the stored photos one after another, for edits of many photos at once. It stops at the first one that
+   * cannot be saved; `left` are the photos it did not get to. Photos deleted meanwhile are passed over.
+   */
+  const changePhotos = (ids: string[], change: (stored: Photo) => Photo, onProgress: (done: number) => void) => trackWork(async () => {
+    const archive = loadedArchive.current;
+    const saved: BulkChange[] = [];
+    const changes = new Map<string, PhotoChange[]>();
+    let left: string[] = [];
+    setPhotoMutations(count => count + 1);
+    for (const [position, id] of ids.entries()) {
+      let before: PhotoDetails | null = null, after: PhotoDetails | null = null;
+      try {
+        if (!archive) throw new ArchiveNotOpenError('The archive is not loaded.');
+        const written = await storageService.changePhoto(archive, id, stored => {
+          if (!stored) throw new PhotoGone();
+          const next = change(stored);
+          before = photoDetails(stored); after = photoDetails(next);
+          return next;
+        });
+        if (written.length) { changes.set(id, written); saved.push({ id, before: before!, after: after! }); }
+      } catch (error) {
+        if (!(error instanceof PhotoGone)) {
+          console.error('Failed to change photos', error);
+          left = ids.slice(position);
+          break;
+        }
+      }
+      onProgress(position + 1);
+    }
+    if (loadedArchive.current === archive) {
+      const merge = (photo: Photo) => changes.has(photo.id) ? applyPhotoChanges(photo, changes.get(photo.id)!) : photo;
+      for (const id of changes.keys()) { const committed = committedPhotos.current.get(id); if (committed) committedPhotos.current.set(id, merge(committed)); }
+      photosRef.current = photosRef.current.map(merge);
+      setPhotos(current => current.map(merge));
+      setSelectedPhoto(current => current && merge(current));
+    }
+    setPhotoMutations(count => count - 1);
+    return { saved, left };
+  });
+  const openBulkEdit = () => {
+    if (!selectedPhotos.length) return;
+    bulkChanges.current = [];
+    setBulkResult(null);
+    setBulkIds(selectedPhotos.map(photo => photo.id));
+  };
+  const saveBulkEdit = async (ids: string[], edit: BulkEdit, onProgress: (done: number) => void) => {
+    const { saved, left } = await changePhotos(ids, stored => asManualEdit(stored, applyBulkEdit(stored, edit)), onProgress);
+    bulkChanges.current.push(...saved);
+    setSelection(left.length ? new Set(left) : null);
+    return left;
+  };
+  const closeBulkEdit = () => {
+    setBulkIds(null);
+    if (bulkChanges.current.length) setBulkResult({ total: bulkChanges.current.length, changes: bulkChanges.current, state: 'done' });
+  };
+  const undoBulk = async () => {
+    if (!bulkResult) return;
+    setBulkResult({ ...bulkResult, state: 'undoing' });
+    const known = new Map<string, BulkChange>(bulkResult.changes.map(item => [item.id, item]));
+    const { left } = await changePhotos([...known.keys()], stored => { const { before, after } = known.get(stored.id)!; return undoBulkEdit(stored, before, after); }, () => {});
+    setBulkResult(current => current && (left.length ? { ...current, state: 'failed', changes: left.map(id => known.get(id)!) } : { ...current, state: 'undone', changes: [] }));
+  };
+  useEffect(() => {
+    if (bulkResult?.state !== 'undone') return;
+    const timer = setTimeout(() => setBulkResult(null), 4000);
+    return () => clearTimeout(timer);
+  }, [bulkResult]);
+  useEffect(() => { if (!isEditing) setSelection(null); }, [isEditing]); // selecting is for editing
+
   const handleFaceIndexSave = async (source: Photo, index: FaceRecognitionIndex | null) => {
     if (renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during recognition');
     const before = getCurrentPhoto(source.id);
@@ -539,6 +621,13 @@ const App: React.FC = () => {
     texts: [photo.fileName, photo.description, photo.notes, photo.location, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
   })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
+  const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
+  const shownSelected = selection ? filteredPhotos.filter(photo => selection.has(photo.id)).length : 0;
+  const selectPhotos = (ids: string[], selected: boolean) => setSelection(current => {
+    const next = new Set(current);
+    for (const id of ids) if (selected) next.add(id); else next.delete(id);
+    return next;
+  });
   const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); window.scrollTo(0, 0); };
 
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
@@ -737,6 +826,12 @@ const App: React.FC = () => {
   );
 
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
+  const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
+    <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
+      className={`flex h-10 items-center gap-2 rounded border px-3 text-sm font-semibold lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
+      <CheckSquare size={16} strokeWidth={1.5} aria-hidden="true" />{t.select}
+    </button>
+  );
   const pageTabs = [
     { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
     { mode: 'documents', label: documentTranslations[language].title, Icon: FileText },
@@ -869,13 +964,16 @@ const App: React.FC = () => {
                 </div>
               </div>
               {/* Review: like Play, it goes through the photos the filters show */}
-              {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} types={reviewTypes} onTypesChange={handleReviewTypesChange}
-                waiting={reviewQueue.length} onStart={startReview} language={language} />}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <div className="hidden sm:block">{selectButton}</div>
+                {!galleryLoading && !archiveBlocked && <ReviewButton photos={filteredPhotos} index={directory.index} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                  waiting={reviewQueue.length} onStart={startReview} language={language} />}
+              </div>
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
               isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')}
-              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} />
+              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
 
             <div className="pt-6 sm:pt-8">
             {showingNewUploads && (
@@ -888,6 +986,9 @@ const App: React.FC = () => {
             {galleryLoading ? <PhotoGallerySkeleton label={t.loadingPhotos} /> : photoLoadError ? photosUnavailable : !archiveBlocked && filteredPhotos.length === 0 ? (
                 <div className="flex flex-col items-center gap-4 py-20 text-center">
                     <h2 className="text-[26px] leading-8 text-ink">{t.noPhotos}</h2>
+                    {hasFilters(filters) && <button type="button" onClick={() => handleFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]">
+                      <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />{t.resetFilters}
+                    </button>}
                     <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
                       <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{t.uploadSome}
                     </button>
@@ -897,15 +998,40 @@ const App: React.FC = () => {
                   key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`}
                   photos={filteredPhotos}
                   onPhotoClick={handlePhotoClick}
+                  selection={selection ?? undefined}
+                  onSelect={selectPhotos}
                   language={language}
                   peopleLabels={photo => directory.onPhoto(photo).map(directory.label)}
                   showPlaces={storageService.getSettings().showPlaces !== false}
                 />
             )}
             </div>
+            {/* The last prints can be scrolled clear of the bar. */}
+            {selection && <div aria-hidden="true" className="h-32 sm:h-20" />}
           </div>
         )}
       </main>
+
+      {selection && viewMode === 'gallery' && !archiveBlocked && !cloudGate && (
+        <SelectionBar count={selectedPhotos.length} hidden={selectedPhotos.length - shownSelected} shown={filteredPhotos.length}
+          allShownSelected={filteredPhotos.length > 0 && shownSelected === filteredPhotos.length}
+          onSelectAll={() => selectPhotos(filteredPhotos.map(photo => photo.id), true)} onClear={() => setSelection(new Set())}
+          onEdit={openBulkEdit} onDone={() => setSelection(null)} language={language} />
+      )}
+      {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
+      {bulkResult && !selection && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
+          <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
+            <span>{bulkResult.state === 'undone' ? t.bulkUndone : bulkResult.state === 'failed' ? `${t.bulkUndoFailed}: ${bulkResult.changes.length}` : `${t.bulkDone}: ${bulkResult.total}`}</span>
+            {bulkResult.state !== 'undone' && <button type="button" disabled={bulkResult.state === 'undoing'} onClick={undoBulk} className="min-h-[44px] px-2 font-semibold text-oxblood underline underline-offset-2 disabled:opacity-60 sm:min-h-[32px]">
+              {bulkResult.state === 'undoing' ? t.bulkUndoing : bulkResult.state === 'failed' ? t.bulkRetry : t.bulkUndo}
+            </button>}
+            <button type="button" disabled={bulkResult.state === 'undoing'} onClick={() => setBulkResult(null)} className="-mr-2 flex h-11 w-9 items-center justify-center rounded text-ink-soft hover:text-ink disabled:opacity-45 sm:h-8" aria-label={t.dismiss} title={t.dismiss}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Phone page tabs (Rieky v2 bottom bar) */}
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>

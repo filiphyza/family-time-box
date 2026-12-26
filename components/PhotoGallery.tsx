@@ -34,9 +34,12 @@ interface PhotoGalleryProps {
   language: Language;
   peopleLabels: (photo: Photo) => string[];
   showPlaces: boolean;
+  /** Given while photos are being selected: a click then selects instead of opening. */
+  selection?: ReadonlySet<string>;
+  onSelect: (ids: string[], selected: boolean) => void;
 }
 
-export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language, peopleLabels, showPlaces }) => {
+export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, language, peopleLabels, showPlaces, selection, onSelect }) => {
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
   const [, setAspectVersion] = useState(0);
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -44,6 +47,17 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
   const t = translations[language];
   const shownCount = Math.min(visibleCount, photos.length);
   const hasMore = shownCount < photos.length;
+
+  // Shift + click takes everything between the last clicked photo and this one.
+  const lastClicked = useRef<string | null>(null);
+  const handleClick = (photo: Photo, event: React.MouseEvent) => {
+    if (!selection) return onPhotoClick(photo);
+    const from = event.shiftKey ? photos.findIndex(item => item.id === lastClicked.current) : -1;
+    const to = photos.indexOf(photo);
+    if (from < 0) onSelect([photo.id], !selection.has(photo.id));
+    else onSelect(photos.slice(Math.min(from, to), Math.max(from, to) + 1).map(item => item.id), true);
+    lastClicked.current = photo.id;
+  };
 
   const handleAspect = useCallback((photoId: string, aspect: number) => {
     aspectCache.set(photoId, Math.round(aspect * 1000) / 1000);
@@ -90,7 +104,7 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
         {photos.slice(0, shownCount).map(photo => (
-          <PhotoCard key={photo.id} photo={photo} onClick={onPhotoClick} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
+          <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">

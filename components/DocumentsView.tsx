@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, Files, Loader2, PlusCircle, Sparkles } from 'lucide-react';
+import { ArrowLeft, Files, FilterX, Loader2, PlusCircle, Sparkles } from 'lucide-react';
 import type { ArchiveDocument, DocumentPage, FilterState, Language } from '../types';
+import { translations } from '../utils/translations';
 import { documentTranslations } from '../utils/documentTranslations';
-import { filterArchive, yearSpan } from '../utils/archiveFilters';
+import { emptyFilters, filterArchive, hasFilters, yearSpan } from '../utils/archiveFilters';
 import { collectArchiveLocations } from '../utils/locations';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { comparePhotoDates } from '../utils/photoDates';
@@ -181,6 +182,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
           ) : (
             <div className="flex flex-col items-center gap-4 py-20 text-center">
               <h2 className="text-[26px] leading-8 text-ink">{d.none}</h2>
+              {hasFilters(filters) && <button type="button" onClick={() => onFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]"><FilterX size={16} strokeWidth={1.5} aria-hidden="true" />{translations[language].resetFilters}</button>}
               <button type="button" onClick={startAdding} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]"><PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{d.add}</button>
             </div>
           )}

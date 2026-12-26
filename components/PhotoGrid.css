@@ -34,3 +34,9 @@
 @keyframes rk-skeleton-pulse { 0%, 100% { opacity:1; } 50% { opacity:.55; } }
 @media (max-width:639px) { .rk-skeleton-line + .rk-skeleton-line { display:none; } }
 @media (prefers-reduced-motion:reduce) { .rk-skeleton .rk-tile { animation:none; } }
+
+/* Selecting photos: a round mark in the corner, filled on the selected ones. */
+.rk-check { position:absolute; top:8px; left:8px; z-index:1; display:flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:9999px; border:2px solid var(--ink); background:rgb(var(--rk-paper) / .85); color:rgb(var(--rk-on-action)); }
+.rk-tile.is-selected .rk-check { border-color:rgb(var(--rk-action)); background:rgb(var(--rk-action)); }
+.rk-tile.is-selected .rk-frame { outline:3px solid rgb(var(--rk-action)); }
+.rk-check ~ .rk-badges { left:40px; }

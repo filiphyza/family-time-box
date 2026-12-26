@@ -1464,6 +1464,11 @@ class StorageService {
     return write;
   }
 
+  /** Changes one photo as it is stored now, in `archive` or nowhere. Returns the changes for the page's copy. */
+  public changePhoto(archive: string, id: string, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    return this.saveAiResult(archive, id, null, decide);
+  }
+
   /** A metadata-only transform runs against the latest committed record. */
   public async saveAutomaticSuggestions(
     source: Photo, transform: (photo: Photo) => Photo, isCurrent: () => boolean,

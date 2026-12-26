@@ -49,7 +49,7 @@ export const MultiFilter: React.FC<MultiFilterProps> = ({ label, options, select
     <div className="relative w-full lg:w-auto">
       <button ref={trigger} type="button" aria-label={label} aria-expanded={open} aria-controls={listId} onClick={() => setOpen(value => !value)}
         title={selected.length > 1 ? selected.map(labelOf).join(', ') : undefined}
-        className={`flex h-10 w-full items-center gap-2 rounded border bg-paper pl-3 pr-2.5 text-left text-sm text-ink focus:border-oxblood focus:outline-none lg:h-9 lg:w-[180px] ${selected.length ? 'border-ink' : 'border-edge'}`}>
+        className={`flex h-10 w-full items-center gap-2 rounded border bg-paper pl-3 pr-2.5 text-left text-sm text-ink focus:border-oxblood focus:outline-none lg:h-9 lg:w-[156px] 2xl:w-[180px] ${selected.length ? 'border-ink' : 'border-edge'}`}>
         <Icon size={14} strokeWidth={1.5} className="shrink-0 text-ink-soft" aria-hidden="true" />
         <span className={`min-w-0 flex-1 truncate ${selected.length ? 'font-semibold' : ''}`}>{summary}</span>
         <ChevronDown size={14} strokeWidth={1.5} className={`shrink-0 text-ink-soft transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
