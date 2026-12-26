@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X, Sparkles } from 'lucide-react';
+import { ChartPie, GitBranch, Heart, Maximize, Minus, Plus, Target, UserRound, UserPlus, Camera, X, Sparkles, Unlink } from 'lucide-react';
 import type { AvatarCrop, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestion, Language, Photo } from '../types';
-import { addFamilyMember, saveRefusal, updateFamilyMember, removeFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
+import { addFamilyMember, saveRefusal, updateFamilyMember, removeFamilyMember, detachFamilyMember, canDeleteFamilyMember, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { getFamilyRelationshipLabels, getFamilyBranches, type FamilyBranch } from '../utils/familyRelationships';
 import { layoutFamilyTree, TREE_NODE_HEIGHT, TREE_NODE_WIDTH } from '../utils/familyTreeLayout';
 import { familyName, getFamilyMaidenNames, lifeYears, nameWithoutYears, personLabel, personNameKey } from '../utils/people';
@@ -10,6 +10,7 @@ import { isPartialDate } from '../utils/partialDates';
 import { translations } from '../utils/translations';
 import { PersonPicker, type PickedPerson } from './PersonPicker';
 import { PersonDetailsEditor, DeleteFamilyMember } from './PersonDetailsEditor';
+import { DetachRelative, type FamilyLink } from './DetachRelative';
 import { PersonAvatar, PersonAvatarPicker } from './PersonAvatar';
 import { FamilyFan, fanLineageClass } from './FamilyFan';
 import { layoutFamilyFan, type FanLineage } from '../utils/familyFan';
@@ -69,6 +70,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   const [relation, setRelation] = useState<Relation | null>(null);
   // A new person whose name is taken: their year of birth is asked for.
   const [namesake, setNamesake] = useState<{ name: string; year: string } | null>(null);
+  const [detaching, setDetaching] = useState<FamilyLink | null>(null);
   const [avatarFor, setAvatarFor] = useState<FamilyTreePerson | null>(null);
   // The tree as it was when the open form was filled in: only what is changed there since is saved.
   const [formTree, setFormTree] = useState<FamilyTreeData | null>(null);
@@ -177,6 +179,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       setSelectedId(next.rootId);
       setDetailsOpen(false);
       focusAfterSave.current = next.rootId;
+    } finally { saveLock.current = false; setSaving(false); }
+  };
+
+  const detach = async (personId: string) => {
+    if (saveLock.current || !detaching) throw new Error('A person is already being saved.');
+    const next = detachFamilyMember(tree, detaching.familyId, personId);
+    saveLock.current = true; setSaving(true);
+    try {
+      await onSave(next, tree);
+      // The button that was used is gone together with the relative.
+      requestAnimationFrame(() => details.current?.querySelector<HTMLElement>('.ft-details-close')?.focus({ preventScroll: true }));
     } finally { saveLock.current = false; setSaving(false); }
   };
 
@@ -451,6 +464,12 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   }, []);
   const personLink = (id: string) => <button key={id} type="button" className="ft-person-link" aria-label={`${language === 'sk' ? 'Prejsť na' : 'Go to'} ${people.get(id)?.name}`} onClick={() => goTo(id)}>{labelOf(id)}</button>;
 
+  const relativeRow = (id: string, link: FamilyLink) => <div key={id} className="ft-relative">
+    {personLink(id)}
+    <button type="button" className="ft-detach" disabled={saving} aria-label={t.treeDetachPerson.replace('{name}', labelOf(id))} title={t.treeDetach} onClick={() => setDetaching(link)}><Unlink size={15} aria-hidden="true" /></button>
+  </div>;
+  const detachFamily = detaching && tree.families.find(family => family.id === detaching.familyId && family.parentIds.includes(detaching.parentId) && family.childIds.includes(detaching.childId));
+
   const heading = (
     <header className="ft-heading flex min-h-[38px] items-center justify-between gap-4">
       <div className="rk-titleblock">
@@ -616,23 +635,24 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
             </div>
             <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={savePerson} />
             <div className="ft-detail-section"><h3>{t.treeParents}</h3>
-              {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(personLink)}</div> : <p>{t.treeNoParents}</p>}
+              {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(id => relativeRow(id, { familyId: parentFamily.id, childId: selected.id, parentId: id }))}</div> : <p>{t.treeNoParents}</p>}
               {(!parentFamily || parentFamily.parentIds.length < 2) && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'parent', personId: selected.id })}><Plus size={16} />{t.treeAddParent}</button>}
             </div>
             <div className="ft-detail-section"><h3>{t.treeSpouse}</h3>
               {spouse ? personLink(spouse.id) : <><p>{t.treeNoSpouse}</p><button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'spouse', personId: selected.id })}><Heart size={15} />{t.treeAddSpouse}</button></>}
             </div>
-            {ownFamily?.parentIds.length === 2 && <div className="ft-detail-section"><h3>{t.treeCouple}</h3><p className="ft-couple-names">{ownFamily.parentIds.map(labelOf).join(' & ')}</p>
-              <h3 className="ft-children-heading">{t.treeChildren}</h3>
-              {ownFamily.childIds.length ? <div className="ft-name-list">{ownFamily.childIds.map(personLink)}</div> : <p>{t.treeNoChildren}</p>}
-              <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation({ type: 'child', familyId: ownFamily.id })}><UserPlus size={16} />{t.treeAddChild}</button>
-            </div>}
+            <div className="ft-detail-section">{spouse && <><h3>{t.treeCouple}</h3><p className="ft-couple-names">{ownFamily.parentIds.map(labelOf).join(' & ')}</p></>}
+              <h3 className={spouse ? 'ft-children-heading' : undefined}>{t.treeChildren}</h3>
+              {ownFamily?.childIds.length ? <div className="ft-name-list">{ownFamily.childIds.map(id => relativeRow(id, { familyId: ownFamily.id, childId: id, parentId: selected.id }))}</div> : <p>{t.treeNoChildren}</p>}
+              <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation(ownFamily ? { type: 'child', familyId: ownFamily.id } : { type: 'child', personId: selected.id })}><UserPlus size={16} />{t.treeAddChild}</button>
+            </div>
             <p className="ft-detail-hint">{t.treeSelectedHint}</p>
             <DeleteFamilyMember key={`delete-${selected.id}`} person={selected} language={language} disabled={saving} canDelete={canDeleteFamilyMember(tree, selected.id)} resetsRoot={selected.id === tree.rootId && tree.people.length > 1} onDelete={deletePerson} />
           </aside>}
         </div>
       )}
       {avatarPerson && <PersonAvatarPicker person={avatarPerson} photos={photosOf(avatarPerson.id)} language={language} onSelect={saveAvatar} onClose={() => setAvatarFor(null)} />}
+      {detachFamily && <DetachRelative link={detaching} family={detachFamily} labelOf={labelOf} language={language} onDetach={detach} onClose={() => setDetaching(null)} />}
       {relation && <dialog ref={dialog} className="ft-dialog" aria-labelledby="tree-dialog-title" aria-describedby="tree-dialog-description" onCancel={event => { event.preventDefault(); closeRelation(); }}>
         <div className="ft-dialog-header"><h2 id="tree-dialog-title">{relationTitle}</h2><button type="button" onClick={closeRelation} disabled={saving} aria-label={t.close}><X size={20} /></button></div>
         <p className="ft-dialog-context">{t.treeRelationFor}: <strong>{relationNames}</strong></p>
