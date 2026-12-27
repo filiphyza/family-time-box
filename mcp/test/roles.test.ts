@@ -79,6 +79,20 @@ describe('what a relative gets', () => {
   });
 });
 
+it('relationships are seen from the place of whoever is signed in, whatever the stored starting person', async () => {
+  const titles = async (records: Record<string, any>) => {
+    const found = JSON.parse(await (await connect(records, 'relative'))('list_people'));
+    return { from: found.seenFrom?.id, title: found.people.find((person: any) => person.id === 'filip').relationship };
+  };
+  const child = tree.families.find(family => family.childIds.includes('filip'))!.parentIds[0];
+  const member = { 'members/eva@example.com': { role: 'relative', personId: child } };
+  expect((await titles({ ...archive(), ...member })).from).toBe(child);
+  expect((await titles({ ...archive(), ...member })).title).toBe('Son');
+  expect((await titles({ ...archive(), ...member, 'archive/familyTree': { ...structuredClone(tree), rootId: null } })).title).toBe('Son');
+  // Without a card of their own, the stored starting person.
+  expect((await titles(archive())).from).toBe('filip');
+});
+
 it('every change says who made it, and that it was through Claude', async () => {
   const records = archive(), call = await connect(records, 'editor'), signed = { changedBy: 'eva@example.com', changedVia: 'claude' };
   await call('suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' });

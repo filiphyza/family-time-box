@@ -1,6 +1,6 @@
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
-import { memberId } from '../../utils/roles';
+import { memberId, parseMember, viewedFrom } from '../../utils/roles';
 import { appendBackup, type BackupEntry } from './backups';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type ArchiveUploader, type SuggestionWriter } from './archive';
 import { toArchiveDocument } from './documents';
@@ -287,8 +287,9 @@ export class FirestoreSource implements ArchiveSource {
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {
-    const document = await this.get(`${this.base}/archive/familyTree`);
-    return toFamilyTree(document ? decodeFirestoreFields(document.fields) : undefined);
+    const id = memberId(this.tokens.email);
+    const [tree, member] = await Promise.all([this.get(`${this.base}/archive/familyTree`), this.get(`${this.base}/members/${encodeURIComponent(id)}`)]);
+    return viewedFrom(toFamilyTree(tree ? decodeFirestoreFields(tree.fields) : undefined), parseMember(id, member && decodeFirestoreFields(member.fields))?.personId);
   }
 
   // Storage download URLs carry their own access token; they only come from rule-protected documents.

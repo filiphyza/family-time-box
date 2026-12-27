@@ -171,6 +171,27 @@ test.describe('the tree is seen from the place of whoever is signed in', () => {
     expect(records.archive.familyTree.rootId).toBe('me');
     await expect(card(page, 'Cousine Novák')).toHaveAttribute('aria-description', /^You\b/);
   });
+
+  const withoutStart = tree => archive({ archive: { familyTree: { ...structuredClone(TREE), rootId: null, ...tree }, treeSuggestions: { suggestions: [] } } });
+  test('an editor needs no stored starting person: they see their own card and can add a relative', async ({ page }) => {
+    const { records } = await openCloudApp(page, { role: 'editor', personId: 'cousin', data: withoutStart() });
+    await openTree(page);
+    await expect(card(page, 'Cousin Novák')).toHaveAttribute('aria-description', /^You\b/);
+    await expect(page.getByRole('combobox', { name: 'Your name', exact: true })).toHaveCount(0);
+    await page.locator('#family-tree-details').getByRole('button', { name: 'Add child', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add child' });
+    await dialog.getByRole('combobox', { name: 'Person name', exact: true }).fill('Baby Novák');
+    await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
+    await expect(card(page, 'Baby Novák')).toHaveAttribute('aria-description', /^(Son|Daughter|Child)\b/);
+    await expect.poll(() => records.archive.familyTree.people.map(person => person.name)).toContain('Baby Novák');
+    expect(records.archive.familyTree.rootId).toBeNull();
+  });
+
+  test('the form that starts a tree is for an empty tree', async ({ page }) => {
+    await openCloudApp(page, { role: 'editor', personId: 'cousin', data: withoutStart({ people: [], families: [] }) });
+    await openTree(page);
+    await expect(page.getByRole('combobox', { name: 'Your name', exact: true })).toBeVisible();
+  });
 });
 
 test.describe('someone with access stays in the tree', () => {

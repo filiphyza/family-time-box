@@ -205,7 +205,7 @@ export const addFamilyMember = (current: FamilyTreeData, value: string, relation
     tree.people.push(person);
   }
   if (relation.type === 'self') { tree.rootId = person.id; if (isNew) assertUnique(tree, person.id); return tree; }
-  if (!tree.rootId || (relation.personId && !tree.people.some(candidate => candidate.id === relation.personId))) fail('invalidTarget');
+  if (relation.personId && !tree.people.some(candidate => candidate.id === relation.personId)) fail('invalidTarget');
   const targetId = relation.personId;
   const createFamily = (parentIds: string[], childIds: string[]): FamilyTreeFamily => {
     const family = { id: makeId(), parentIds, childIds }; tree.families.push(family); return family;

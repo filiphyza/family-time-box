@@ -74,6 +74,13 @@ describe('FirestoreSource', () => {
     expect(tree).toEqual({ rootId: null, people: [], families: [] });
   });
 
+  it('the tree starts from the person who is signed in', async () => {
+    const tree = { rootId: { stringValue: 'a' }, families: { arrayValue: {} }, people: { arrayValue: { values: ['a', 'b'].map(id => ({ mapValue: { fields: { id: { stringValue: id }, name: { stringValue: id } } } })) } } };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('https://securetoken') ? reply(200, { id_token: 'id', expires_in: '3600' })
+      : url.includes('/members/') ? reply(200, { fields: { role: { stringValue: 'owner' }, personId: { stringValue: 'b' } } }) : reply(200, { fields: tree })));
+    expect((await new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadFamilyTree()).rootId).toBe('b');
+  });
+
   it('explains a refused account and an expired sign-in', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('https://securetoken')
       ? reply(200, { id_token: 'id', expires_in: '3600' }) : reply(403, { error: { message: 'Missing or insufficient permissions.' } })));
