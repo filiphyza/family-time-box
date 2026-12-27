@@ -1,6 +1,9 @@
 // Re-encodes a photo for an AI provider: caps its long edge and converts formats the provider
 // does not accept. Outside a browser (tests, SSR) the image passes through unchanged.
 
+import { loadOnDemand } from '../utils/lazyLoad';
+import type { QuarterTurns } from '../types';
+
 export interface PreparedImage {
   mimeType: string;
   data: string;
@@ -41,13 +44,17 @@ export const prepareImage = async (
   }
 };
 
-// Turns a photo clockwise by whole quarter turns on a canvas, before any AI sees it: exact,
-// lossless in geometry, and not something to leave to an image model.
+// Only a restoration needs it, so it is not part of the first download.
+const loadMeasure = loadOnDemand(() => import('../utils/monochrome'));
+/** Whether the photo is black and white, however yellowed. False when it is in color or unclear. */
+export const looksMonochrome = async (image: { mimeType: string; data: string }): Promise<boolean> =>
+  (await loadMeasure()).looksMonochrome(image);
+
+/** Turns a picture clockwise by whole quarter turns. A PNG stays exact, anything else becomes a high-quality JPEG. */
 export const rotateImage = async (
   image: { mimeType: string; data: string },
-  quarterTurns: 0 | 1 | 2 | 3,
+  quarterTurns: QuarterTurns,
 ): Promise<{ mimeType: string; data: string }> => {
-  if (!quarterTurns) return image;
   if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
     throw new Error('Rotating a photo needs a browser.');
   }
@@ -64,6 +71,7 @@ export const rotateImage = async (
     context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     const mimeType = image.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
     const dataUrl = canvas.toDataURL(mimeType, 0.95);
+    if (!dataUrl.startsWith(`data:${mimeType}`)) throw new Error('The picture is too large to rotate here.');
     return { mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
   } finally {
     bitmap.close();

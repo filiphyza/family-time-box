@@ -1,9 +1,9 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { Check, ChevronDown, Palette, RotateCcw, RotateCw } from 'lucide-react';
+import { Check, ChevronDown, Palette } from 'lucide-react';
 import type { Language } from '../types';
 import { translations } from '../utils/translations';
-import { MAX_RESTORATION_NOTES, type QuarterTurns, type RestorationPreset } from '../services/aiProvider';
-import { RESTORATION_PRESETS } from '../services/restorationPrompt';
+import { MAX_RESTORATION_NOTES, type RestorationPreset } from '../services/aiProvider';
+import { RESTORATION_PRESETS } from '../services/restorationOptions';
 
 interface RestoreInstructionsProps {
   language: Language;
@@ -13,16 +13,13 @@ interface RestoreInstructionsProps {
   onNotesChange: (notes: string) => void;
   presets: readonly RestorationPreset[];
   onPresetsChange: (presets: RestorationPreset[]) => void;
-  rotation: QuarterTurns;
-  onRotationChange: (rotation: QuarterTurns) => void;
   disabled?: boolean;
 }
 
 // Optional guidance for one restoration run. The notes are plain text: React renders them as text,
-// the prompt builder strips anything markup-like and fences them, and rotation never reaches the
-// model as words (the scan is turned on a canvas first).
+// the prompt builder strips anything markup-like and fences them.
 export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
-  language, open, onToggle, notes, onNotesChange, presets, onPresetsChange, rotation, onRotationChange, disabled,
+  language, open, onToggle, notes, onNotesChange, presets, onPresetsChange, disabled,
 }) => {
   const t = translations[language];
   const panelId = useId();
@@ -31,7 +28,7 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const colorRef = useRef<HTMLInputElement>(null);
   const insertRef = useRef<(text: string) => void>(() => {});
-  const hasInput = notes.trim().length > 0 || rotation !== 0;
+  const hasInput = notes.trim().length > 0;
 
   const insert = (text: string) => {
     const area = textareaRef.current;
@@ -62,12 +59,6 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
 
   const presetNames: Record<RestorationPreset, string> = { defects: t.restoreChipDefects, sharpen: t.restoreChipSharpen, keepBw: t.restoreChipKeepBw,
     borders: t.restoreChipBorders, contrast: t.restoreChipContrast, skin: t.restoreChipSkin };
-  const rotations: { value: QuarterTurns; label: string; icon?: React.ReactNode }[] = [
-    { value: 0, label: t.restoreRotateNone },
-    { value: 3, label: t.restoreRotateLeft, icon: <RotateCcw size={14} aria-hidden="true" /> },
-    { value: 1, label: t.restoreRotateRight, icon: <RotateCw size={14} aria-hidden="true" /> },
-    { value: 2, label: t.restoreRotate180 },
-  ];
 
   return (
     <section className="rounded border border-hairline bg-slate-900/40">
@@ -116,21 +107,8 @@ export const RestoreInstructions: React.FC<RestoreInstructionsProps> = ({
             </div>
           </div>
 
-          <fieldset className="space-y-1">
-            <legend className="text-xs font-medium text-slate-200">{t.restoreRotation}</legend>
-            <div className="flex flex-wrap gap-1.5">
-              {rotations.map(option => (
-                <label key={option.value} className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs ${rotation === option.value ? 'border-sepia-500 bg-sepia-900/40 text-sepia-100' : 'border-slate-600 text-slate-200 hover:bg-slate-700'}`}>
-                  <input type="radio" className="sr-only" name={`${panelId}-rotation`} value={option.value}
-                    checked={rotation === option.value} disabled={disabled} onChange={() => onRotationChange(option.value)} />
-                  {option.icon}{option.label}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
           {hasInput && (
-            <button type="button" disabled={disabled} onClick={() => { onNotesChange(''); onRotationChange(0); }}
+            <button type="button" disabled={disabled} onClick={() => { onNotesChange(''); }}
               className="text-xs text-sepia-200 underline disabled:opacity-50">{t.restoreClear}</button>
           )}
         </div>

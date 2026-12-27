@@ -4,8 +4,8 @@ import { FLUX_MODELS } from './fluxModels.mjs';
 import { getImageDetails } from './captionPrompt';
 import { getAiKey } from './aiKeys';
 import { loadOnDemand } from '../utils/lazyLoad';
-import { prepareImage, rotateImage } from './imagePrep';
-import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
+import { looksMonochrome, prepareImage } from './imagePrep';
+import { asksToKeepBw, loadRestorationBrief, type RestorationOptions } from './restorationOptions';
 
 const getApiKey = (): string => getAiKey('fal');
 export const isFalConfigured = (): boolean => Boolean(getApiKey());
@@ -120,13 +120,15 @@ const toDataUrl = async (url: string, contentType?: string): Promise<string> => 
 
 export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
   const fal = await createClient();
-  const scan = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
+  const { buildRestorationPrompt } = await loadRestorationBrief();
+  const scan = await getImageDetails(image);
+  const monochrome = asksToKeepBw(options) && await looksMonochrome(scan);
   const photo = await prepareImage(scan, {
     maxEdge: 2048, acceptedTypes: ['image/jpeg', 'image/png', 'image/webp'], providerName: 'FLUX Kontext',
   });
   const { request_id: requestId } = await fal.queue.submit(FLUX_MODELS.restoration, {
     input: {
-      prompt: buildRestorationPrompt(options),
+      prompt: buildRestorationPrompt({ ...options, monochrome }),
       image_url: `data:${photo.mimeType};base64,${photo.data}`,
       ...(photo.width && photo.height ? { aspect_ratio: closestAspectRatio(photo.width, photo.height) } : {}),
       output_format: 'jpeg',

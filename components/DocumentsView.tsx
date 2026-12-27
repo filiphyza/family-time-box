@@ -120,12 +120,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     void runAiRequest({
       target: aiTarget('restore', document.id, page.id), name,
       order: () => AiService.restorePhoto(page.originalUrl, options, provider),
-      deliver: (archive, image) => api.saveResult(archive, document.id, image, (stored, reference) => {
+      deliver: (archive, { image }) => api.saveResult(archive, document.id, image, (stored, reference) => {
         const current = stored.pages.find(item => item.id === page.id);
         if (!current) throw new AiResultUnused('gone');
+        if (current.originalUrl !== reference(page.originalUrl)) throw new AiResultUnused('replaced');
         if (current.restoredUrl !== reference(page.restoredUrl)) throw new AiResultUnused('newer');
       }, (target, images) => ({ ...target, pages: target.pages.map(item => item.id === page.id ? { ...item, ...images } : item) })),
-      keep: image => ({ image }),
+      keep: ({ image }) => ({ image }),
       explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
     });
   };

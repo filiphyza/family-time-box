@@ -367,7 +367,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_face_name', {
     title: 'Suggest who a face is',
-    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages. Use a family-tree person when possible so the tag links to their card.',
+    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages of the original scan (view_photo with version "original"; the restored version and its thumbnail may be cropped). Use a family-tree person when possible so the tag links to their card.',
     inputSchema: {
       photoId: z.string(),
       person: z.string().describe('Family-tree name or id, or a name not yet in the tree.'),

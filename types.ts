@@ -10,6 +10,21 @@ export interface FaceTag {
   y: number; // Percentage 0-100
 }
 
+/** Clockwise. */
+export type QuarterTurns = 1 | 2 | 3;
+
+/**
+ * Which part of the original scan the restored version shows, in percent of the scan after it was turned
+ * by `turns` (only restorations from when rotating was a part of restoring). The edges can lie slightly outside the scan.
+ */
+export interface RestoredFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  turns?: QuarterTurns;
+}
+
 export interface FaceRecognitionIndex {
   modelId: string;
   faces: Array<{
@@ -58,6 +73,7 @@ export interface Photo {
   originalUrl: string; // Base64 or Blob URL
   originalRevision?: string; // Stable across sessions; changes only with the original image.
   restoredUrl?: string; // Base64 or Blob URL
+  restoredFrame?: RestoredFrame; // Missing when the restored version shows the whole scan, or was made before this was measured.
   thumbnailUrl?: string; // Small persisted preview; never used for editing or export
   thumbnailSource?: 'original' | 'restored';
   fileName: string;
@@ -72,7 +88,7 @@ export interface Photo {
   taggedAt?: Record<string, number>; // When a person (by person key) was last put on this photo by hand.
   tags: string[];
   series?: SeriesRef; // A wedding, a trip…; one at most.
-  faceTags: FaceTag[]; // Spatial tags
+  faceTags: FaceTag[]; // Spatial tags, positioned on the original scan (utils/restoredFrame.ts places them on the restored version)
   rejectedFaces?: { x: number; y: number; name: string; personId?: string }[]; // The face at this point is not this person.
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
   similarityIndex?: PhotoSimilarityIndex;

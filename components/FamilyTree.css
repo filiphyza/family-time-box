@@ -380,8 +380,8 @@
   .ft-subheader .ft-chart-switch { flex-direction:column; border-right:0; padding-right:0; border-bottom:1px solid var(--hairline); padding-bottom:2px; }
 }
 
-/* Fan chart: the starting person in the middle, one ring per generation of direct ancestors.
-   Father's side left, mother's right; each grandparent's line keeps its colour outward and fades
+/* Fan chart: the children in the middle, the couple around them, then one ring per generation of the direct
+   ancestors of both. The starting person's side left, the spouse's right; each grandparent's line keeps its colour outward and fades
    gently with each generation. Unknown parents are pale "?" slots that open "Add parent". */
 .ft-fan { position:absolute; overflow:visible; --fan-strength:1; font-family:var(--font-display); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ft-fan { --fan-strength:.62; } }
@@ -391,21 +391,32 @@
 .ft-fan-l1 { --fan:var(--rk-ochre); --branch:var(--rk-ochre); }
 .ft-fan-maternal, .ft-fan-l2 { --fan:var(--rk-branch-maternal); --branch:var(--rk-branch-maternal); }
 .ft-fan-l3 { --fan:var(--rk-branch-spouse); --branch:var(--rk-branch-spouse); }
+/* The spouse's four lines have colours of their own. */
+:root { --fan-violet:108 94 142; --fan-clay:190 120 98; --fan-teal:58 120 110; --fan-rose:164 88 112; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fan-violet:172 158 206; --fan-clay:214 146 122; --fan-teal:120 184 172; --fan-rose:214 142 164; } }
+:root[data-theme="dark"] { --fan-violet:172 158 206; --fan-clay:214 146 122; --fan-teal:120 184 172; --fan-rose:214 142 164; }
+.ft-fan-spouse-paternal, .ft-fan-l4 { --fan:var(--fan-violet); --branch:var(--fan-violet); }
+.ft-fan-l5 { --fan:var(--fan-clay); --branch:var(--fan-clay); }
+.ft-fan-spouse-maternal, .ft-fan-l6 { --fan:var(--fan-teal); --branch:var(--fan-teal); }
+.ft-fan-l7 { --fan:var(--fan-rose); --branch:var(--fan-rose); }
 .ft-fan-seg { cursor:pointer; outline:none; }
 .ft-fan-seg .ft-fan-cell { fill:rgb(var(--fan) / calc(var(--fan-strength) * max(.28, .62 - var(--fan-depth, 1) * .045))); stroke:var(--paper); stroke-width:1.5; transition:fill .15s; }
 .ft-fan-seg:hover .ft-fan-cell { fill:rgb(var(--fan) / calc(var(--fan-strength) * .78)); }
-.ft-fan-root .ft-fan-cell { fill:var(--paper); stroke:rgb(var(--rk-action) / .55); stroke-width:2; }
-.ft-fan-root:hover .ft-fan-cell { fill:var(--vellum); }
+.ft-fan-home .ft-fan-cell { fill:var(--paper); stroke:var(--edge); stroke-width:1.5; }
+.ft-fan-root .ft-fan-cell { stroke:rgb(var(--rk-action) / .55); stroke-width:2; }
+.ft-fan-home:hover .ft-fan-cell { fill:var(--vellum); }
 .ft-fan-stub .ft-fan-cell { fill:rgb(var(--rk-vellum) / .7); stroke:var(--paper); }
 .ft-fan-stub:hover .ft-fan-cell { fill:var(--vellum-2); stroke:rgb(var(--fan)); stroke-dasharray:4 3; }
 .ft-fan-seg:focus-visible .ft-fan-cell { stroke:rgb(var(--rk-action)); stroke-width:3; }
 .ft-fan-highlight { fill:none; stroke:var(--oxblood); stroke-width:3; pointer-events:none; }
 .ft-fan text { pointer-events:none; user-select:none; }
 .ft-fan-name { fill:var(--ink); font-weight:600; }
-.ft-fan-root .ft-fan-name { font-weight:700; }
+.ft-fan-home .ft-fan-name { font-weight:700; }
 .ft-fan-years { fill:var(--ink-soft); font-family:var(--font-ui); }
 .ft-fan-unknown { fill:var(--sepia); font-family:var(--font-ui); }
 .ft-fan-seg[aria-disabled="true"] { cursor:default; }
+/* Up to eight lines: a column in the free corner beside the wheel, above the hint. */
+.ft-fan-legend { flex-direction:column; flex-wrap:nowrap; gap:4px; bottom:64px; }
 .ft-fan-legend li span { height:10px; width:14px; border-radius:2px; opacity:.75; }
 @media (prefers-reduced-motion:reduce) { .ft-fan-seg .ft-fan-cell { transition:none; } }
 

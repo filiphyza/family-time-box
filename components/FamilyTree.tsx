@@ -55,7 +55,9 @@ interface Props {
   lost?: LostTreeEdit[];
   onDismissLost?: () => void;
 }
-const clampScale = (scale: number, minimum = 0.01) => Math.min(2, Math.max(minimum, scale));
+// Names in the fan's outer rings are small, so it zooms in further than the tree.
+const maxScale = (view: ChartView) => view === 'fan' ? 6 : 2;
+const clampScale = (scale: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, scale));
 // Phones (portrait, or landscape with little height) get floating controls and a smaller start zoom.
 // Keep these queries in sync with FamilyTree.css.
 // Sheet vs. landscape is chosen by viewport orientation. index.html asks browsers not to resize
@@ -121,17 +123,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
   const focusAfterSave = useRef<string | null>(null);
   const initializedRoot = useRef<string | null>(null);
   const layout = useMemo(() => layoutFamilyTree(seen), [seen]);
-  // Tree or fan chart. The fan shows only the starting person's direct ancestors.
+  // Tree or fan chart. The fan shows the starting person's children, the couple and the direct ancestors of both.
   const [chartView, setChartView] = useState<ChartView>(savedChartView);
   const chartViewRef = useRef(chartView);
   chartViewRef.current = chartView;
   const fanLayout = useMemo(() => layoutFamilyFan(seen), [seen]);
   const fanCenters = useMemo(() => {
     const centers = new Map<string, { x: number; y: number }>();
-    if (rootId) centers.set(rootId, { x: 0, y: 0 });
+    for (const cell of fanLayout.core) centers.set(cell.personId, cell.center);
     for (const segment of fanLayout.segments) if (segment.personId && !centers.has(segment.personId)) centers.set(segment.personId, segment.center);
     return centers;
-  }, [fanLayout, rootId]);
+  }, [fanLayout]);
   const maidenNames = useMemo(() => getFamilyMaidenNames(tree), [tree]);
   const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(seen, language), [seen, language]);
   // Father's and mother's lines in two river colours that meet at the starting person (Rieky v3).
@@ -253,7 +255,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
     }
     const pivot = point;
     setView(current => {
-      const scale = clampScale(current.scale * factor, Math.min(0.01, current.scale));
+      const scale = clampScale(current.scale * factor, Math.min(0.01, current.scale), maxScale(chartViewRef.current));
       return { scale, x: pivot.x - (pivot.x - current.x) * scale / current.scale, y: pivot.y - (pivot.y - current.y) * scale / current.scale };
     });
   };
@@ -315,15 +317,23 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
     try { localStorage.setItem(CHART_VIEW_KEY, next); } catch { /* private mode: keep the choice for this visit only */ }
     // Show the whole wheel, or return to the chosen person in the tree.
     if (next === 'fan') fitTree();
-    else centerPerson(selected && nodes.has(selected.id) ? selected.id : rootId!, Math.max(viewRef.current.scale, homeScale()));
+    else centerPerson(selected && nodes.has(selected.id) ? selected.id : rootId!, Math.min(maxScale(next), Math.max(viewRef.current.scale, homeScale())));
   };
-  // Grandparents' surnames name the four coloured lines of the fan (parents' sides when grandparents are unknown).
+  // Grandparents' surnames name the coloured lines of the fan, four for each side (its parents when grandparents are unknown).
   const fanLegend = useMemo(() => {
-    const surname = (id: string) => { const person = people.get(id); return person ? familyName(person) || person.name : ''; };
-    const lines = fanLayout.segments.filter(segment => segment.generation === 2 && segment.personId).map(segment => [segment.lineage, surname(segment.personId!)] as [FanLineage, string]);
-    if (lines.length) return lines;
-    return fanLayout.segments.filter(segment => segment.generation === 1 && segment.personId)
-      .map(segment => [segment.lineage, segment.lineage === 'paternal' ? t.treeBranchPaternal : t.treeBranchMaternal] as [FanLineage, string]);
+    // "Ján Kováč st." belongs to the Kováč line, not to "st.".
+    const surname = (id: string) => {
+      const person = people.get(id);
+      if (!person) return '';
+      const elder = /(^|\s+)(st|ml|sr|jr)\.?$/i, own = familyName(person).replace(elder, '');
+      return own || nameWithoutYears(person).replace(elder, '').split(' ').at(-1) || person.name;
+    };
+    return ['me', 'spouse'].flatMap(side => {
+      const known = fanLayout.segments.filter(segment => segment.personId && segment.key.startsWith(side));
+      const grandparents = known.filter(segment => segment.generation === 2);
+      return (grandparents.length ? grandparents : known.filter(segment => segment.generation === 1)).map(segment => [segment.lineage,
+        segment.lineage === 'paternal' ? t.treeBranchPaternal : segment.lineage === 'maternal' ? t.treeBranchMaternal : surname(segment.personId!)] as [FanLineage, string]);
+    });
   }, [fanLayout, people, t]);
 
   useEffect(() => {
@@ -446,7 +456,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
   };
   // On phones, jumping to a relative zooms back in to a readable size if the tree was zoomed far out.
   const goTo = (id: string) => { setSelectedId(id); centerPerson(id, matches(COMPACT_QUERY) ? Math.max(viewRef.current.scale, homeScale()) : viewRef.current.scale); };
-  // Search shows the person in the chart; the fan has only direct ancestors, so others are shown in the tree.
+  // Search shows the person in the chart; the fan has only the household and its direct ancestors, so others are shown in the tree.
   const findPerson = (id: string) => {
     if (chartViewRef.current === 'fan' && !fanCenters.has(id)) switchChartView('tree');
     openDetails(id);
@@ -534,7 +544,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
               <div className="ft-zoom-controls">
                 <button type="button" aria-label={t.treeZoomOut} title={t.treeZoomOut} disabled={view.scale <= 0.01} onClick={() => zoom(1 / 1.2)}><Minus size={17} /></button>
                 <output aria-live="polite" data-testid="tree-zoom">{Math.round(view.scale * 100)}%</output>
-                <button type="button" aria-label={t.treeZoomIn} title={t.treeZoomIn} disabled={view.scale >= 2} onClick={() => zoom(1.2)}><Plus size={17} /></button>
+                <button type="button" aria-label={t.treeZoomIn} title={t.treeZoomIn} disabled={view.scale >= maxScale(chartView)} onClick={() => zoom(1.2)}><Plus size={17} /></button>
               </div>
               <div className="ft-chart-switch" role="group" aria-label={t.treeViewLabel}>
                 <button type="button" aria-pressed={chartView === 'tree'} title={t.treeViewTree} aria-label={t.treeViewTree} onClick={() => switchChartView('tree')} data-testid="tree-view-tree"><GitBranch size={16} /><span>{t.treeViewTree}</span></button>
@@ -591,7 +601,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
                   const distance = (points: typeof before) => Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
                   const oldMid = mid(before), newMid = mid(after);
                   setView(current => {
-                    const scale = clampScale(current.scale * distance(after) / Math.max(1, distance(before)), Math.min(0.01, current.scale));
+                    const scale = clampScale(current.scale * distance(after) / Math.max(1, distance(before)), Math.min(0.01, current.scale), maxScale(chartViewRef.current));
                     return { scale, x: newMid.x - (oldMid.x - current.x) * scale / current.scale, y: newMid.y - (oldMid.y - current.y) * scale / current.scale };
                   });
                 }

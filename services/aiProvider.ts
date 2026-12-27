@@ -1,12 +1,14 @@
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import type { CaptionContext, DocumentCaptionContext, PhotoAnalysis } from './captionPrompt';
-import { MAX_DOCUMENT_PAGES } from './captionPrompt';
+import { MAX_DOCUMENT_PAGES, getImageDetails } from './captionPrompt';
 export { MAX_DOCUMENT_PAGES };
 import { getSharedAiSettings, type CaptionProvider, type RestorationProvider } from './aiKeys';
 export type { CaptionProvider, RestorationProvider } from './aiKeys';
-import type { RestorationOptions } from './restorationPrompt';
-export type { RestorationOptions, RestorationPreset, QuarterTurns } from './restorationPrompt';
-export { MAX_RESTORATION_NOTES } from './restorationPrompt';
+import type { RestorationOptions } from './restorationOptions';
+export type { RestorationOptions, RestorationPreset } from './restorationOptions';
+export { MAX_RESTORATION_NOTES } from './restorationOptions';
+import type { Restoration } from './restorationFit';
+import { loadOnDemand } from '../utils/lazyLoad';
 import * as Gemini from './geminiService';
 import * as Claude from './claudeService';
 import * as Flux from './fluxService';
@@ -60,8 +62,18 @@ export const setRestorationProvider = (provider: RestorationProvider): void => {
   localStorage.setItem(RESTORATION_PROVIDER_KEY, provider);
 };
 
-export const restorePhoto = (image: string, options: RestorationOptions = {}, provider: RestorationProvider = getRestorationProvider()): Promise<string> =>
-  (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(image, options);
+const loadFit = loadOnDemand(() => import('./restorationFit'));
+
+/** The restored picture in the scan's own proportions, whatever format the model answered in. */
+export const restorePhoto = async (image: string, options: RestorationOptions = {}, provider: RestorationProvider = getRestorationProvider()): Promise<Restoration> => {
+  // All that the check needs is there before the paid request.
+  const [{ prepareFit }, scan] = await Promise.all([loadFit(), getImageDetails(image)]);
+  const { fit, close } = prepareFit();
+  try {
+    const restored = await (provider === 'flux' ? Flux.restorePhoto : Gemini.restorePhoto)(`data:${scan.mimeType};base64,${scan.data}`, options);
+    return await fit(scan, restored);
+  } finally { close(); }
+};
 
 export const getRestorationErrorMessage = (error: unknown, language: Language, provider: RestorationProvider = getRestorationProvider()): string =>
   provider === 'flux' ? Flux.getFluxErrorMessage(error, language) : Gemini.getGeminiErrorMessage(error, language);

@@ -37,6 +37,7 @@ const describer = (language: Language, directory: PeopleDirectory) => {
   const name = (path: string): { field: string; label: string } | null => {
     const parts = path.split('.'), last = parts.at(-1)!;
     if (HIDDEN.has(path) || HIDDEN.has(last) && parts.length > 1) return null;
+    if (parts[0] === 'restoredFrame') return null; // comes with the restored image
     if (parts.includes('keys')) return { field: 'key', label: h.key.replace('{name}', PROVIDERS[last] ?? last) };
     if (parts[0] === 'aiMetadata') return last === 'value' ? { field: parts[1], label: `${h.aiSuggestion}: ${h.fields[parts[1]] ?? parts[1]}` } : null;
     if (parts[0] === 'unconfirmed') return { field: `unconfirmed.${last}`, label: `${h.unsure}: ${h.fields[last] ?? last}` };

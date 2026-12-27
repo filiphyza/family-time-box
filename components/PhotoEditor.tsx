@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from 'react';
-import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
+import { Photo, FaceTag, Language, FamilyTreePerson, type QuarterTurns, type RestoredFrame } from '../types';
+import { shownFaceTags, toOriginal } from '../utils/restoredFrame';
 import { translations } from '../utils/translations';
 import { HistoryButton } from './HistoryButton';
 import { collectArchiveLocations } from '../utils/locations';
@@ -14,7 +15,7 @@ import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
-import { RESTORATION_PRESETS } from '../services/restorationPrompt';
+import { RESTORATION_PRESETS } from '../services/restorationOptions';
 import { FaceCutout } from './FaceCutout';
 import { faceCenter, mayBePerson, peopleById, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
 import { withPhotoDetail } from '../utils/photoDetails';
@@ -30,6 +31,7 @@ import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRec
 import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceMatching';
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
+import { RotateButtons } from './RotateButtons';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
@@ -38,7 +40,7 @@ import { reviewItems, reviewType, type ReviewItem, type ReviewType } from '../ut
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 
-export type PhotoAiResult = { restoredUrl: string } | Pick<PhotoAnalysis, 'description' | 'location'>;
+export type PhotoAiResult = { restoredUrl: string; restoredFrame?: RestoredFrame } | Pick<PhotoAnalysis, 'description' | 'location'>;
 
 interface PhotoEditorProps {
   photo: Photo;
@@ -65,6 +67,7 @@ interface PhotoEditorProps {
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
   /** Removes the AI-enhanced version, so that the original is shown again. */
   onRemoveRestored: (id: string) => Promise<void>;
+  onRotate: (id: string, turns: QuarterTurns) => Promise<void>;
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
   tool: PhotoTool;
@@ -99,7 +102,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -108,10 +111,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
+  const [rotation, setRotation] = useState<'running' | 'failed' | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const changingImages = isReplacing || isRemoving || rotation === 'running';
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [replaceSuccess, setReplaceSuccess] = useState(false);
   const replacingRef = useRef(false);
-  const [isRemoving, setIsRemoving] = useState(false);
   const [removeResult, setRemoveResult] = useState<'done' | 'failed' | null>(null);
   const removingRef = useRef(false);
   const replacementInputRef = useRef<HTMLInputElement>(null);
@@ -132,10 +137,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
   const [restoreNotes, setRestoreNotes] = useState('');
   const [restorePresets, setRestorePresets] = useState<readonly AiService.RestorationPreset[]>(RESTORATION_PRESETS);
-  const [restoreRotation, setRestoreRotation] = useState<AiService.QuarterTurns>(0);
-  useUnsavedInput(Boolean(restoreNotes.trim() || restoreRotation));
+  useUnsavedInput(Boolean(restoreNotes.trim()));
   // Instructions are for one photo; the next one starts with every preset and no notes.
-  useEffect(() => { setRestoreNotes(''); setRestoreRotation(0); setRestorePresets(RESTORATION_PRESETS); }, [photo.id]);
+  useEffect(() => { setRestoreNotes(''); setRestorePresets(RESTORATION_PRESETS); }, [photo.id]);
 
   const t = translations[language];
   const aiPanelId = useId();
@@ -153,7 +157,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const isRecognizingThisPhoto = recognition.running && recognition.currentPhotoId === photo.id;
 
   // Escape cancels a face being named first, then closes the photo.
-  useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !isReplacing && !isRemoving);
+  useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !changingImages);
 
   // Naming faces needs the face boxes, so it brings hidden tags back.
   const startTagging = () => { setNamedTag(null); setIsTaggingMode(true); onShowFaceTagsChange(true); };
@@ -162,9 +166,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     const provider = AiService.getRestorationProvider(); // may be changed in Settings meanwhile
     const used = await runAiRequest({
       target: restoreTarget, name: photo.fileName,
-      order: () => AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, presets: restorePresets, rotation: restoreRotation }, provider),
-      deliver: (archive, restoredUrl) => onAiResult(archive, photo, { restoredUrl }),
-      keep: image => ({ image }),
+      order: () => AiService.restorePhoto(photo.originalUrl, { notes: restoreNotes, presets: restorePresets }, provider),
+      deliver: (archive, { image, frame }) => onAiResult(archive, photo, { restoredUrl: image, restoredFrame: frame }),
+      keep: ({ image }) => ({ image }),
       explain: (error, language) => AiService.getRestorationErrorMessage(error, language, provider),
     });
     if (used) setViewOriginal(false); // Switch to restored view
@@ -218,6 +222,22 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     }
   });
 
+  const handleRotate = (turns: QuarterTurns) => trackWork(async () => {
+    if (replacingRef.current || removingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
+    replacingRef.current = true;
+    setRotation('running');
+    setReplaceSuccess(false);
+    setRemoveResult(null);
+    setPendingTag(null);
+    try {
+      await onRotate(photo.id, turns);
+      setRotation(null);
+    } catch (error) {
+      console.error('Could not rotate the photo.', error);
+      setRotation('failed');
+    } finally { replacingRef.current = false; }
+  });
+
   const handleRemoveRestored = () => trackWork(async () => {
     if (removingRef.current || replacingRef.current || deletingRef.current || isRestoring) return;
     if (!window.confirm(t.removeEnhancedConfirm.replace('{fileName}', photo.fileName))) return;
@@ -261,7 +281,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const handleImageClick = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target === imageRef.current) setNamedTag(null);
     // Controls and tag labels must never start another face tag through bubbling.
-    if (isDeleting || isReplacing || isRemoving || !isTaggingMode || !imageRef.current || event.target !== imageRef.current) return;
+    if (isDeleting || changingImages || !isTaggingMode || !imageRef.current || event.target !== imageRef.current) return;
     const rect = imageRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     setPendingTag({
@@ -270,6 +290,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     });
   };
 
+  /** `point` is on the original scan, like all stored tags. */
   const saveFaceTag = (choice: PersonChoice, point: { x: number; y: number }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
@@ -280,7 +301,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     setPendingTag(null);
   };
   const confirmPendingTag = (choice: PersonChoice) => {
-    if (pendingTag) saveFaceTag(choice, pendingTag);
+    if (pendingTag) saveFaceTag(choice, toOriginal(pendingTag, shownFrame));
   };
   const removeFaceTag = (id: string) => {
     const current = getCurrentPhoto(photo.id);
@@ -369,8 +390,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   };
 
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
+  // Everything drawn over the photo is positioned on the version that is shown.
+  const showsOriginal = activeImage === photo.originalUrl;
+  const shownFrame = showsOriginal ? undefined : photo.restoredFrame;
+  const shownTags = shownFaceTags(photo, showsOriginal);
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
-  const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || []));
+  const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, shownTags));
   const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
   const tree = useMemo(() => peopleById(familyPeople), [familyPeople]);
   const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences.filter(reference => mayBePerson(photo, face, reference, tree))) })) || [];
@@ -415,9 +440,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
   return (
     <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className={`fixed inset-0 z-50 flex items-center justify-center ${phone ? '' : 'p-4'} bg-[var(--scrim)] [touch-action:pan-x_pan-y] animate-in fade-in duration-200`}>
-      <PhotoNavigation {...navigation} disabled={isDeleting || isReplacing || isRemoving} />
+      <PhotoNavigation {...navigation} disabled={isDeleting || changingImages} />
       <div className={`bg-paper border border-hairline shadow-float w-full max-w-6xl flex flex-col md:flex-row md:overflow-hidden border-slate-700 shadow-2xl ${phone ? 'h-[100dvh]' : 'h-[90vh]'} ${large ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-        <fieldset disabled={isDeleting || isReplacing || isRemoving} className="contents" aria-busy={isDeleting || isReplacing || isRemoving}>
+        <fieldset disabled={isDeleting || changingImages} className="contents" aria-busy={isDeleting || changingImages}>
 
         {/* Left: the photo, with everything that belongs to it above and below, never over it */}
         <div className={`rk-plate relative flex flex-col items-center bg-black ${large ? 'h-full w-full' : 'shrink-0 md:min-h-0 md:min-w-0 md:flex-1 md:shrink'}`}>
@@ -439,7 +464,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 src={activeImage} alt="Main view" imageRef={imageRef} language={language}
                 className={large || !phone ? 'min-h-0 w-full flex-1' : 'h-[42dvh] w-full landscape:h-[60dvh] md:h-auto md:min-h-0 md:flex-1'}
                 contentClassName={isTaggingMode ? 'cursor-crosshair' : ''} onContentClick={handleImageClick}
-                holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || isReplacing || isRemoving)}
+                holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || changingImages)}
                 tools={zoom => (
             <div className="flex w-full shrink-0 flex-wrap items-center justify-center gap-1 border-t border-slate-700 bg-slate-900 px-2 py-1.5 sm:gap-2">
                 {photo.restoredUrl && <span className="mr-auto px-2 text-xs font-medium text-white max-sm:hidden">{viewOriginal ? t.originalScan : t.restoredByAi}</span>}
@@ -510,7 +535,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 ))}
                 {/* Existing tags are small dots. The name comes on demand (hover, tap), so it hides nobody else;
                     outside tagging, suggested names wait in the open for someone with a mouse. */}
-                {showFaceTags && (photo.faceTags || []).map(tag => {
+                {showFaceTags && shownTags.map(tag => {
                   const named = namedTag === tag.id, open = named || (Boolean(tag.aiSuggested) && !isTaggingMode && !touch);
                   return (
                     <div  
@@ -716,7 +741,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               photo={photo}
               archivePhotos={archivePhotos}
               language={language}
-              disabled={isDeleting || isReplacing || isRemoving || isRestoring || isAnalyzing}
+              disabled={isDeleting || changingImages || isRestoring || isAnalyzing}
               getCurrentPhoto={getCurrentPhoto}
               onJobChange={onSimilarityJobChange}
               onCountChange={setSimilarCount}
@@ -732,6 +757,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             </div>
 
             <EditorSection title={t.sectionImage}>
+              {can.remove && <RotateButtons language={language} onRotate={turns => { void handleRotate(turns); }} busy={rotation === 'running'} failed={rotation === 'failed'} disabled={isRestoring || isAnalyzing} hint={t.rotateHint} />}
                  <button 
                     onClick={handleRestore}
                     disabled={isRestoring}
@@ -750,7 +776,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
               notes={restoreNotes} onNotesChange={setRestoreNotes}
               presets={restorePresets} onPresetsChange={setRestorePresets}
-              rotation={restoreRotation} onRotationChange={setRestoreRotation}
               disabled={isRestoring}
             />
 

@@ -108,7 +108,7 @@ test.describe('an editor', () => {
     await description.fill('Orchard');
     await description.blur();
     await expect.poll(() => records.photos.one.description).toBe('Orchard');
-    await none(page, ['Delete photo', 'Replace original']);
+    await none(page, ['Delete photo', 'Replace original', /^(90|180)°/]);
     await expect(page.getByLabel('Replace original', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Remove (enhanced|restored)/ })).toBeVisible();
   });
@@ -119,7 +119,7 @@ test.describe('an editor', () => {
     await page.locator('.doc-tile').click();
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Card');
     await expect.poll(() => records.documents.letter.name).toBe('Card');
-    await none(page, ['Delete document', /^Remove page/]);
+    await none(page, ['Delete document', /^(90|180)°/, /^Remove page/]);
     await expect(page.getByRole('button', { name: /^Move page later: 1/ })).toBeVisible();
   });
 

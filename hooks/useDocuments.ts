@@ -284,7 +284,7 @@ export const useDocuments = () => {
    * Puts an AI result into the stored document, changing nothing else there, and shows it. It takes its turn with the
    * saves of this document: one that had started before would write the old pages back. `shown`: see saveDocumentResult.
    */
-  const saveResult = async (archive: string, id: string, restored: string | null, check: (stored: ArchiveDocument, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange, shown?: string): Promise<void> => {
+  const saveResult = async (archive: string, id: string, restored: string | null, check: (stored: ArchiveDocument, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange, shown?: string, original?: string): Promise<void> => {
     for (;;) {
       await archiveLoaded(archive, () => loadedArchive.current === archive);
       if (saving.current.has(id)) { await saving.current.get(id); continue; }
@@ -292,7 +292,7 @@ export const useDocuments = () => {
         return await new Promise<void>((resolve, reject) => flush(id, () => storageService.saveDocumentResult(archive, id, restored, (stored, reference) => {
           if (!stored) throw new AiResultUnused('gone');
           check(stored, reference);
-        }, change, shown).then(images => {
+        }, change, shown, original).then(images => {
           changeCopies(id, document => change(document, images));
           show(latest.current.map(document => document.id === id ? change(document, images) : document));
           const typed = dirty.current.has(id) && get(id);
