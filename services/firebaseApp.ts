@@ -64,6 +64,12 @@ export const currentFirebaseUser = (config: FirebaseConfig): Promise<User | null
 export const onOtherUser = (config: FirebaseConfig, uid: string, callback: () => void): (() => void) =>
   onAuthStateChanged(getAuth(firebaseAppFor(config)), user => { if (user && user.uid !== uid) callback(); });
 
+/** Whether the page was opened from a sign-in email. */
+export const isSignInLink = (href: string): boolean => {
+  const { searchParams } = new URL(href);
+  return searchParams.get('mode') === 'signIn' && searchParams.has('oobCode');
+};
+
 export const signInWithGoogle = async (config: FirebaseConfig): Promise<User> => {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });

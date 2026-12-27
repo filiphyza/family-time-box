@@ -45,6 +45,7 @@ import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
+import { openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
@@ -127,6 +128,7 @@ const App: React.FC = () => {
   const [photoLoadError, setPhotoLoadError] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [cloudUser, setCloudUser] = useState<string | null>(null);
+  const [signInLink, setSignInLink] = useState<LinkState>(null); // what is wrong with the link the page was opened with
   const [signInError, setSignInError] = useState(false);
   const [archiveProblem, setArchiveProblem] = useState<ArchiveProblem | null>(null);
   const archiveBlocked = fsNeeded || cloudGate !== null || archiveProblem !== null;
@@ -173,7 +175,7 @@ const App: React.FC = () => {
   };
 
   // Load photos from Storage Service
-  const loadData = async () => {
+  const loadData = async (linkEmail?: string) => {
     const version = ++loadVersion.current;
     loadedArchive.current = null;
     photosRef.current = [];
@@ -219,6 +221,7 @@ const App: React.FC = () => {
         }
         const cloudConfig = settings.storageType === 'cloud' ? storageService.cloudConfig() : null;
         if (cloudConfig) {
+          setSignInLink(await openSignInLink(cloudConfig, linkEmail));
           const user = await currentFirebaseUser(cloudConfig);
           if (version !== loadVersion.current) return;
           setCloudEmail(user?.email || null);
@@ -969,7 +972,7 @@ const App: React.FC = () => {
       <p>{archiveProblem ? t.archiveNotOpened : t.photosLoadFailed}</p>
       {archiveProblem && <p className="text-sm text-ink-soft">{t.archiveHelp[archiveProblem]}</p>}
       {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
-      <button type="button" onClick={loadData} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
+      <button type="button" onClick={() => void loadData()} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
       {archiveProblem && <button type="button" onClick={() => setShowSettings(true)} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}
     </div>
   );
@@ -1071,9 +1074,7 @@ const App: React.FC = () => {
                     {cloudGate === 'denied' && cloudEmail && <p className="mt-2 text-sm text-slate-300">{t.signedInAs} {cloudEmail}</p>}
                 </div>
                 {cloudGate === 'signin' ? (
-                  <button type="button" onClick={handleSignIn} className="flex items-center gap-2 rounded-lg bg-sepia-700 px-6 py-2 font-medium text-on-oxblood shadow-lg transition-colors hover:bg-sepia-600">
-                    <LogIn size={18} aria-hidden="true" />{t.signInButton}
-                  </button>
+                  <SignInGate language={language} config={storageService.cloudConfig()} link={signInLink} onGoogle={handleSignIn} onLink={loadData} />
                 ) : (
                   <button type="button" onClick={handleSignOut} className="flex items-center gap-2 rounded-lg bg-slate-700 px-6 py-2 font-medium text-white transition-colors hover:bg-slate-600">
                     <LogOut size={18} aria-hidden="true" />{t.signOut}
@@ -1087,7 +1088,7 @@ const App: React.FC = () => {
           !archiveBlocked && (treeLoadError ? (
             <div role="alert" className="rounded-xl border border-red-800 bg-red-950/30 p-6 space-y-4">
               <p>{t.treeLoadFailed}</p>
-              <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
+              <button type="button" onClick={() => void loadData()} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
             <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
@@ -1241,7 +1242,7 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal can={member ? can : permissionsOf('owner')} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 
