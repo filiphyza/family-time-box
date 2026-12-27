@@ -594,6 +594,33 @@ const App: React.FC = () => {
     }
   };
 
+  const handleRemoveRestored = async (id: string) => {
+    const archive = loadedArchive.current;
+    const source = getCurrentPhoto(id);
+    if (!archive || !source || replacingPhotoIds.current.has(id)) throw new Error('Photo unavailable');
+    setPhotoMutations(count => count + 1);
+    try {
+      const changes = await storageService.removeRestored(archive, source, (stored, images) => {
+        if (!stored) throw new PhotoGone();
+        // Remove only the version that is shown here, not one made meanwhile on another device.
+        if (similaritySourceRevision(stored) !== similaritySourceRevision(source) ||
+          (stored.restoredUrl && storedAddress(stored.restoredUrl) !== storedAddress(source.restoredUrl))) throw new Error('The photo changed meanwhile.');
+        return { ...stored, ...images };
+      });
+      if (loadedArchive.current !== archive) return;
+      // It may already be gone from the stored photo, but it was still shown here.
+      const merge = (photo: Photo) => photo.id === id ? applyPhotoChanges(photo, [...changes, { path: ['restoredUrl'], value: undefined }]) : photo;
+      const committed = committedPhotos.current.get(id);
+      if (committed) committedPhotos.current.set(id, merge(committed));
+      photosRef.current = photosRef.current.map(merge);
+      setPhotos(current => current.map(merge));
+      setSelectedPhoto(current => current && merge(current));
+    } catch (error) {
+      void refreshPhoto(id);
+      throw error;
+    } finally { setPhotoMutations(count => count - 1); }
+  };
+
   const handleSimilarityIndexSave = async (source: Photo, index: PhotoSimilarityIndex | null) => {
     if (renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during similarity indexing');
     const before = getCurrentPhoto(source.id);
@@ -1166,6 +1193,7 @@ const App: React.FC = () => {
                     onAiResult={handleAiResult}
                     onDelete={handlePhotoDelete}
                     onReplaceOriginal={handleReplaceOriginal}
+                    onRemoveRestored={handleRemoveRestored}
                     archivePhotos={photos}
                     familyPeople={familyTree?.people || []}
                     recognition={recognition}
