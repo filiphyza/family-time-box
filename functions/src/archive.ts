@@ -134,6 +134,7 @@ export async function applyPendingSuggestions(db: Firestore): Promise<number> {
       if (JSON.stringify(next[field]) !== JSON.stringify(photo[field])) update[field] = next[field] ?? FieldValue.delete();
     }
     if (!Object.keys(update).length) continue;
+    Object.assign(update, { changedBy: 'server', changedVia: 'server' }); // for the change history
     // Only if nobody changed the photo since it was read; otherwise the next run decides again.
     try { await doc.ref.update(update, { lastUpdateTime: doc.updateTime }); applied++; }
     catch (error) { console.warn(`Suggestions for photo ${doc.id} were not saved; the photo changed meanwhile.`, error); }

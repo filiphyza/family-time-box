@@ -42,6 +42,19 @@ if (p1) {
   await waitFor('p2', d => d.autoSuggestions?.faces === false && d.faceTags?.some(tag => tag.name === 'Test Person' && tag.aiSuggested)
     && d.dateOfPhoto === '2009' && d.location === 'Washington', 'automatic suggestions are applied');
 }
+// Every save is in the change history, the server's own marked as such.
+const history = async (test, label, ms = 60_000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 1000)))
+    if (test((await db.collection('history').get()).docs.map(doc => doc.data()))) return console.log('PASS', label);
+  console.log('FAIL', label); failed = true;
+};
+if (p1) await history(entries => entries.some(entry => entry.targetId === 'p1' && entry.action === 'created') && entries.some(entry => entry.targetId === 'p1' && entry.changes.some(change => change.field === 'people'))
+  && entries.some(entry => entry.targetId === 'p2' && entry.via === 'server'), 'saves are in the change history');
+await db.doc('photos/gone').set({ id: 'gone', fileName: 'gone.jpg', originalUrl: '', changedBy: 'eva@example.com', changedVia: 'app' });
+await db.doc('photos/gone').update({ deletingBy: 'eva@example.com' });
+await db.doc('photos/gone').delete();
+await history(entries => entries.filter(entry => entry.targetId === 'gone').map(entry => entry.action).sort().join() === 'created,deleted'
+  && entries.every(entry => entry.targetId !== 'gone' || entry.by === 'eva@example.com'), 'a deletion is in the change history, once and with who it was');
 // 3. An unreadable original is tried three times, then left alone.
 await db.doc('photos/p3').set(photo('p3', { originalUrl: `${base}/missing.jpg` }));
 await waitFor('p3', d => d.serverAnalysis?.attempts === 3, 'an unreadable photo is tried 3 times');
