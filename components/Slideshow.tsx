@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Edit3, Maximize, Minimize, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tags, Users, X, MapPin } from 'lucide-react';
 import { isUnconfirmedPerson, resolveFaceTag, type PeopleDirectory } from '../utils/personDirectory';
 import { hasThumbnail } from '../utils/thumbnails';
+import { shownFaceTags } from '../utils/restoredFrame';
 import { screenImage } from '../utils/screenImage';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
@@ -281,7 +282,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
           {/* People: each tagged name pinned below its face */}
           {showPeople && (photo.faceTags || []).length > 0 && (
             <ul aria-label={t.peopleInPhoto} className="pointer-events-none absolute inset-[6px] m-0 list-none p-0">
-              {photo.faceTags.map(tag => (
+              {shownFaceTags(photo).map(tag => (
                 <li key={tag.id} className="absolute flex origin-top flex-col items-center animate-[rk-fade_.3s_ease-out]" style={{ left: `${tag.x}%`, top: `${tag.y}%`, transform: `translateX(-50%) ${UNZOOMED}` }}>
                   <span aria-hidden="true" className="h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-on-plate bg-plate/40 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
                   <span className="mt-1 whitespace-nowrap rounded-[3px] bg-plate/85 px-2 py-0.5 font-ui text-[13px] font-semibold text-on-plate shadow-[0_2px_8px_rgba(0,0,0,.4)]">{markUnconfirmed(directory.tagLabel(tag, photo), isUnconfirmedPerson(photo, resolveFaceTag(tag, photo, directory.index)))}</span>

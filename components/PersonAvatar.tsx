@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Check, Image as ImageIcon, X } from 'lucide-react';
 import type { AvatarCrop, FamilyTreePerson, Language, Photo } from '../types';
 import { personLabel, personNameKey } from '../utils/people';
+import { shownFaceTags } from '../utils/restoredFrame';
 import { displaySource, hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
 import { saveRefusal } from '../utils/familyTree';
@@ -15,7 +16,7 @@ function usePhotoSource(photo?: Photo, fullSize = false) {
 }
 
 const defaultCrop = (person: Pick<FamilyTreePerson, 'id' | 'name'>, photo: Photo): AvatarCrop => {
-  const named = (photo.faceTags || []).filter(tag => personNameKey(tag.name) === personNameKey(person.name) && Number.isFinite(tag.x) && Number.isFinite(tag.y));
+  const named = shownFaceTags(photo).filter(tag => personNameKey(tag.name) === personNameKey(person.name) && Number.isFinite(tag.x) && Number.isFinite(tag.y));
   // Someone else on the photo may have the same name.
   const face = named.find(tag => tag.personId === person.id) || named.find(tag => !tag.personId) || named[0];
   return { x: face?.x ?? 50, y: face?.y ?? 50, zoom: face ? 2.5 : 1 };

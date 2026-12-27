@@ -53,9 +53,6 @@ try {
 
   assert.equal(p.sanitizeRestorationNotes('x'.repeat(5000)).length, p.MAX_RESTORATION_NOTES);
   console.log(`PASS: notes are capped at ${p.MAX_RESTORATION_NOTES} characters.`);
-
-  assert.deepEqual([0, 1, 2, 3, 4, -1, 1.5, '2', 'x', undefined].map(p.normalizeQuarterTurns), [0, 1, 2, 3, 0, 3, 0, 2, 0, 0]);
-  console.log('PASS: rotation is always a whole quarter turn.');
 } finally {
   await server.close();
 }

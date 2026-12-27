@@ -1,5 +1,7 @@
 
-import { ArchiveDocument, DocumentPage, Photo, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import { turnPositions } from '../utils/restoredFrame';
+import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
 import { applyTreeEdit, canRepeatTreeEdit, type TreeEdit } from '../utils/treeChanges';
@@ -90,6 +92,14 @@ export type PhotoResultDecision = (stored: Photo | undefined, images: Partial<Ph
 // Images are stored under an address other than the one the page shows: page address to stored address.
 const storedAddresses = new Map<string, string>();
 export const storedAddress = (url: string | undefined): string => url ? storedAddresses.get(url) ?? url : '';
+
+const loadPictureTools = loadOnDemand(() => Promise.all([import('./imagePrep'), import('./captionPrompt')]));
+/** The picture at an address, turned clockwise, as a data URL. */
+export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<string> => {
+  const [{ rotateImage }, { getImageDetails }] = await loadPictureTools();
+  const { mimeType, data } = await rotateImage(await getImageDetails(url), turns);
+  return `data:${mimeType};base64,${data}`;
+};
 
 // --- Helper for Base64 <-> Blob ---
 
@@ -292,7 +302,7 @@ class FileSystemAdapter implements StorageAdapter {
     if (!record) return null;
     // Images are session URLs here; keep them, with everything that describes them.
     const result: Record<string, any> = { ...record };
-    for (const field of ['originalUrl', 'originalRevision', 'restoredUrl', 'thumbnailUrl', 'thumbnailSource', 'faceRecognition', 'similarityIndex'] as const) {
+    for (const field of ['originalUrl', 'originalRevision', 'restoredUrl', 'restoredFrame', 'thumbnailUrl', 'thumbnailSource', 'faceRecognition', 'similarityIndex'] as const) {
       if (known[field] === undefined) delete result[field]; else result[field] = known[field];
     }
     return result as Photo;
@@ -358,7 +368,10 @@ class FileSystemAdapter implements StorageAdapter {
         currentPhotos[stored] = applyPhotoChanges(currentPhotos[stored], changes);
       } else {
         if (photo.originalUrl) photoToSave.originalUrl = await saveImageFile(photo.originalUrl, 'original');
-        if (photo.restoredUrl) photoToSave.restoredUrl = await saveImageFile(photo.restoredUrl, 'restored');
+        if (photo.restoredUrl) {
+          photoToSave.restoredUrl = await saveImageFile(photo.restoredUrl, 'restored');
+          storedAddresses.set(photo.restoredUrl, photoToSave.restoredUrl);
+        }
         if (photo.thumbnailUrl) photoToSave.thumbnailUrl = await saveImageFile(photo.thumbnailUrl, 'thumbnail');
 
         // 3. Update DB Array
@@ -687,9 +700,10 @@ class CloudStorageAdapter implements StorageAdapter {
 
       // 2. Handle Restored URL (if it's base64)
       if (photo.restoredUrl && photo.restoredUrl.startsWith('data:')) {
-        const storageRef = ref(this.storage, `photos/${photo.id}/restored`);
+        const storageRef = ref(this.storage, `photos/${photo.id}/restored${revision}`);
         await uploadString(storageRef, photo.restoredUrl, 'data_url');
         photoToSave.restoredUrl = await getDownloadURL(storageRef);
+        storedAddresses.set(photo.restoredUrl, photoToSave.restoredUrl);
       }
 
       if (photo.thumbnailUrl?.startsWith('data:')) {
@@ -918,19 +932,19 @@ class StorageService {
 
   /**
    * Puts an AI result into the document as it is stored now, in `archive` or nowhere. `restored` is the new image of
-   * a page, `shown` the one its preview is made of: the original when a restoration is removed. `check` gets the stored record and the reference of an image the page shows; it throws to change nothing.
+   * a page, `shown` the one its preview is made of: the original when a restoration is removed. `original` is the page's new scan, when that changes too. `check` gets the stored record and the reference of an image the page shows; it throws to change nothing.
    * Returns the new images as the page can show them.
    */
   public async saveDocumentResult(
     archive: string, id: string, restored: string | null,
     check: (stored: ArchiveDocument | undefined, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange,
-    shown: string | null = restored,
+    shown: string | null = restored, original?: string,
   ): Promise<Partial<DocumentPage>> {
     const preview = shown && await pagePreview(shown);
     return this.withDocuments(async store => {
       if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
       const images: Partial<DocumentPage> = preview ? {
-        aspect: preview.aspect, ...(restored ? { restoredUrl: await store.putImage(id, 'restored', restored) } : {}), thumbnailUrl: await store.putImage(id, 'thumbnail', preview.thumbnail),
+        aspect: preview.aspect, ...(original ? { originalUrl: await store.putImage(id, 'original', original) } : {}), ...(restored ? { restoredUrl: await store.putImage(id, 'restored', restored) } : {}), thumbnailUrl: await store.putImage(id, 'thumbnail', preview.thumbnail),
       } : {};
       await store.saveResult(id, images, stored => check(stored, url => store.reference(url)), change);
       return images;
@@ -1445,7 +1459,7 @@ class StorageService {
 
   /** Takes the enhanced version out of the photo as it is stored now; the preview is made from the original again. */
   public removeRestored(archive: string, photo: Photo, decide: PhotoResultDecision): Promise<PhotoChange[]> {
-    return this.saveResult(archive, photo.id, { restoredUrl: undefined }, photo.originalUrl, decide);
+    return this.saveResult(archive, photo.id, { restoredUrl: undefined, restoredFrame: undefined }, photo.originalUrl, decide);
   }
 
   /** `shown` is the picture the photo shows from now on, or null if that stays the same. */
@@ -1564,22 +1578,44 @@ class StorageService {
   }
 
   public async replaceOriginal(photo: Photo, originalUrl: string): Promise<Photo> {
+    const replacement = { ...photo };
+    delete replacement.restoredUrl;
+    delete replacement.restoredFrame;
+    delete replacement.rejectedFaces;
+    delete replacement.autoSuggestions;
+    return this.saveImages(replacement, originalUrl);
+  }
+
+  /** Turns the photo as it is stored now: its original, its enhanced version and every position on them. */
+  public async rotatePhoto(photo: Photo, turns: QuarterTurns): Promise<Photo> {
+    const adapter = this.adapter;
+    const base = this.thumbnailCache(adapter).get(photo.id)?.photo;
+    const latest = await this.refreshPhoto(photo.id);
+    // Another device may have turned or restored it meanwhile; then the user has not seen what this would turn.
+    if (!base || !latest || (latest.originalRevision || '') !== (photo.originalRevision || '') || storedAddress(latest.restoredUrl) !== storedAddress(photo.restoredUrl)) {
+      throw new Error('The photo changed meanwhile.');
+    }
+    const [original, restored] = await Promise.all([photo.originalUrl, photo.restoredUrl].map(url => url && rotatePicture(url, turns)));
+    if (adapter !== this.adapter) throw new ArchiveNotOpenError('Another archive is open.');
+    const current = rebasePhoto(latest, base, photo);
+    return this.saveImages({ ...current, ...turnPositions(current, turns), ...(restored ? { restoredUrl: restored } : {}) }, original!);
+  }
+
+  /** Saves a photo with other images. What was derived from the old ones is made again. */
+  private saveImages(photo: Photo, originalUrl: string): Promise<Photo> {
     const adapter = this.adapter;
     const replacement = { ...photo, originalUrl, originalRevision: crypto.randomUUID(), isRestoring: false };
-    delete replacement.restoredUrl;
     delete replacement.thumbnailUrl;
     delete replacement.thumbnailSource;
     delete replacement.faceRecognition;
-    delete replacement.rejectedFaces;
     delete replacement.similarityIndex;
-    delete replacement.autoSuggestions;
     const checkFolder = this.folderCheck(adapter);
     const write = this.writeQueue.then(async () => {
       checkFolder();
       const prepared = await this.prepareThumbnail(replacement, adapter);
       this.indexesTouched.add(photo.id);
       await adapter.savePhoto(prepared, true, true);
-      this.thumbnailCache(adapter).set(photo.id, { source: originalUrl, photo: prepared });
+      this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;
     });
     this.writeQueue = write.then(() => {}, () => {});

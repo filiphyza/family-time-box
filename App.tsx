@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
+import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex, QuarterTurns } from './types';
 import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
@@ -35,6 +35,7 @@ import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilari
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
+import { turn } from './utils/restoredFrame';
 import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
@@ -422,7 +423,7 @@ const App: React.FC = () => {
       if (similaritySourceRevision(stored) !== similaritySourceRevision(source)) throw new AiResultUnused('replaced');
       if (!('description' in result)) {
         if (storedAddress(stored.restoredUrl) !== storedAddress(source.restoredUrl)) throw new AiResultUnused('newer');
-        return { ...stored, ...images, isRestoring: false };
+        return { ...stored, ...images, restoredFrame: result.restoredFrame, isRestoring: false };
       }
       if (typedHere()) throw new AiResultUnused('edited here');
       if (stored.description === result.description) return stored; // saved by an earlier attempt whose answer was lost
@@ -569,7 +570,8 @@ const App: React.FC = () => {
     setSelectedPhoto(photo => photo ? merge(photo) : photo);
   };
 
-  const handleReplaceOriginal = async (id: string, originalUrl: string) => {
+  /** `make` saves the photo with other images and returns it. */
+  const changeImages = async (id: string, make: (photo: Photo) => Promise<Photo>) => {
     const archiveVersion = loadVersion.current;
     const current = photosRef.current.find(photo => photo.id === id);
     if (!current || deletedPhotoIds.current.has(id) || replacingPhotoIds.current.has(id)) throw new Error('Photo unavailable');
@@ -579,7 +581,7 @@ const App: React.FC = () => {
     photoSaveVersions.current.set(id, version);
     // Publish the new image only after it and its metadata have committed.
     try {
-      const saved = await storageService.replaceOriginal(current, originalUrl);
+      const saved = await make(current);
       if (archiveVersion === loadVersion.current) committedPhotos.current.set(id, saved);
       photosRef.current = photosRef.current.map(photo => photo.id === id ? saved : photo);
       setPhotoSaveErrors(errors => ({ ...errors, [id]: false }));
@@ -592,6 +594,17 @@ const App: React.FC = () => {
       replacingPhotoIds.current.delete(id);
       setPhotoMutations(count => count - 1);
     }
+  };
+
+  const handleReplaceOriginal = (id: string, originalUrl: string) => changeImages(id, photo => storageService.replaceOriginal(photo, originalUrl));
+
+  const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
+    await changeImages(id, photo => storageService.rotatePhoto(photo, turns));
+    // Family tree portraits cut from this photo keep showing the same face.
+    const before = tree.shown;
+    if (!before?.people.some(person => person.avatarPhotoId === id && person.avatarCrop)) return;
+    const people = before.people.map(person => person.avatarPhotoId === id && person.avatarCrop ? { ...person, avatarCrop: { ...person.avatarCrop, ...turn(person.avatarCrop, turns) } } : person);
+    await tree.save({ ...before, people }, before).catch(error => console.error('Could not turn the family tree portraits.', error));
   };
 
   const handleRemoveRestored = async (id: string) => {
@@ -609,7 +622,7 @@ const App: React.FC = () => {
       });
       if (loadedArchive.current !== archive) return;
       // It may already be gone from the stored photo, but it was still shown here.
-      const merge = (photo: Photo) => photo.id === id ? applyPhotoChanges(photo, [...changes, { path: ['restoredUrl'], value: undefined }]) : photo;
+      const merge = (photo: Photo) => photo.id === id ? applyPhotoChanges(photo, [...changes, { path: ['restoredUrl'], value: undefined }, { path: ['restoredFrame'], value: undefined }]) : photo;
       const committed = committedPhotos.current.get(id);
       if (committed) committedPhotos.current.set(id, merge(committed));
       photosRef.current = photosRef.current.map(merge);
@@ -1194,6 +1207,7 @@ const App: React.FC = () => {
                     onDelete={handlePhotoDelete}
                     onReplaceOriginal={handleReplaceOriginal}
                     onRemoveRestored={handleRemoveRestored}
+                    onRotate={handleRotatePhoto}
                     archivePhotos={photos}
                     familyPeople={familyTree?.people || []}
                     recognition={recognition}
