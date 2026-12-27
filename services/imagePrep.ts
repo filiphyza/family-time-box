@@ -1,6 +1,8 @@
 // Re-encodes a photo for an AI provider: caps its long edge and converts formats the provider
 // does not accept. Outside a browser (tests, SSR) the image passes through unchanged.
 
+import { isMonochrome } from '../utils/monochrome';
+
 export interface PreparedImage {
   mimeType: string;
   data: string;
@@ -39,6 +41,30 @@ export const prepareImage = async (
   } finally {
     bitmap.close();
   }
+};
+
+/** Whether the photo is black and white, however yellowed. False when it is in color, unclear or cannot be read here. */
+export const looksMonochrome = async (image: { mimeType: string; data: string }): Promise<boolean> => {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return false;
+  let bitmap: ImageBitmap | undefined;
+  try {
+    const bytes = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
+    bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+    // In two steps, since one big step skips pixels in some browsers and keeps the grain.
+    const shrink = (source: ImageBitmap | HTMLCanvasElement, edge: number) => {
+      const scale = Math.min(1, edge / Math.max(source.width, source.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(source.width * scale));
+      canvas.height = Math.max(1, Math.round(source.height * scale));
+      const context = canvas.getContext('2d', { willReadFrequently: true })!;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return { canvas, context };
+    };
+    const { canvas, context } = shrink(shrink(bitmap, 384).canvas, 96);
+    return isMonochrome(context.getImageData(0, 0, canvas.width, canvas.height));
+  } catch { return false; } // Only a help for the model; the restoration goes on without it.
+  finally { bitmap?.close(); }
 };
 
 // Turns a photo clockwise by whole quarter turns on a canvas, before any AI sees it: exact,

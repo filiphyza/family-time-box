@@ -1,8 +1,8 @@
 import type { GoogleGenAI, Type, ThinkingLevel, MediaResolution, Modality, GenerateContentConfig } from '@google/genai';
 import { FaceTag, Language, PhotoDescriptionPerson } from '../types';
 import { GEMINI_MODELS } from './geminiModels.mjs';
-import { buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
-import { prepareImage, rotateImage } from './imagePrep';
+import { asksToKeepBw, buildRestorationPrompt, normalizeQuarterTurns, type RestorationOptions } from './restorationPrompt';
+import { looksMonochrome, prepareImage, rotateImage } from './imagePrep';
 import { CAPTION_SYSTEM_INSTRUCTION, DOCUMENT_SYSTEM_INSTRUCTION, buildCaptionRequest, buildDocumentRequest, finishCaption, getImageDetails, type CaptionContext, type DocumentCaptionContext, type PhotoAnalysis } from './captionPrompt';
 import { getAiKey } from './aiKeys';
 import { loadOnDemand } from '../utils/lazyLoad';
@@ -58,11 +58,12 @@ export const ANALYSIS_CONFIG: GenerateContentConfig = {
 export const restorePhoto = async (image: string, options: RestorationOptions = {}): Promise<string> => {
   const client = await getClient();
   const inlineData = await rotateImage(await getImageDetails(image), normalizeQuarterTurns(options.rotation));
+  const monochrome = asksToKeepBw(options) && await looksMonochrome(inlineData);
   const response = await client.models.generateContent({
     model: GEMINI_MODELS.restoration,
     contents: { parts: [
       { inlineData },
-      { text: buildRestorationPrompt(options) },
+      { text: buildRestorationPrompt({ ...options, monochrome }) },
     ] },
     config: RESTORATION_CONFIG,
   });
