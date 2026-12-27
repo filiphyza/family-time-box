@@ -21,6 +21,7 @@
     "mcp:login": "node mcp/build.mjs && node mcp/dist/server.mjs login",
     "mcp:test": "vitest run --root mcp",
     "test:connector-remote": "firebase emulators:exec --only firestore,auth --project demo-ftb \"vitest run --root mcp test/remote.test.ts\"",
+    "test:rules": "firebase emulators:exec --only firestore,storage --project demo-ftb \"vitest run --root firebase\"",
     "build:functions": "node scripts/build-functions.mjs",
     "test:functions": "npm run build:functions && firebase emulators:exec --only firestore,functions --project demo-ftb \"node functions/test/e2e.mjs\"",
     "test:claude": "node scripts/test-claude.mjs",
@@ -45,6 +46,7 @@
     "uuid": "^13.0.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "^1.65.1",
     "@types/node": "^22.14.0",
