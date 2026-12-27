@@ -29,7 +29,7 @@ const seedRecords = (me: string): Record<string, object> => {
     'history/photo': entry('photo'), 'history/member': entry('member'), 'history/settings': entry('settings'),
   };
 };
-const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail', 'documents/d/1_original_x', 'documents/d/restored_x'];
+const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail', 'documents/d/1_original_x', 'documents/d/original_x', 'documents/d/restored_x'];
 
 type Attempt = (db: Firestore, me: string, files: FirebaseStorage, role: string) => Promise<unknown>;
 type Answer = 'yes' | 'no';
@@ -108,10 +108,9 @@ describe.skipIf(!emulated)('security rules', () => {
   });
 
   describe('members', () => {
-    row('read one\'s own record', everyone, (db, me) => getDoc(doc(db, `members/${me}`)));
+    row('note the visit', everyone, (db, me) => updateDoc(doc(db, `members/${me}`), { lastSeenAt: 5 }));
     row('read another record', ownerOnly, db => getDoc(doc(db, 'members/other@example.com')));
     row('list the members', ownerOnly, db => getDocs(collection(db, 'members')));
-    row('note the visit', everyone, (db, me) => updateDoc(doc(db, `members/${me}`), { lastSeenAt: 5 }));
     row('note a visit that is no time', nobody, (db, me) => updateDoc(doc(db, `members/${me}`), { lastSeenAt: 'x' }));
     row('change one\'s own role', nobody, (db, me) => updateDoc(doc(db, `members/${me}`), { role: me.startsWith('relative') ? 'editor' : 'relative', ...signed(me) }));
     row('change who one is', nobody, (db, me) => updateDoc(doc(db, `members/${me}`), { personId: 'z', ...signed(me) }));
@@ -177,6 +176,8 @@ describe.skipIf(!emulated)('security rules', () => {
     row('add a page original', editors, put('documents/d/NEW_original_x'));
     row('overwrite a photo original', ownerOnly, put('photos/p/original'));
     row('overwrite a page original', ownerOnly, put('documents/d/1_original_x'));
+    row('overwrite the original of a turned page', ownerOnly, put('documents/d/original_x'));
+    row('delete the original of a turned page', ownerOnly, remove('documents/d/original_gone'));
     row('delete a photo original', ownerOnly, remove('photos/p/original-gone'));
     row('delete a page original', ownerOnly, remove('documents/d/2_original_gone'));
     row('add an enhanced image', editors, put('photos/NEW/restored'));
@@ -193,6 +194,17 @@ describe.skipIf(!emulated)('security rules', () => {
     const db = env.authenticatedContext('capitals', { email: 'Relative@Example.com', email_verified: true }).firestore() as unknown as Firestore;
     await assertSucceeds(getDocs(collection(db, 'photos')));
     await assertSucceeds(getDoc(doc(db, 'members/relative@example.com')));
+  });
+
+  it('shows everyone their own record, and images also to an address written with capitals', async () => {
+    await env.clearFirestore();
+    await env.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore() as unknown as Firestore, 'members/relative@example.com'), member('relative'));
+      await uploadBytes(ref(context.storage() as unknown as FirebaseStorage, 'photos/p/original'), IMAGE, PNG);
+    });
+    const context = env.authenticatedContext('own', { email: 'Relative@Example.com', email_verified: true });
+    await assertSucceeds(getDoc(doc(context.firestore() as unknown as Firestore, 'members/relative@example.com')));
+    await assertSucceeds(getBytes(ref(context.storage() as unknown as FirebaseStorage, 'photos/p/original')));
   });
 
   it('tells someone who is not invited that there is no record', async () => {
