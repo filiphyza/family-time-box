@@ -21,7 +21,7 @@ const watchScripts = page => {
     return { name, size: gzipSync(body).length, sdks: Object.keys(AI_HOSTS).filter(sdk => body.includes(AI_HOSTS[sdk])) };
   });
 };
-const VIEWS = /^(FamilyTree|DocumentsView)-/;
+const VIEWS = /^(FamilyTree|DocumentsView|PhotoEditor)-/;
 const missing = route => route.fulfill({ status: 404, contentType: 'text/html', body: 'Not found' });
 const TIFF = Buffer.from('49492a000800000000000000', 'hex'); // its header is enough to ask for the decoder
 const TREE = '**/assets/FamilyTree-*.js';
@@ -59,7 +59,7 @@ test('the gallery fetches the other pages ahead, and an AI SDK only when it is u
     { text: JSON.stringify({ description: 'Seen by Gemini.', location: '', people_count: 0 }) }] } }] } }));
   const scripts = watchScripts(page);
   await openLocalArchive(page, { ...PAUSED, 'ancestry-lens-gemini-key': 'k' });
-  await expect.poll(() => scripts().filter(script => VIEWS.test(script.name)).length).toBe(2);
+  await expect.poll(() => scripts().filter(script => VIEWS.test(script.name)).length).toBe(3);
   expect(scripts().flatMap(script => script.sdks)).toEqual([]);
 
   const editor = await openEditor(page);
@@ -369,6 +369,22 @@ test('a reload asks before it loses text that was typed but not saved yet', asyn
     await editor.getByRole('spinbutton', { name: /day/ }).fill('31');
     await check(editor);
   }
+});
+
+test('when the photo editor is missing, that can be seen and closed, and trying again opens it', async ({ page }) => {
+  let gone = true;
+  await page.route('**/assets/PhotoEditor-*.js', route => gone ? missing(route) : route.continue());
+  await openLocalArchive(page, PAUSED);
+  await page.locator('.rk-gallery img').first().click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('This part of the app could not be loaded.');
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  await alert.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(alert).toHaveCount(0);
+  await page.locator('.rk-gallery img').first().click();
+  gone = false;
+  await alert.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toBeVisible();
 });
 
 test('when the series dialog is missing, that can be closed, and trying again opens it', async ({ page }) => {

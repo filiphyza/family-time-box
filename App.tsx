@@ -1,10 +1,10 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex } from './types';
-import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, SettingsModal } from './components/lazyViews';
+import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, PhotoEditor, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
-import { PhotoEditor, type PhotoAiResult, type PhotoTool } from './components/PhotoEditor';
+import type { PhotoAiResult, PhotoTool } from './components/PhotoEditor';
 import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
@@ -951,7 +951,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!archiveShown) return;
     const timer = setTimeout(() => {
-      const preload = () => { FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
+      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
       if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
     }, 1500);
     return () => clearTimeout(timer);
@@ -1248,7 +1248,8 @@ const App: React.FC = () => {
 
       {/* Viewing / Editing Modals */}
       {selectedPhoto && (
-          <>
+          // An editor that could not be loaded says so on top of the page.
+          <div className="[&>[role=alert]]:fixed [&>[role=alert]]:inset-x-0 [&>[role=alert]]:top-[var(--header-height)] [&>[role=alert]]:z-50 [&>[role=alert]]:mx-auto [&>[role=alert]]:max-w-xl">
             {editorOpen ? (
                 <PhotoEditor
                     can={can}
@@ -1296,7 +1297,7 @@ const App: React.FC = () => {
                     action={family?.canSuggest ? (photo, onOpen) => <SuggestButton key={photo.id} family={family} kind="photo" targetId={photo.id} language={language} onOpen={onOpen} className="hover:text-on-plate" /> : undefined}
                 />
             )}
-          </>
+          </div>
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
         waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}
