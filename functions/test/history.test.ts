@@ -121,10 +121,12 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
     const first = await save('photos/p1', { ...photo, ...EVA }), second = await save('photos/p1', { ...photo, dateOfPhoto: '1953', ...EVA });
     await recordChange(db, ...second); await recordChange(db, ...first);
     expect((await entries()).map((entry: any) => entry.action)).toEqual(['created', 'changed']);
+    await startHistory(db, { apply: true });
     expect(await catchUp(db, LATER)).toBe(0); // knows which one is the newer
   });
 
   it('the nightly check adds what was missed, once', async () => {
+    await startHistory(db, { apply: true });
     await recordChange(db, ...await save('photos/p1', { ...photo, ...EVA }));
     await recordChange(db, ...await save('photos/p2', { ...photo, id: 'p2', ...EVA }));
     await save('photos/p1', { ...photo, dateOfPhoto: '1953', ...EVA });
@@ -142,6 +144,15 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
   it('leaves alone what was saved just now: its own entry may still come', async () => {
     const change = await save('photos/p1', { ...photo, ...EVA });
     expect(await catchUp(db, change[3].toMillis() + 60_000)).toBe(0);
+  });
+
+  it('the nightly check waits until the history was started, or it would call everything new', async () => {
+    await save('photos/p1', { ...photo, ...EVA });
+    await recordChange(db, ...await save('photos/p2', { ...photo, id: 'p2', ...EVA })); // recording has begun already
+    expect(await catchUp(db, LATER)).toBe(0);
+    await startHistory(db, { apply: true });
+    expect(await catchUp(db, LATER)).toBe(0);
+    expect((await entries()).map((entry: any) => [entry.targetId, entry.action]).sort()).toEqual([['p1', 'start'], ['p2', 'created']]);
   });
 
   it('starts with how everything is, and a tree of 1,000 people fits', async () => {

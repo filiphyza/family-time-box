@@ -15,14 +15,23 @@ service firebase.storage {
         && request.resource.contentType.matches('image/.*');
     }
 
+    // What was scanned cannot be made again: only the owner replaces or deletes it. A photo's is "original…", a page's
+    // "<page>_original…" or, once it was turned, "original…".
+    function mayReplace(file) {
+      return hasRole(['owner']) || hasRole(['editor']) && !file.matches('(.*_)?original.*');
+    }
+    // Uploading over a file counts as "create" as well; `resource` is then the file that is there.
+    function mayUpload(file) {
+      return isImage() && (resource == null && hasRole(['editor', 'owner']) || mayReplace(file));
+    }
+
     match /photos/{photoId}/{file=**} {
       allow read: if hasRole(['relative', 'editor', 'owner']);
     }
     match /photos/{photoId}/{file} {
-      allow create: if hasRole(['editor', 'owner']) && isImage();
-      // What was scanned cannot be made again: only the owner replaces or deletes it.
-      allow update: if (hasRole(['owner']) || hasRole(['editor']) && !file.matches('original.*')) && isImage();
-      allow delete: if (hasRole(['owner']) || hasRole(['editor']) && !file.matches('original.*'));
+      allow create: if mayUpload(file);
+      allow update: if mayReplace(file) && isImage();
+      allow delete: if mayReplace(file);
     }
 
     // Scanned pages of documents.
@@ -30,9 +39,9 @@ service firebase.storage {
       allow read: if hasRole(['relative', 'editor', 'owner']);
     }
     match /documents/{documentId}/{file} {
-      allow create: if hasRole(['editor', 'owner']) && isImage();
-      allow update: if (hasRole(['owner']) || hasRole(['editor']) && !file.matches('.*_original.*')) && isImage();
-      allow delete: if (hasRole(['owner']) || hasRole(['editor']) && !file.matches('.*_original.*'));
+      allow create: if mayUpload(file);
+      allow update: if mayReplace(file) && isImage();
+      allow delete: if mayReplace(file);
     }
   }
 }

@@ -8,6 +8,8 @@ export const HISTORY = 'history';
 /** For each thing its newest entry, to notice missed changes without reading the whole history. */
 export const HISTORY_HEADS = 'historyHeads';
 export const HISTORY_COLLECTIONS = ['photos', 'documents', 'archive', 'members', 'suggestions'] as const;
+/** Its record says that the first entries were written; until then the nightly run would call everything new. */
+const STARTED = 'started';
 interface Head { path: string; key: string; entryId: string; at: number; fingerprint: string | null } // null: deleted
 interface Addition { id: string; path: string; entry: NewHistoryEntry; at: number; late?: true }
 
@@ -48,13 +50,14 @@ export const recordChange = (db: Firestore, path: string, before: object | undef
 const readAll = async (db: Firestore) => {
   const [heads, ...collections] = await Promise.all([HISTORY_HEADS, ...HISTORY_COLLECTIONS].map(name => db.collection(name).get()));
   const records = collections.flatMap((snapshot, index) => snapshot.docs.map(doc => ({ path: `${HISTORY_COLLECTIONS[index]}/${doc.id}`, data: doc.data(), time: doc.updateTime })));
-  return { heads: new Map(heads.docs.map(doc => { const head = doc.data() as Head; return [head.key, head]; })), records };
+  return { heads: new Map(heads.docs.filter(doc => doc.id !== STARTED).map(doc => { const head = doc.data() as Head; return [head.key, head]; })), started: heads.docs.some(doc => doc.id === STARTED), records };
 };
 
 const SETTLE_MS = 3600_000;
 /** Adds changes and deletions that no trigger recorded. What was saved in the last hour is left to its trigger. */
 export const catchUp = async (db: Firestore, now = Date.now()): Promise<number> => {
-  const { heads, records } = await readAll(db), additions: Addition[] = [];
+  const { heads, started, records } = await readAll(db), additions: Addition[] = [];
+  if (!started) { console.warn('The change history was not started yet: run scripts/start-history.mjs.'); return 0; }
   const recent = new Set<string>(), present = new Set<string>();
   /** The object as its newest entry has it. */
   const last = async (head: Head): Promise<HistoryObject | undefined> => (await db.collection(HISTORY).doc(head.entryId).get()).data() as HistoryEntry | undefined;
@@ -82,5 +85,7 @@ export const startHistory = async (db: Firestore, { apply }: { apply: boolean })
   const additions = records.flatMap(({ path, data }) => historyObjects(path, data).filter(object => !heads.has(keyOf(object))).map((object): Addition => (
     { id: hash(path, keyOf(object), 'start'), path, at, entry: { ...historyEntry(undefined, object, { by: null, via: 'script' })!, action: 'start' } })));
   const tree = records.find(({ path }) => path === 'archive/familyTree');
-  return { missing: additions.length, written: apply ? await write(db, additions) : 0, treeBytes: tree ? Buffer.byteLength(JSON.stringify(tree.data)) : 0 };
+  const written = apply ? await write(db, additions) : 0;
+  if (apply) await db.collection(HISTORY_HEADS).doc(STARTED).set({ at });
+  return { missing: additions.length, written, treeBytes: tree ? Buffer.byteLength(JSON.stringify(tree.data)) : 0 };
 };

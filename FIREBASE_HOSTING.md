@@ -123,18 +123,20 @@ or people lose access in between:
    ```powershell
    npx firebase-tools deploy --only functions --project <projectId>
    ```
-4. Begin the history, first as a dry run:
+4. Begin the history, first as a dry run. Until this is done, the nightly check adds nothing:
    ```powershell
    node scripts/start-history.mjs --key E:\keys\family-time-box-sa.json
    ```
    ```powershell
    node scripts/start-history.mjs --key E:\keys\family-time-box-sa.json --apply
    ```
-5. Deploy the rules and indexes at a quiet hour. From here on, a page opened earlier cannot save.
+5. Deploy the rules and indexes at a quiet hour. From here on, a page opened earlier cannot save, and edits it still
+   holds back because it was offline are refused: ask everyone first to open the app once with a connection.
    ```powershell
    npx firebase-tools deploy --only firestore,storage --project <projectId>
    ```
-6. Deploy the site at once (merge to `main`). Open pages have to be reloaded.
+6. Deploy the site at once (merge to `main`). Open pages have to be reloaded, and a connector installed on a computer
+   has to be rebuilt (`npm run mcp:build`), as its saves have to be signed too.
 
 To go back, deploy the rules and the site from before. The old list was not changed, and the history stays.
 
