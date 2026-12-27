@@ -1,10 +1,10 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex, QuarterTurns } from './types';
-import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, SettingsModal } from './components/lazyViews';
+import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, PhotoEditor, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
-import { PhotoEditor, type PhotoAiResult, type PhotoTool } from './components/PhotoEditor';
+import type { PhotoAiResult, PhotoTool } from './components/PhotoEditor';
 import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
@@ -15,6 +15,9 @@ import { ArrowLeft, CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Penc
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoChange } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
+import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
+import { FamilyTreeError } from './utils/familyTree';
+import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
@@ -24,6 +27,9 @@ import { emptyFilters, filterArchive, hasFilters, yearSpan } from './utils/archi
 import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
+import { useFamilySuggestions, type FamilySuggestionsApi } from './hooks/useFamilySuggestions';
+import { FamilySuggestionsButton, SuggestButton } from './components/FamilySuggestions';
+import { applyToDocument, applyToPerson, applyToPhoto, type FamilySuggestion } from './utils/familySuggestions';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
@@ -40,6 +46,7 @@ import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
+import { openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
@@ -75,7 +82,13 @@ const App: React.FC = () => {
   const [presenting, setPresenting] = useState(false); // opened with Play, whichever mode the gallery is in
   const photosRef = useRef(photos);
   photosRef.current = photos;
-  const [isEditing, setIsEditing] = useState<boolean>(true);
+  // Who opened the archive; nothing is allowed until that is known.
+  const [member, setMember] = useState<Member | null>(() => storageService.getSettings().storageType === 'cloud' ? null : LOCAL_OWNER);
+  const can = member ? permissionsOf(member.role) : NO_PERMISSIONS;
+  const [saveRefused, setSaveRefused] = useState(false);
+  useEffect(() => onRefusedSave(() => setSaveRefused(true)), []);
+  const [editingChosen, setIsEditing] = useState<boolean>(true);
+  const isEditing = can.edit && editingChosen;
   const [openSeriesId, setOpenSeriesId] = useState<string | null>(null);
   const [seriesDialog, setSeriesDialog] = useState<'add' | PhotoSeries | null>(null);
   const galleryPlace = useRef({ scroll: 0, seriesId: '' }); // where to come back to from an open series
@@ -103,7 +116,7 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [uploadSummary]);
   const uploadingRef = useRef(false);
-  const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean>>({});
+  const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean | 'refused'>>({});
   const photoSaveVersions = useRef(new Map<string, number>());
   const committedPhotos = useRef(new Map<string, Photo>());
   const deletedPhotoIds = useRef(new Set<string>());
@@ -116,6 +129,7 @@ const App: React.FC = () => {
   const [photoLoadError, setPhotoLoadError] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [cloudUser, setCloudUser] = useState<string | null>(null);
+  const [signInLink, setSignInLink] = useState<LinkState>(null); // what is wrong with the link the page was opened with
   const [signInError, setSignInError] = useState(false);
   const [archiveProblem, setArchiveProblem] = useState<ArchiveProblem | null>(null);
   const archiveBlocked = fsNeeded || cloudGate !== null || archiveProblem !== null;
@@ -139,6 +153,7 @@ const App: React.FC = () => {
   const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
+  const relatives = useFamilySuggestions(suggestion => applySuggestion(suggestion));
 
   // PWA Install Prompt Listener
   useEffect(() => {
@@ -161,7 +176,7 @@ const App: React.FC = () => {
   };
 
   // Load photos from Storage Service
-  const loadData = async () => {
+  const loadData = async (linkEmail?: string) => {
     const version = ++loadVersion.current;
     loadedArchive.current = null;
     photosRef.current = [];
@@ -175,9 +190,11 @@ const App: React.FC = () => {
     setIsLoading(true);
     setIndexesLoading(false);
     setPhotoLoadError(false);
+    setSaveRefused(false);
     tree.reset();
     setTreeLoadError(false);
     documents.reset();
+    relatives.reset();
     try {
         const problem = storageService.openArchive();
         setArchiveProblem(problem);
@@ -186,6 +203,7 @@ const App: React.FC = () => {
         if (opened !== openedArchive.current) {
           // Names, places and files of the archive before.
           openedArchive.current = opened;
+          setMember(null);
           setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUploadIds(null);
         }
         if (problem) {
@@ -204,19 +222,27 @@ const App: React.FC = () => {
         }
         const cloudConfig = settings.storageType === 'cloud' ? storageService.cloudConfig() : null;
         if (cloudConfig) {
+          setSignInLink(await openSignInLink(cloudConfig, linkEmail));
           const user = await currentFirebaseUser(cloudConfig);
           if (version !== loadVersion.current) return;
           setCloudEmail(user?.email || null);
           setCloudUser(user?.uid || null);
-          if (!user) { setCloudGate('signin'); setIsLoading(false); return; }
+          if (!user) { setCloudGate('signin'); setMember(null); setIsLoading(false); return; }
+          setCloudGate(null); // signed in: from here it loads, or says why it cannot
         } else { setCloudEmail(null); setCloudUser(null); }
-        setCloudGate(null);
+        const opener = await storageService.loadMember();
+        if (version !== loadVersion.current) return;
+        setMember(opener);
+        setCloudGate(opener ? null : 'denied');
+        if (!opener) return;
+        const { edit } = permissionsOf(opener.role); // what only editors use is refused to others
 
         // On its own: documents that cannot be read must not hold up or hide the photos.
         void documents.load();
+        void relatives.load(opener);
         const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
         const [photoResult, treeResult, suggestionResult, aiSettingsResult] = await Promise.allSettled([
-          storageService.loadPhotos(), storageService.loadFamilyTree(), storageService.loadTreeSuggestions(), storageService.loadSharedAiSettings(),
+          storageService.loadPhotos(), storageService.loadFamilyTree(), edit ? storageService.loadTreeSuggestions() : null, edit ? storageService.loadSharedAiSettings() : null,
         ]);
         if (version !== loadVersion.current) return;
         if (photoResult.status === 'fulfilled') {
@@ -224,8 +250,8 @@ const App: React.FC = () => {
           loadedArchive.current = archive;
           committedPhotos.current = new Map(photoResult.value.map(photo => [photo.id, photo]));
           setPhotos(photoResult.value);
-          void loadPhotoIndexes(version);
-          void storageService.backfillThumbnails(photoResult.value, prepared => {
+          if (edit) void loadPhotoIndexes(version);
+          if (edit) void storageService.backfillThumbnails(photoResult.value, prepared => {
             if (version !== loadVersion.current || deletedPhotoIds.current.has(prepared.id)) return;
             setPhotos(current => current.map(photo => photo.id === prepared.id && displaySource(photo) === displaySource(prepared)
               ? { ...photo, thumbnailUrl: prepared.thumbnailUrl, thumbnailSource: prepared.thumbnailSource } : photo));
@@ -237,7 +263,7 @@ const App: React.FC = () => {
           else setPhotoLoadError(true); // must not look like an empty archive
         }
         // Suggestions are optional: failing to read them must not hide the tree.
-        if (treeResult.status === 'fulfilled') tree.loaded(treeResult.value, suggestionResult.status === 'fulfilled' ? suggestionResult.value.suggestions : null, archive);
+        if (treeResult.status === 'fulfilled') tree.loaded(treeResult.value, suggestionResult.status === 'fulfilled' ? suggestionResult.value?.suggestions ?? null : null, archive);
         else { setTreeLoadError(true); console.error('Failed to load family tree', treeResult.reason); }
         // Without the shared AI keys everything but captions and restoration still works.
         if (aiSettingsResult.status === 'rejected') console.error('Failed to load the shared AI settings', aiSettingsResult.reason);
@@ -288,6 +314,10 @@ const App: React.FC = () => {
   const handleSignOut = async () => {
     const config = storageService.cloudConfig();
     if (await leaveArchive(language, () => config && signOutOfFirebase(config))) loadData();
+  };
+  // Their place in the tree is where they see everything from.
+  const checkDelete = async (personId: string) => {
+    if ((await storageService.listMembers()).some(item => item.personId === personId)) throw new FamilyTreeError('hasAccess');
   };
   // Someone else signed in in another tab: what is on this page, saved or not, is not theirs.
   useEffect(() => {
@@ -409,7 +439,13 @@ const App: React.FC = () => {
     } catch (e) {
         console.error("Failed to save update", e);
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
-          setPhotoSaveErrors(current => ({ ...current, [updated.id]: true }));
+          const refused = isRefused(e), stored = committedPhotos.current.get(updated.id);
+          if (refused && stored) {
+            photosRef.current = photosRef.current.map(photo => photo.id === stored.id ? stored : photo);
+            setPhotos(current => current.map(photo => photo.id === stored.id ? stored : photo));
+            setSelectedPhoto(current => current?.id === stored.id ? stored : current);
+          }
+          setPhotoSaveErrors(current => ({ ...current, [updated.id]: refused ? 'refused' : true }));
         }
     }
   };
@@ -496,6 +532,17 @@ const App: React.FC = () => {
     setPhotoMutations(count => count - 1);
     return { saved, left };
   });
+  /** Saves what a relative suggested, the way an edit by hand is saved. Fails when it was not saved. */
+  const applySuggestion = async (suggestion: FamilySuggestion) => {
+    if (suggestion.kind === 'photo') {
+      // The person may have been renamed since, or be gone from the tree.
+      const person = familyTree?.people.find(item => item.id === suggestion.personId);
+      const current = { ...suggestion, personId: person?.id, value: person?.name ?? suggestion.value };
+      const { left } = await changePhotos([suggestion.targetId], stored => asManualEdit(stored, applyToPhoto(stored, current)), () => {});
+      if (left.length) throw new Error('The photo is not saved.');
+    } else if (suggestion.kind === 'document') await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion));
+    else await tree.save(applyToPerson(tree.shown!, suggestion), tree.shown!);
+  };
   const openBulkEdit = () => {
     if (!selectedPhotos.length) return;
     bulkChanges.current = [];
@@ -681,15 +728,16 @@ const App: React.FC = () => {
       setSelectedPhoto(photo);
   };
 
+  const viewer = member?.personId;
   // Who is in the tree and on which photos; names are shown and compared through this.
   const directory = useMemo(() => {
     const index = indexPeople(familyTree?.people || []);
-    return createPeopleDirectory(familyTree, photos, language, documents.people.map(entry => resolveCorrespondent(entry, index)));
-  }, [familyTree, photos, language, documents.people]);
+    return createPeopleDirectory(familyTree && viewedFrom(familyTree, viewer), photos, language, documents.people.map(entry => resolveCorrespondent(entry, index)));
+  }, [familyTree, viewer, photos, language, documents.people]);
 
   // Faces the app recognizes but nobody tagged; found in the background, for the review.
   const familyPeople = useMemo(() => familyTree?.people || [], [familyTree]);
-  const recognized = useRecognizedFaces({ photos, familyPeople, enabled: !isLoading && !indexesLoading && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
+  const recognized = useRecognizedFaces({ photos, familyPeople, enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
 
   const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
@@ -730,12 +778,20 @@ const App: React.FC = () => {
   });
   const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); galleryPlace.current.scroll = 0; window.scrollTo(0, 0); };
 
+  // What relatives suggest about photos; undefined where nobody can.
+  const suggested = useMemo(() => {
+    if (!relatives.canDecide) return undefined;
+    const byPhoto = new Map<string, FamilySuggestion[]>();
+    for (const item of relatives.waiting('photo')) byPhoto.set(item.targetId, [...byPhoto.get(item.targetId) ?? [], item]);
+    return (photo: Photo) => byPhoto.get(photo.id) ?? [];
+  }, [relatives.canDecide, relatives.suggestions]);
+
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
@@ -745,7 +801,11 @@ const App: React.FC = () => {
   const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
   useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
   useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
-  const reviewQueue = useMemo(() => shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized)), [shownPhotos, directory, reviewTypes, recognized]);
+  const reviewQueue = useMemo(() => {
+    const waiting = shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized, suggested));
+    const first = (photo: Photo) => Number(reviewTypes.includes('relative:suggestion') && Boolean(suggested?.(photo).length));
+    return waiting.sort((a, b) => first(b) - first(a)); // relatives wait for an answer
+  }, [shownPhotos, directory, reviewTypes, recognized, suggested]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startSlideshow = () => {
     if (!shownPhotos.length) return;
@@ -811,26 +871,32 @@ const App: React.FC = () => {
   };
   // With edits that are not stored yet, the tree is ahead of the names on the photos.
   const treeDirectory = useMemo(() => tree.shown && familyTree && tree.shown !== familyTree
-    ? createPeopleDirectory(tree.shown, photos.map(relinker(familyTree.people, tree.shown.people)), language, documents.people.map(entry => resolveCorrespondent(entry, directory.index))) : directory,
-  [tree.shown, familyTree, photos, language, documents.people, directory]);
+    ? createPeopleDirectory(viewedFrom(tree.shown, viewer), photos.map(relinker(familyTree.people, tree.shown.people)), language, documents.people.map(entry => resolveCorrespondent(entry, directory.index))) : directory,
+  [tree.shown, familyTree, viewer, photos, language, documents.people, directory]);
+
+  const family = useMemo<FamilySuggestionsApi | undefined>(() => relatives.canSuggest || relatives.canDecide ? { ...relatives, targets: {
+    photos: isLoading || photoLoadError ? undefined : photos, documents: documents.loading || documents.loadError ? undefined : documents.documents, people: tree.shown?.people, directory: treeDirectory,
+  } } : undefined, [relatives.suggestions, relatives.canSuggest, relatives.canDecide, isLoading, photoLoadError, photos, documents.loading, documents.loadError, documents.documents, tree.shown, treeDirectory]);
+  // The review only gets to photos that exist.
+  const orphaned = family?.canDecide && family.targets.photos ? family.waiting('photo').filter(item => !photosById.has(item.targetId)) : [];
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
   const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
 
-  // People filter shortcuts from the family tree, seen from its starting person; members are filter options.
+  // People filter shortcuts from the family tree, seen from the person who is signed in; members are filter options.
   const familyGroups = useMemo(() => {
     if (!familyTree) return [];
-    const { groups, spouseGender } = getFamilyGroups(familyTree);
+    const { groups, spouseGender } = getFamilyGroups(viewedFrom(familyTree, viewer));
     const labels = {
       all: t.familyGroupAll, mother: t.familyGroupMother, father: t.familyGroupFather, own: t.familyGroupOwn,
       spouse: spouseGender === 'female' ? t.familyGroupWife : spouseGender === 'male' ? t.familyGroupHusband : t.familyGroupPartner,
     };
     return groups.map(group => ({ label: labels[group.key], members: group.members.map(idKey) }));
-  }, [familyTree, t]);
+  }, [familyTree, viewer, t]);
 
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -838,7 +904,7 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -886,20 +952,20 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: can.edit && storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
   // Edits that failed to save exist only on this page.
-  useUnsavedInput(Object.values(photoSaveErrors).some(Boolean));
+  useUnsavedInput(Object.values(photoSaveErrors).includes(true)); // a refused one was taken back
 
   // The other pages' code comes once the gallery is up, so opening them does not wait for it.
   const archiveShown = !isLoading && !archiveBlocked;
   useEffect(() => {
     if (!archiveShown) return;
     const timer = setTimeout(() => {
-      const preload = () => { FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
+      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
       if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
     }, 1500);
     return () => clearTimeout(timer);
@@ -920,7 +986,7 @@ const App: React.FC = () => {
       <p>{archiveProblem ? t.archiveNotOpened : t.photosLoadFailed}</p>
       {archiveProblem && <p className="text-sm text-ink-soft">{t.archiveHelp[archiveProblem]}</p>}
       {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
-      <button type="button" onClick={loadData} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
+      <button type="button" onClick={() => void loadData()} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
       {archiveProblem && <button type="button" onClick={() => setShowSettings(true)} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}
     </div>
   );
@@ -930,6 +996,7 @@ const App: React.FC = () => {
     peopleLabels: (photo: Photo) => directory.onPhoto(photo).map(directory.label), showPlaces: storageService.getSettings().showPlaces !== false,
   };
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
+  const upload = can.edit ? () => setViewMode('upload') : undefined;
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
       className={`flex h-10 items-center gap-2 rounded border px-3 text-sm font-semibold lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
@@ -964,8 +1031,8 @@ const App: React.FC = () => {
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
-            <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
-              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
+            {can.edit && <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
+              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />}
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
@@ -992,6 +1059,7 @@ const App: React.FC = () => {
             {uploadErrors.map((message, index) => <p key={index}>{message}</p>)}
           </div>
         )}
+        {saveRefused && <p role="alert" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">{t.noPermission}</p>}
         {/* Drive Reconnection Alert */}
         {fsNeeded && (
             <div className="bg-amber-900/20 border border-amber-700/50 rounded-xl p-6 text-center mb-8 flex flex-col items-center gap-4">
@@ -1020,9 +1088,7 @@ const App: React.FC = () => {
                     {cloudGate === 'denied' && cloudEmail && <p className="mt-2 text-sm text-slate-300">{t.signedInAs} {cloudEmail}</p>}
                 </div>
                 {cloudGate === 'signin' ? (
-                  <button type="button" onClick={handleSignIn} className="flex items-center gap-2 rounded-lg bg-sepia-700 px-6 py-2 font-medium text-on-oxblood shadow-lg transition-colors hover:bg-sepia-600">
-                    <LogIn size={18} aria-hidden="true" />{t.signInButton}
-                  </button>
+                  <SignInGate language={language} config={storageService.cloudConfig()} link={signInLink} onGoogle={handleSignIn} onLink={loadData} />
                 ) : (
                   <button type="button" onClick={handleSignOut} className="flex items-center gap-2 rounded-lg bg-slate-700 px-6 py-2 font-medium text-white transition-colors hover:bg-slate-600">
                     <LogOut size={18} aria-hidden="true" />{t.signOut}
@@ -1036,15 +1102,15 @@ const App: React.FC = () => {
           !archiveBlocked && (treeLoadError ? (
             <div role="alert" className="rounded-xl border border-red-800 bg-red-950/30 p-6 space-y-4">
               <p>{t.treeLoadFailed}</p>
-              <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
+              <button type="button" onClick={() => void loadData()} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
-            <FamilyTree tree={tree.shown} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
+            <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
-          !archiveBlocked && <DocumentsView api={documents} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
+          !archiveBlocked && <DocumentsView api={documents} can={can} family={family} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
             filters={documentFilters} onFiltersChange={setDocumentFilters} isEditing={isEditing} onEditingChange={setIsEditing} navigationEdge={navigationEdge} language={language} />
-        ) : viewMode === 'upload' ? (
+        ) : viewMode === 'upload' && can.edit ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div className="text-center space-y-2">
               <h1 className="text-3xl font-bold text-white">{t.uploadTitle}</h1>
@@ -1077,13 +1143,14 @@ const App: React.FC = () => {
                   <Pencil size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden lg:inline">{t.seriesEdit}</span>
                 </button>}
                 <div className="hidden sm:block">{selectButton}</div>
-                {!galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {!archiveBlocked && <FamilySuggestionsButton family={family} suggestions={orphaned} language={language} />}
+                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={setIsEditing} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')}
+              isEditing={isEditing} onEditingChange={can.edit ? setIsEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload}
               sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
 
             <div className="pt-6 sm:pt-8">
@@ -1100,9 +1167,9 @@ const App: React.FC = () => {
                     {hasFilters(filters) && <button type="button" onClick={() => handleFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]">
                       <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />{t.resetFilters}
                     </button>}
-                    <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
+                    {upload && <button type="button" onClick={upload} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
                       <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{t.uploadSome}
-                    </button>
+                    </button>}
                 </div>
             ) : (
               <SeriesDrag enabled={groupSeries && isEditing && !dropWork?.saving && bulkResult?.state !== 'undoing'} photos={photos} selection={selection} series={allSeries} language={language} onDrop={dropPhotos}
@@ -1189,15 +1256,19 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? directory : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 
       {/* Viewing / Editing Modals */}
       {selectedPhoto && (
-          <>
+          // An editor that could not be loaded says so on top of the page.
+          <div className="[&>[role=alert]]:fixed [&>[role=alert]]:inset-x-0 [&>[role=alert]]:top-[var(--header-height)] [&>[role=alert]]:z-50 [&>[role=alert]]:mx-auto [&>[role=alert]]:max-w-xl">
             {editorOpen ? (
                 <PhotoEditor
+                    can={can}
+                    family={family}
+                    suggested={suggested}
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
                     language={language}
@@ -1215,7 +1286,7 @@ const App: React.FC = () => {
                     jobsOpen={showJobs}
                     onSimilarityJobChange={setSimilarityJob}
                     directory={directory}
-                    saveError={photoSaveErrors[selectedPhoto.id] ? t.photoSaveFailed : null}
+                    saveError={{ refused: t.noPermission, true: t.photoSaveFailed }[String(photoSaveErrors[selectedPhoto.id])]}
                     navigation={navigation}
                     onView={() => setIsEditing(false)}
                     showFaceTags={showFaceTags}
@@ -1237,10 +1308,11 @@ const App: React.FC = () => {
                     directory={directory}
                     language={language}
                     onClose={() => setSelectedPhoto(null)}
-                    onEdit={() => { setPresenting(false); setIsEditing(true); }}
+                    onEdit={can.edit ? () => { setPresenting(false); setIsEditing(true); } : undefined}
+                    action={family?.canSuggest ? (photo, onOpen) => <SuggestButton key={photo.id} family={family} kind="photo" targetId={photo.id} language={language} onOpen={onOpen} className="hover:text-on-plate" /> : undefined}
                 />
             )}
-          </>
+          </div>
       )}
       {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
         waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}

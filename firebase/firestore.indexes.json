@@ -1,0 +1,11 @@
+{
+  "indexes": [
+    { "collectionGroup": "history", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "kind", "order": "ASCENDING" }, { "fieldPath": "at", "order": "DESCENDING" }] },
+    { "collectionGroup": "history", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "targets", "arrayConfig": "CONTAINS" }, { "fieldPath": "kind", "order": "ASCENDING" }, { "fieldPath": "at", "order": "DESCENDING" }] },
+    { "collectionGroup": "history", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "by", "order": "ASCENDING" }, { "fieldPath": "kind", "order": "ASCENDING" }, { "fieldPath": "at", "order": "DESCENDING" }] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "history", "fieldPath": "record", "indexes": [] },
+    { "collectionGroup": "history", "fieldPath": "changes", "indexes": [] }
+  ]
+}

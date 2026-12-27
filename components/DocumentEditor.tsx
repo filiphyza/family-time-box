@@ -12,6 +12,10 @@ import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
+import type { Permissions } from '../utils/roles';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { HistoryButton } from './HistoryButton';
+import { FamilySuggestionList } from './lazyDialogs';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
@@ -26,6 +30,9 @@ import { PageOrganizer } from './PageOrganizer';
 interface DocumentEditorProps {
   document: ArchiveDocument;
   api: DocumentsApi;
+  can: Permissions;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   directory: PeopleDirectory;
   locations: string[];
   language: Language;
@@ -38,7 +45,7 @@ interface DocumentEditorProps {
   onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
 }
 
-export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
+export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, family, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
   const t = translations[language];
   const d = documentTranslations[language];
   const id = useId();
@@ -206,13 +213,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             {api.saveErrors[document.id]?.waiting && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.notSaved}</p>}
             {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
 
+            {family && <FamilySuggestionList family={family} suggestions={family.waiting('document', document.id)} language={language} />}
+
             <div className="space-y-2">
               <label htmlFor={`${id}-name`} className={labelClass}>{d.name}</label>
               <input id={`${id}-name`} type="text" value={document.name || ''} onChange={event => update({ name: event.target.value })} placeholder={d.namePlaceholder} autoComplete="off" className={`${inputClass} px-3 py-2`} />
             </div>
 
             <EditorSection title={d.pages}>
-              <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}
+              <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={can.remove ? removePage : undefined} onAdd={addPages}
                 adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored || rotating} language={language} />
             </EditorSection>
 
@@ -259,7 +268,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </EditorSection>
 
             <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
-              <RotateButtons language={language} onRotate={turns => { void rotate(turns); }} busy={rotating && rotation.pageId === page.id} failed={rotation?.state === 'failed' && rotation.pageId === page.id} disabled={working || isDeleting} />
+              {can.remove && <RotateButtons language={language} onRotate={turns => { void rotate(turns); }} busy={rotating && rotation.pageId === page.id} failed={rotation?.state === 'failed' && rotation.pageId === page.id} disabled={working || isDeleting} />}
               <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets })} disabled={pageRestoring || removingRestored || rotating}
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
@@ -281,13 +290,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
               {removal?.pageId === page.id && removal.done && !page.restoredUrl && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.removeRestoredDone}</p>}
             </EditorSection>
 
-            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+            <HistoryButton family={family} owner={can.managePeople} target={`document:${document.id}`} language={language} className="mt-6" />
+
+            {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button type="button" onClick={remove} disabled={isDeleting || working}
                 className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50">
                 {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}{isDeleting ? d.deleting : d.delete}
               </button>
               {working && <p className="text-xs text-ink-soft">{d.waitForWork}</p>}
-            </div>
+            </div>}
           </div>
         </fieldset>
       </div>

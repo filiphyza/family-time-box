@@ -6,6 +6,8 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import { useEscapeKey } from '../hooks/useOverlay';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { SuggestButton } from './FamilySuggestions';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { DocumentPages } from './DocumentPages';
 import { UnconfirmedBadge } from './Unconfirmed';
@@ -17,12 +19,14 @@ interface DocumentViewerProps {
   pageId: string;
   onPageChange: (pageId: string) => void;
   onClose: () => void;
-  onEdit: () => void;
+  onEdit?: () => void;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   navigation: PhotoNavigationProps;
   restoringIds: ReadonlySet<string>;
 }
 
-export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, directory, language, pageId, onPageChange, onClose, onEdit, navigation, restoringIds }) => {
+export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, directory, language, pageId, onPageChange, onClose, onEdit, family, navigation, restoringIds }) => {
   const t = translations[language];
   const d = documentTranslations[language];
   const name = document.name?.trim();
@@ -47,7 +51,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
       <PhotoNavigation {...navigation} />
       <div className="mx-auto flex h-full w-full max-w-[1500px] flex-col gap-3 p-3 md:gap-4 md:px-20 md:py-6">
         <div className="flex shrink-0 justify-end gap-3">
-          <button type="button" onClick={onEdit} className={`${button} px-4 text-sm font-medium`}><Edit3 size={16} aria-hidden="true" />{d.edit}</button>
+          {onEdit && <button type="button" onClick={onEdit} className={`${button} px-4 text-sm font-medium`}><Edit3 size={16} aria-hidden="true" />{d.edit}</button>}
           <button type="button" onClick={onClose} aria-label={t.close} className={`${button} w-10`}><X size={20} aria-hidden="true" /></button>
         </div>
         {/* Both parts stay on screen: the pages scroll on their own, and so do long details. */}
@@ -69,6 +73,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
               {people(d.from(document.senders.length), document.senders)}{people(d.to, document.recipients)}
             </div>}
             <p className={`border-t border-hairline pt-4 ${document.description ? 'whitespace-pre-line font-serif text-lg leading-relaxed text-ink' : 'text-sm italic text-ink-soft'}`}>{document.description || d.noDescription}</p>
+            <SuggestButton family={family} kind="document" targetId={document.id} language={language} className="-ml-3 text-ink-soft" />
           </aside>
         </div>
       </div>

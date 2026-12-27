@@ -12,7 +12,7 @@ export const personError = (error: unknown, language: Language) => {
   return code && t.treeErrors[code] || t.treeSaveFailed;
 };
 
-interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; onSave: (details: FamilyTreePersonDetails) => Promise<void> }
+interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; /** Missing for someone who may only look. */ onSave?: (details: FamilyTreePersonDetails) => Promise<void> }
 export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameInfo, language, disabled, onEditing, onSave }) => {
   const t = translations[language];
   const descriptionHelpId = useId();
@@ -52,7 +52,7 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
     setMaidenName(person.maidenName || ''); setInheritMaidenName(person.maidenName === undefined);
     setBirth(partialDateDraft(person.birthDate)); setDeath(partialDateDraft(person.deathDate)); setLiving(Boolean(person.living)); setError(null); setEditing(true);
   };
-  if (!editing) return <div className="ft-person-edit-section">
+  if (!editing || !onSave) return <div className="ft-person-edit-section">
     {(person.birthDate || person.deathDate || person.living || person.descriptionName || savedLocations.length > 0) && <dl className="ft-life-dates">
       {person.descriptionName && <div><dt>{t.treeDescriptionName}</dt><dd>{person.descriptionName}</dd></div>}
       {savedLocations.length > 0 && <div><dt>{t.treeLocations}</dt><dd><ul className="ft-location-list">{savedLocations.map(location => <li key={location}>{location}</li>)}</ul></dd></div>}
@@ -60,7 +60,7 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
       {person.deathDate && <div><dt>{t.treeDeathDate}</dt><dd>{formatPartialDate(person.deathDate, language)}</dd></div>}
       {person.living && <div><dt>{t.treeDeathDate}</dt><dd>{t.treeLiving}</dd></div>}
     </dl>}
-    <button ref={editButton} type="button" className="ft-action" onClick={open} disabled={disabled}><Pencil size={15} />{t.treeEditPerson}</button>
+    {onSave && <button ref={editButton} type="button" className="ft-action" onClick={open} disabled={disabled}><Pencil size={15} />{t.treeEditPerson}</button>}
   </div>;
 
   return <form className="ft-person-form" aria-label={t.treeEditPerson} onKeyDown={event => {

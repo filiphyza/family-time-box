@@ -39,6 +39,8 @@ export const openDocument = async page => {
   await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   const editor = page.getByRole('dialog', { name: 'Document details', exact: true });
-  if (!await editor.isVisible()) await page.getByRole('dialog', { name: 'Document viewer', exact: true }).getByRole('button', { name: 'Edit', exact: true }).click();
+  const viewer = page.getByRole('dialog', { name: 'Document viewer', exact: true });
+  await editor.or(viewer).waitFor();
+  if (await viewer.isVisible()) await viewer.getByRole('button', { name: 'Edit', exact: true }).click();
   return editor;
 };

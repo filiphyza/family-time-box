@@ -3,11 +3,13 @@ import { Check, ChevronRight, X } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import type { ReviewItem } from '../utils/photoReview';
 import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
 import { faceCenter } from '../utils/recognizedFaces';
 import { AiSuggestionBadge } from './AiSuggestionBadge';
 import { FaceCutout } from './FaceCutout';
+import { FamilySuggestionList } from './lazyDialogs';
 import { UnconfirmedBadge } from './Unconfirmed';
 
 interface ReviewPanelProps {
@@ -16,6 +18,8 @@ interface ReviewPanelProps {
   scope: string; // what the review is narrowed to; empty when it covers everything
   otherItems: number; // details waiting on this photo that this review leaves out
   directory: PeopleDirectory;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   language: Language;
   othersLeft: number; // photos still waiting, besides this one
   onConfirm: (item: ReviewItem) => void;
@@ -25,9 +29,10 @@ interface ReviewPanelProps {
 }
 
 /** Review mode: what waits for confirmation on this photo, and the way to the next one. */
-export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, otherItems, directory, language, othersLeft, onConfirm, onReject, onNext, onDone }) => {
+export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting, family, scope, otherItems, directory, language, othersLeft, onConfirm, onReject, onNext, onDone }) => {
   const t = translations[language];
-  const describe = (item: ReviewItem) => item.field === 'person' ? { label: t.people, value: directory.label(item.person) }
+  const items = waiting.filter(item => item.field !== 'suggestion'), suggestions = waiting.flatMap(item => item.field === 'suggestion' ? item.suggestion : []);
+  const describe = (item: Exclude<ReviewItem, { field: 'suggestion' }>) => item.field === 'person' ? { label: t.people, value: directory.label(item.person) }
     : item.field === 'face' ? { label: t.reviewFace, value: directory.label({ key: choiceKey(item.person), name: item.person.name }) }
     : item.field === 'dateOfPhoto' ? { label: t.dateTaken, value: formatPartialDate(photo.dateOfPhoto, language) }
     : item.field === 'location' ? { label: t.location, value: photo.location || '' }
@@ -35,9 +40,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, o
   return <section aria-label={t.review} className="space-y-3 rounded border border-edge bg-paper p-3">
     <div className="flex items-baseline justify-between gap-2">
       <h3 className="font-display text-lg italic text-ink">{t.review}</h3>
-      <p role="status" className="text-xs tabular-nums text-ink-soft">{t.reviewPhotosLeft}: {othersLeft + (items.length ? 1 : 0)}</p>
+      <p role="status" className="text-xs tabular-nums text-ink-soft">{t.reviewPhotosLeft}: {othersLeft + (waiting.length ? 1 : 0)}</p>
     </div>
     {scope && <p className="text-xs font-semibold text-ink">{scope}</p>}
+    {family && suggestions.length > 0 && <FamilySuggestionList family={family} suggestions={suggestions} language={language} />}
     {items.length ? <>
       <p className="text-xs text-ink-soft">{t.reviewHelp}</p>
       <ul className="divide-y divide-hairline">
@@ -62,10 +68,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items, scope, o
           </li>;
         })}
       </ul>
-    </> : <p className="text-sm text-ink">{scope ? (othersLeft ? t.reviewChosenDone : t.reviewAllChosenDone) : othersLeft ? t.reviewPhotoDone : t.reviewAllDone}</p>}
+    </> : !waiting.length && <p className="text-sm text-ink">{scope ? (othersLeft ? t.reviewChosenDone : t.reviewAllChosenDone) : othersLeft ? t.reviewPhotoDone : t.reviewAllDone}</p>}
     {otherItems > 0 && <p className="text-xs text-ink-soft">{t.reviewOtherItems}: <span className="tabular-nums">{otherItems}</span></p>}
     {othersLeft > 0 ? <button type="button" onClick={onNext} className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover">
-      {items.length ? t.reviewSkip : t.reviewNext}<ChevronRight size={16} aria-hidden="true" />
-    </button> : !items.length && <button type="button" onClick={onDone} className="flex min-h-[40px] w-full items-center justify-center rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover">{t.reviewFinish}</button>}
+      {waiting.length ? t.reviewSkip : t.reviewNext}<ChevronRight size={16} aria-hidden="true" />
+    </button> : !waiting.length && <button type="button" onClick={onDone} className="flex min-h-[40px] w-full items-center justify-center rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover">{t.reviewFinish}</button>}
   </section>;
 };

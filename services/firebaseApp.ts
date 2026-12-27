@@ -50,6 +50,8 @@ let restored: Auth | undefined;
 /** Who is signed in now, also when another tab changed it. Only looks: starting the sign-in here would change what Firestore keeps for whom. */
 export const signedInUser = (): string | undefined => restored?.currentUser?.uid;
 
+export const signedInEmail = (): string | undefined => restored?.currentUser?.email || undefined;
+
 /** Resolves once Firebase has restored any persisted session (null when signed out). */
 export const currentFirebaseUser = (config: FirebaseConfig): Promise<User | null> => {
   const auth = restored = getAuth(firebaseAppFor(config));
@@ -61,6 +63,12 @@ export const currentFirebaseUser = (config: FirebaseConfig): Promise<User | null
 /** Calls back when another tab signs in someone else. Returns the function that stops it. */
 export const onOtherUser = (config: FirebaseConfig, uid: string, callback: () => void): (() => void) =>
   onAuthStateChanged(getAuth(firebaseAppFor(config)), user => { if (user && user.uid !== uid) callback(); });
+
+/** Whether the page was opened from a sign-in email. */
+export const isSignInLink = (href: string): boolean => {
+  const { searchParams } = new URL(href);
+  return searchParams.get('mode') === 'signIn' && searchParams.has('oobCode');
+};
 
 export const signInWithGoogle = async (config: FirebaseConfig): Promise<User> => {
   const provider = new GoogleAuthProvider();

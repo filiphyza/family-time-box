@@ -1,6 +1,6 @@
 
 import React, { useReducer, useState } from 'react';
-import { X, Globe, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
+import { X, Globe, History, Users, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
 import { DEFAULT_SLIDE_SECONDS } from './Slideshow';
 import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
@@ -72,16 +72,26 @@ const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave
   </div>;
 };
 
+import type { FamilyTreePerson } from '../types';
+import type { PeopleDirectory } from '../utils/personDirectory';
+import type { Permissions } from '../utils/roles';
+import { HistoryList, PeopleSettings } from './lazyDialogs';
+
 interface SettingsModalProps {
+  can: Permissions;
+  /** Who can be given access; only for the owner of a hosted archive. */
+  family?: { people: FamilyTreePerson[]; directory: PeopleDirectory };
+  /** Whom the change history names; without it there is none to show. */
+  historyOf?: PeopleDirectory;
   language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentLanguage, onLanguageChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, historyOf, language: currentLanguage, onLanguageChange, onClose }) => {
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
-  const [activeTab, setActiveTab] = useState<'general' | 'storage'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'people' | 'history' | 'storage'>('general');
   const [theme, setTheme] = useState<ThemeChoice>(getThemeChoice());
   const chooseTheme = (choice: ThemeChoice) => { setThemeChoice(choice); setTheme(choice); };
   const [settings, setSettings] = useState<AppSettings>(storageService.getSettings());
@@ -197,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-slate-800 px-6 shrink-0">
+        <div className="flex shrink-0 flex-wrap border-b border-slate-800 px-2 sm:px-6">
             <button 
                 onClick={() => setActiveTab('general')}
                 className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'general' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
@@ -205,20 +215,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
                 <Globe size={16} />
                 {t.general}
             </button>
-            <button 
+            {family && <button
+                onClick={() => setActiveTab('people')}
+                className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'people' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
+            >
+                <Users size={16} />
+                {t.people}
+            </button>}
+            {historyOf && <button
+                onClick={() => setActiveTab('history')}
+                className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'history' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
+            >
+                <History size={16} />
+                {t.changeHistory}
+            </button>}
+            {can.edit && <button 
                 onClick={() => setActiveTab('storage')}
                 className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'storage' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
             >
                 <Database size={16} />
                 {t.storage}
-            </button>
+            </button>}
         </div>
 
         <div className="p-6 space-y-6 overflow-y-auto">
           
+          {activeTab === 'people' && family && <PeopleSettings {...family} language={currentLanguage} />}
+          {activeTab === 'history' && historyOf && <HistoryList directory={historyOf} owner={can.managePeople} language={currentLanguage} />}
           {activeTab === 'general' && (
               <div className="space-y-6">
-                <fieldset className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/40 p-4">
+                {can.edit && <fieldset className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/40 p-4">
                   <legend className="px-1 text-sm font-semibold text-slate-100">{ai.settingsTitle}</legend>
                   <p className="text-xs leading-relaxed text-slate-400">{ai.settingsHelp}</p>
                   {(['manual', 'automatic'] as const).map(mode => <label key={mode} className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${(settings.suggestionMode || 'manual') === mode ? 'border-violet-500 bg-violet-950/30' : 'border-slate-700 bg-slate-900'}`}>
@@ -233,12 +259,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
                   </label>)}
                   <p className="text-xs leading-relaxed text-violet-200">{ai.automaticReview}</p>
                   <p className="text-xs leading-relaxed text-slate-400">{ai.backgroundHelp}</p>
-                </fieldset>
-                <section className="space-y-3" aria-labelledby="ai-services-title">
+                </fieldset>}
+                {can.edit && <section className="space-y-3" aria-labelledby="ai-services-title">
                     <p id="ai-services-title" className="flex items-center gap-2 font-medium text-slate-300">
                         <Cpu size={18} className="text-sepia-400" aria-hidden="true" />
                         {t.apiStatusLabel}
                     </p>
+                    {!can.managePeople ? <p className="text-sm text-slate-400">{t.aiOwnerOnly}</p> : <>
                     {aiSaveFailed && <p role="alert" className="text-sm text-oxblood">{t.keyShareFailed}</p>}
 
                     <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/40 p-4">
@@ -277,7 +304,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
                           <p className={`text-sm ${apiKeyPresent ? 'text-slate-400' : 'text-red-400'}`}>{apiKeyPresent ? t.captionsUseGeminiKey : t.captionsNeedGeminiKey}</p>
                         ) : geminiKeyField}
                     </div>
-                </section>
+                    </>}
+                </section>}
 
                 <div className="space-y-2">
                     <label htmlFor="slide-seconds" className="block font-medium text-slate-300">{t.slideSecondsLabel}</label>
@@ -287,6 +315,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
                     <p className="text-xs leading-relaxed text-slate-400">{t.slideSecondsHelp}</p>
                 </div>
 
+                {can.edit && <>
                 <label className="flex min-h-[44px] cursor-pointer items-start gap-3">
                     <input type="checkbox" checked={settings.showPlaces !== false} aria-describedby="show-places-help"
                       onChange={event => { const showPlaces = event.target.checked; setSettings(current => ({ ...current, showPlaces })); }}
@@ -306,6 +335,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ language: currentL
                       <span id="group-series-help" className="block text-xs leading-relaxed text-slate-400">{t.groupSeriesHelp}</span>
                     </span>
                 </label>
+                </>}
 
                 <fieldset className="space-y-3">
                     <legend className="mb-3 flex items-center gap-2 font-medium text-slate-300">

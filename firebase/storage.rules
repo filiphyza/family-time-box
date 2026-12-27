@@ -1,29 +1,47 @@
 rules_version = '2';
 
-// Image files follow the same allowlist as firestore.rules (Firestore document access/allowlist).
+// Image files follow the same roles as firestore.rules (Firestore records members/{address}).
 service firebase.storage {
   match /b/{bucket}/o {
-    function isFamily() {
-      return request.auth != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email.lower()
-          in firestore.get(/databases/(default)/documents/access/allowlist).data.emails;
+    function role() {
+      return firestore.get(/databases/(default)/documents/members/$(request.auth.token.email.lower())).data.role;
+    }
+    function hasRole(roles) {
+      return request.auth != null && request.auth.token.email_verified == true && role() in roles;
+    }
+    // Images only, up to 60 MB each.
+    function isImage() {
+      return request.resource.size < 60 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // What was scanned cannot be made again: only the owner replaces or deletes it. A photo's is "original…", a page's
+    // "<page>_original…" or, once it was turned, "original…".
+    function mayReplace(file) {
+      return hasRole(['owner']) || hasRole(['editor']) && !file.matches('(.*_)?original.*');
+    }
+    // Uploading over a file counts as "create" as well; `resource` is then the file that is there.
+    function mayUpload(file) {
+      return isImage() && (resource == null && hasRole(['editor', 'owner']) || mayReplace(file));
     }
 
     match /photos/{photoId}/{file=**} {
-      allow read, delete: if isFamily();
-      // Images only, up to 60 MB each.
-      allow create, update: if isFamily()
-        && request.resource.size < 60 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+      allow read: if hasRole(['relative', 'editor', 'owner']);
+    }
+    match /photos/{photoId}/{file} {
+      allow create: if mayUpload(file);
+      allow update: if mayReplace(file) && isImage();
+      allow delete: if mayReplace(file);
     }
 
     // Scanned pages of documents.
     match /documents/{documentId}/{file=**} {
-      allow read, delete: if isFamily();
-      allow create, update: if isFamily()
-        && request.resource.size < 60 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+      allow read: if hasRole(['relative', 'editor', 'owner']);
+    }
+    match /documents/{documentId}/{file} {
+      allow create: if mayUpload(file);
+      allow update: if mayReplace(file) && isImage();
+      allow delete: if mayReplace(file);
     }
   }
 }

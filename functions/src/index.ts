@@ -1,7 +1,7 @@
 // Family Time Box photo analysis on the server: face signatures, scene fingerprints and automatic
 // suggestions are computed when a photo is added or changed, and caught up daily, without the app open.
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onRequest } from 'firebase-functions/v2/https';
@@ -9,6 +9,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { createRemoteApp } from '../../mcp/src/remote/app';
 import { analyzePhoto, applyPendingSuggestions, loadIndexedPhoto, pendingPhotoIds, worthARun } from './archive';
 import { analyzeImage } from './browser';
+import { catchUp, recordChange } from './history';
 
 initializeApp();
 const db = getFirestore();
@@ -41,8 +42,25 @@ export const analyzeArchive = onSchedule({ ...machine, schedule: 'every day 03:1
   console.log(`Daily analysis: ${analysed} of ${ids.length} waiting photo(s) analysed; suggestions applied to ${applied}.`);
 });
 
+// The change history (see history.ts): every save and deletion of what the family can change. A failed run is repeated.
+const recording = (document: string) => onDocumentWritten({ region, memory: '256MiB', document, timeoutSeconds: 120, maxInstances: 5, retry: true }, async event => {
+  if (!event.data) return;
+  const { before, after } = event.data;
+  await recordChange(db, event.document, before.data(), after.data(), after.updateTime ?? Timestamp.fromDate(new Date(event.time)));
+});
+export const historyOfPhotos = recording('photos/{id}');
+export const historyOfDocuments = recording('documents/{id}');
+export const historyOfArchive = recording('archive/{id}');
+export const historyOfMembers = recording('members/{id}');
+export const historyOfSuggestions = recording('suggestions/{id}');
+
+export const checkHistory = onSchedule({ region, memory: '512MiB', schedule: 'every day 02:41', timeZone: 'Europe/Bratislava', timeoutSeconds: 540, maxInstances: 1, retryCount: 1 }, async () => {
+  const added = await catchUp(db);
+  console.log(`Change history: ${added} missed change(s) added.`);
+});
+
 // The Family Time Box connector for Claude (claude.ai custom connector), with OAuth sign-in through
-// Google and the family allowlist. See mcp/README.md, "Hosted connector". Its address is the
+// Google and the member records. See mcp/README.md, "Hosted connector". Its address is the
 // function's run.app URL plus /mcp; discovery documents live at the root of that address.
 const connectorApps = new Map<string, ReturnType<typeof createRemoteApp>>();
 const connectorFor = (base: string) => {

@@ -1,0 +1,153 @@
+import { test, expect } from '@playwright/test';
+import { addressOf, archive, letter, openCloudApp, photo } from './cloud-app.mjs';
+
+const DAY = 24 * 3600_000, START = Date.UTC(2026, 10, 1, 12);
+const entry = (at, extra) => ({ kind: 'photo', targetId: 'one', label: 'Garden', targets: [`${extra.kind || 'photo'}:${extra.targetId || 'one'}`], action: 'changed', at: START + at * DAY, by: addressOf('eva'), byPersonId: 'cousin', via: 'app', changes: [], record: {}, ...extra });
+const change = (field, before, after) => ({ field, ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }) });
+const HISTORY = {
+  h1: entry(1, { action: 'start', by: null, byPersonId: undefined, via: 'script', record: { description: 'Garden', dateOfPhoto: '1950' } }),
+  h2: entry(2, { changes: [change('dateOfPhoto', '1950', '1953')] }),
+  h3: entry(3, { via: 'claude', by: addressOf('jan'), byPersonId: undefined, changes: [change('location', undefined, 'Nitra')] }),
+  h4: entry(4, { via: 'server', by: null, byPersonId: undefined, changes: [change('people', [], ['Uncle Novák']), change('somethingNew', 1, 2)] }),
+  h5: entry(5, { kind: 'suggestion', targetId: 's1', label: '1953-05', targets: ['suggestion:s1', 'photo:one'], by: addressOf('anna'), byPersonId: 'me', changes: [change('status', 'waiting', 'confirmed')],
+    record: { id: 's1', kind: 'photo', targetId: 'one', field: 'date', value: '1953-05', by: addressOf('eva'), byPersonId: 'cousin', status: 'confirmed' } }),
+  h6: entry(6, { targetId: 'gone', label: 'Old house', action: 'deleted', by: addressOf('anna'), byPersonId: 'me', record: { description: 'Old house', dateOfPhoto: '1931' } }),
+  h7: entry(7, { kind: 'member', targetId: addressOf('jan'), label: addressOf('jan'), by: addressOf('anna'), byPersonId: 'me', changes: [change('role', 'relative', 'editor')] }),
+  h8: entry(8, { kind: 'settings', targetId: 'settings', label: 'settings', by: addressOf('anna'), byPersonId: 'me', changes: [change('ai.keys.gemini', 'set', 'set')] }),
+  h9: entry(9, { kind: 'family', targetId: 'f3', label: 'Uncle Novák, Cousin Novák', targets: ['family:f3', 'person:uncle', 'person:cousin'], changes: [change('childIds', [], ['cousin'])] }),
+  h10: entry(10, { kind: 'document', targetId: 'letter', label: 'Letter', changes: [change('description', '', 'Word '.repeat(100))] }),
+};
+const clean = records => JSON.parse(JSON.stringify(records));
+const data = (history = HISTORY, extra = {}) => archive({ photos: { one: photo('one', { description: 'Garden', dateOfPhoto: '1953' }) }, documents: { letter: letter('letter') }, history: clean(history), ...extra });
+const list = page => page.getByRole('list', { name: 'Changes', exact: true });
+const items = page => list(page).locator(':scope > li');
+const openPhotoHistory = async page => {
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).check();
+  await page.locator('.rk-gallery img').first().click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+};
+const openAll = async page => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Configuration', exact: true }).getByRole('button', { name: 'Change history', exact: true }).click();
+};
+
+test('a photo shows who changed what, and when, newest first', async ({ page }) => {
+  await openCloudApp(page, { data: data(), role: 'editor' });
+  await openPhotoHistory(page);
+  await expect(items(page)).toHaveCount(5);
+  await expect(items(page).nth(0)).toContainText('Suggested by Cousin Novák (? - ?), confirmed by Me Novák (? - ?)');
+  await expect(items(page).nth(0)).toContainText('Date: May 1953');
+  await expect(items(page).nth(1)).toContainText('Automatically');
+  await expect(items(page).nth(1)).toContainText('People: nothing → Uncle Novák');
+  await expect(items(page).nth(1)).toContainText('somethingNew: 1 → 2'); // a field without a name of its own
+  await expect(items(page).nth(2)).toContainText(addressOf('jan'));
+  await expect(items(page).nth(2)).toContainText('with Claude');
+  await expect(items(page).nth(2)).toContainText('Place: nothing → Nitra');
+  await expect(items(page).nth(3)).toContainText('Cousin Novák (? - ?)');
+  await expect(items(page).nth(3)).toContainText('Date: 1950 → 1953');
+  await expect(items(page).nth(3)).toContainText('3 November 2026');
+  await expect(items(page).nth(4)).toContainText('How it was when the history began');
+});
+
+test('a document and a person have theirs', async ({ page }) => {
+  await openCloudApp(page, { data: data(), role: 'editor' });
+  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.locator('[data-person-id="uncle"], .ft-node').filter({ hasText: 'Uncle' }).first().click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(items(page)).toHaveCount(1);
+  await expect(items(page)).toContainText('Children: nothing → Cousin Novák');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).check();
+  await page.locator('.doc-tile').click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(items(page)).toContainText('Description: nothing →');
+  const rest = items(page).getByText('Word '.repeat(100).trim());
+  await expect(rest).toBeHidden(); // long texts are folded
+  await items(page).getByText('Show all').click();
+  await expect(rest).toBeVisible();
+});
+
+test('the owner sees everything in Settings, also what is gone, people and keys', async ({ page }) => {
+  await openCloudApp(page, { data: data() });
+  await openAll(page);
+  await expect(items(page)).toHaveCount(10);
+  const gone = items(page).filter({ hasText: 'Old house' });
+  await expect(gone).toContainText('Photo');
+  await expect(gone).toContainText('Deleted');
+  await gone.getByText('Details', { exact: true }).click();
+  await expect(gone).toContainText('Date: 1931');
+  await expect(items(page).filter({ hasText: addressOf('jan') }).first()).toContainText('Role: Relative → Editor');
+  await expect(items(page).filter({ hasText: 'Gemini' })).toContainText('Key for Gemini: changed');
+  await page.getByRole('combobox', { name: 'What', exact: true }).selectOption({ label: 'People with access' });
+  await expect(items(page)).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'What', exact: true }).selectOption({ label: 'Photos' });
+  await page.getByRole('combobox', { name: 'Who', exact: true }).selectOption({ label: 'Me Novák (? - ?)' });
+  await expect(items(page)).toHaveCount(1);
+  await expect(items(page)).toContainText('Old house');
+});
+
+test('an editor is not shown people and settings', async ({ page }) => {
+  const { server } = await openCloudApp(page, { data: data(), role: 'editor' });
+  await openAll(page);
+  await expect(items(page)).toHaveCount(8);
+  await expect(page.getByRole('combobox', { name: 'What', exact: true }).getByRole('option', { name: 'People with access' })).toHaveCount(0);
+  const asked = server.sent.filter(text => text.includes('"collectionId":"history"'));
+  expect(asked.length).toBeGreaterThan(0);
+  for (const query of asked) { expect(query).toContain('"op":"IN"'); expect(query).not.toContain('"member"'); }
+});
+
+test('a relative finds no history anywhere', async ({ page }) => {
+  await openCloudApp(page, { data: data(), role: 'relative' });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Configuration', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /history/i })).toHaveCount(0);
+});
+
+test('more than 30 changes come in parts, also when many were saved at once', async ({ page }) => {
+  await openCloudApp(page, { data: data(Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`x${String(i).padStart(2, '0')}`, entry(Math.floor(i / 40), { label: `Photo ${i}`, targetId: `n${i}` })]))) });
+  await openAll(page);
+  const more = page.getByRole('button', { name: 'Show older', exact: true });
+  await expect(items(page)).toHaveCount(30);
+  await more.click();
+  await expect(items(page)).toHaveCount(60);
+  await more.click();
+  await expect(items(page)).toHaveCount(70);
+  await expect(more).toHaveCount(0);
+  expect(new Set(await items(page).evaluateAll(elements => elements.map(element => element.textContent.match(/Photo \d+/)[0]))).size).toBe(70);
+});
+
+test('without a connection it says so and can be tried again', async ({ page }) => {
+  const { server } = await openCloudApp(page, { data: data() });
+  await page.getByRole('switch', { name: 'Edit mode', exact: true }).check();
+  await page.locator('.rk-gallery img').first().click();
+  server.deniedLists = ['history'];
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The history could not be loaded.' })).toBeVisible();
+  server.deniedLists = [];
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(items(page)).toHaveCount(5);
+});
+
+test('something without changes says so; an archive in the browser has no history', async ({ page }) => {
+  await openCloudApp(page, { data: data({}) });
+  await openPhotoHistory(page);
+  await expect(page.getByText('No changes yet.', { exact: true })).toBeVisible();
+  await page.evaluate(() => localStorage.setItem('ancestry-lens-settings', JSON.stringify({ language: 'en', storageType: 'local' })));
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Change history', exact: true })).toHaveCount(0);
+});
+
+for (const width of [1280, 375]) test(`fits ${width} px in Slovak`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 800 });
+  await openCloudApp(page, { data: data(), language: 'sk' });
+  await page.getByRole('button', { name: 'Nastavenia', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Konfigurácia', exact: true });
+  await dialog.getByRole('button', { name: 'História zmien', exact: true }).click();
+  await expect(dialog.getByRole('list', { name: 'Zmeny', exact: true }).locator(':scope > li')).toHaveCount(10);
+  await expect(dialog).toContainText('Dátum: 1950 → 1953');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await dialog.evaluate(element => element.getBoundingClientRect().right - window.innerWidth)).toBeLessThanOrEqual(0);
+  expect(await dialog.getByRole('list', { name: 'Zmeny', exact: true }).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+});

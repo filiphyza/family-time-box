@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson, type QuarterTurns, type RestoredFrame } from '../types';
 import { shownFaceTags, toOriginal } from '../utils/restoredFrame';
 import { translations } from '../utils/translations';
+import { HistoryButton } from './HistoryButton';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
@@ -53,6 +54,9 @@ interface PhotoEditorProps {
   familyPeople: FamilyTreePerson[];
   recognition: ReturnType<typeof useBackgroundFaceRecognition>;
   onShowJobs: () => void;
+  family?: import('../hooks/useFamilySuggestions').FamilySuggestionsApi;
+  suggested: import('../utils/photoReview').SuggestedFor;
+  can: import('../utils/roles').Permissions;
   jobsOpen: boolean;
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
@@ -98,7 +102,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -376,11 +380,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
-  const waitingItems = reviewItems(photo, directory.index, recognized);
+  const waitingItems = reviewItems(photo, directory.index, recognized, suggested);
   const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
   const confirmReviewItem = (item: ReviewItem) => {
     if (item.source === 'ai') {
-      if (item.field === 'person') confirmAiName(item.person); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else confirmAiMetadata(item.field);
+      if (item.field === 'person') confirmAiName(item.person); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else if (item.field !== 'suggestion') confirmAiMetadata(item.field);
     } else if (item.field === 'person') togglePersonUnconfirmed(item.person);
     else if (item.field === 'dateOfPhoto' || item.field === 'location') setUnconfirmed(item.field === 'dateOfPhoto' ? 'date' : 'location', false);
   };
@@ -607,7 +611,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             {removeResult === 'done' && !photo.restoredUrl && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.removeEnhancedSuccess}</p>}
 
-            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} scope={reviewScope(reviewTypes, language)} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
+            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} family={family} scope={reviewScope(reviewTypes, language, Boolean(suggested))} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
               othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
 
             {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
@@ -753,7 +757,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
             </div>
 
             <EditorSection title={t.sectionImage}>
-              <RotateButtons language={language} onRotate={turns => { void handleRotate(turns); }} busy={rotation === 'running'} failed={rotation === 'failed'} disabled={isRestoring || isAnalyzing} hint={t.rotateHint} />
+              {can.remove && <RotateButtons language={language} onRotate={turns => { void handleRotate(turns); }} busy={rotation === 'running'} failed={rotation === 'failed'} disabled={isRestoring || isAnalyzing} hint={t.rotateHint} />}
                  <button 
                     onClick={handleRestore}
                     disabled={isRestoring}
@@ -787,7 +791,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               <p className="text-xs text-slate-400">{t.removeEnhancedHint}</p>
             </div>}
 
-            <div className="space-y-2">
+            {can.remove && <div className="space-y-2">
               <input
                 ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
                 aria-label={t.replaceOriginal} className="hidden" disabled={isRestoring || isAnalyzing}
@@ -807,10 +811,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               </button>
               <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
               {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
-            </div>
+            </div>}
             </EditorSection>
 
-            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+            <HistoryButton family={family} owner={can.managePeople} target={`photo:${photo.id}`} language={language} className="mt-6" />
+
+            {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button
                 type="button" onClick={handleDelete} disabled={isDeleting || isRestoring || isAnalyzing}
                 className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50"
@@ -819,7 +825,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 {isDeleting ? t.deletingPhoto : t.deletePhoto}
               </button>
               {(isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
-            </div>
+            </div>}
         </div>
         </fieldset>
       </div>

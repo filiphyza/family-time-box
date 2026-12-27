@@ -13,6 +13,7 @@ export type PickedPerson = PersonChoice & { createNew?: boolean };
 interface PersonPickerProps {
   people: PersonRef[]; // in the order to offer them
   excludedKeys?: string[]; // person keys
+  treeOnly?: boolean; // only people in the family tree, and nobody new
   allowNamesake?: boolean; // offer a new person with a name that is already in the family tree
   language: Language;
   onSelect: (person: PickedPerson) => void;
@@ -25,13 +26,14 @@ interface PersonPickerProps {
   allAddedText?: string; // shown when nobody is left to choose
 }
 
-export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down', multiple = false, addedText, allAddedText }) => {
+export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, treeOnly = false, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down', multiple = false, addedText, allAddedText }) => {
   const t = translations[language];
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const people = treeOnly ? everyone.filter(person => person.personId) : everyone;
   const name = normalizePersonName(query);
   const key = personNameKey(name);
   useUnsavedInput(Boolean(name));
@@ -45,7 +47,8 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
   const matches = searchMatcher(name);
   const options: { key: string; label: string; person: PickedPerson }[] = available.filter(person => matches(person.search))
     .map(person => ({ key: person.key, label: person.label, person: { name: person.name, ...(person.personId ? { personId: person.personId } : {}) } }));
-  if (name && !known.some(isExact)) options.push({ key: 'create', label: `${t.createPerson}: ${name}`, person: { name } });
+  if (treeOnly) { /* nobody can be added */ }
+  else if (name && !known.some(isExact)) options.push({ key: 'create', label: `${t.createPerson}: ${name}`, person: { name } });
   else if (name && allowNamesake && treeNames.has(key)) options.push({ key: 'create', label: `${t.createNamesake}: ${name}`, person: { name, createNew: true } });
   const highlightedIndex = Math.min(activeIndex, options.length - 1);
 
@@ -64,7 +67,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people, excludedKeys
       onSubmit={event => {
         event.preventDefault(); event.stopPropagation();
         // Several people with the typed name: the list stays open to pick one of them.
-        if (name && !alreadySelected && exact.length < 2) choose(exact.length ? { name: exact[0].name, personId: exact[0].personId } : { name });
+        if (name && !alreadySelected && exact.length < 2 && (exact.length || !treeOnly)) choose(exact.length ? { name: exact[0].name, personId: exact[0].personId } : { name });
         else { input.current?.focus(); setOpen(true); }
       }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}

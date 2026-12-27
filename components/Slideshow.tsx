@@ -8,6 +8,7 @@ import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
+import { modalDialogOpen } from '../hooks/useOverlay';
 import { UnconfirmedBadge } from './Unconfirmed';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 
@@ -34,7 +35,9 @@ interface SlideshowProps {
   photoId: string; // the one on screen
   onPhotoChange: (photo: Photo) => void;
   autoPlay: boolean; // Play starts it running; a photo opened for viewing is the same screen, standing still
-  onEdit: () => void;
+  onEdit?: () => void;
+  /** Something to do with the photo, below its caption. `onOpen` stops the show. */
+  action?: (photo: Photo, onOpen: () => void) => React.ReactNode;
   language: Language;
   seconds?: number; // time on each photo (Settings › Slideshow)
   onClose: () => void;
@@ -51,7 +54,7 @@ const shuffledFrom = (ids: string[], first: string) => {
 };
 
 /** Full-screen photos of the filtered gallery (Rieky Plate): for viewing at one's own pace, or playing on by themselves. */
-export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoChange, autoPlay, onEdit, directory, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
+export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoChange, autoPlay, onEdit, action, directory, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
   const t = translations[language];
   const [shuffled, setShuffled] = useState<string[] | null>(null); // photo ids; null keeps the gallery's order
   const byId = new Map<string, Photo>(photos.map(item => [item.id, item]));
@@ -166,7 +169,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
   // Back (TV remote, Android, browser) closes the slideshow: it has its own history entry.
   const leave = useRef(onClose);
   const leavingToEdit = useRef(false);
-  leave.current = leavingToEdit.current ? onEdit : onClose;
+  leave.current = leavingToEdit.current && onEdit || onClose;
   useEffect(() => {
     if (!history.state?.ftbSlideshow) history.pushState({ ...history.state, ftbSlideshow: true }, '');
     const onPop = () => leave.current();
@@ -177,7 +180,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
     if (history.state?.ftbSlideshow) history.back(); // popstate then closes
     else leave.current();
   };
-  const edit = () => { leavingToEdit.current = true; leave.current = onEdit; close(); };
+  const edit = onEdit && (() => { leavingToEdit.current = true; leave.current = onEdit; close(); });
 
   // Remote control. On the photo: ← → previous/next, OK play/pause, ↓ or ↑ to the controls.
   // In the controls: ← → move between buttons, OK presses, ↑ or Back returns to the photo.
@@ -190,6 +193,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
   const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
   onKey.current = event => {
     wake();
+    if (modalDialogOpen()) return;
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const media = MEDIA_KEYS[event.key] || MEDIA_CODES[event.keyCode];
     const onButton = event.target instanceof HTMLButtonElement;
@@ -264,7 +268,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label={autoPlay ? t.slideshow : t.photoViewer} tabIndex={-1} onPointerMove={wake} onPointerDown={wake}
       className={`rk-plate fixed inset-0 outline-none [touch-action:pan-x_pan-y] z-50 flex flex-col bg-plate text-on-plate ${hidden ? 'cursor-none' : ''}`}>
       <div className={`absolute right-2 top-2 z-10 flex items-center sm:right-4 sm:top-4 sm:gap-2 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
-        <button type="button" onClick={edit} aria-label={t.enhanceEdit} title={t.enhanceEdit} className={control}><Edit3 size={20} strokeWidth={1.75} aria-hidden="true" /></button>
+        {edit && <button type="button" onClick={edit} aria-label={t.enhanceEdit} title={t.enhanceEdit} className={control}><Edit3 size={20} strokeWidth={1.75} aria-hidden="true" /></button>}
         <button type="button" onClick={close} aria-label={autoPlay ? t.closeSlideshow : t.close} title={autoPlay ? t.closeSlideshow : t.close} className={control}><X size={22} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
 
@@ -323,6 +327,8 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
           </p>
         )}
       </div>
+
+      {action && <div className={`flex shrink-0 justify-center pt-1 text-on-plate/80 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>{action(photo, () => setPlaying(false))}</div>}
 
       {/* Player bar: people and full screen on the outside, the transport in the middle, then the time on this photo as a progress bar */}
       <div className={`mx-auto w-full max-w-xl shrink-0 px-4 sm:px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>

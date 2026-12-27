@@ -10,7 +10,7 @@ import { FirestoreSource, IdTokenProvider } from './firestoreSource';
  * One-time sign-in. Serves a page on http://localhost (an authorized Firebase domain by default)
  * that signs in with Google through the Firebase web SDK, exactly like the app, and hands the
  * Firebase refresh token back to this process. The token is only saved after a test read proves
- * the account is on the family allowlist.
+ * the account has access to the family archive.
  */
 
 const PORT = Number(process.env.FTB_LOGIN_PORT || 4180);

@@ -174,7 +174,6 @@ test('an edit that cannot be saved says so and stays on the page until it is', a
   await page.reload();
   await page.getByRole('img', { name: 'Photo two', exact: true }).click();
   const description = page.getByRole('textbox', { name: 'Description', exact: true });
-  if (!await description.isVisible()) await page.getByRole('button', { name: /^Edit/ }).first().click();
   await page.evaluate(name => { window.archive.locked[name] = Infinity; }, PHOTOS);
   await description.fill('Typed meanwhile');
   await description.blur();

@@ -24,6 +24,10 @@ It writes the same fields the app writes:
 If the original cannot be read or analysed, it records `serverAnalysis` (the error and the number of attempts).
 After 3 failed attempts on the same original, it leaves the photo to the app.
 
+Five small functions (`historyOfPhotos`, `historyOfDocuments`, `historyOfArchive`, `historyOfMembers`,
+`historyOfSuggestions`) write the change history whenever something is saved, and `checkHistory` adds what they missed,
+daily at 02:41. See "Change history" in `FIREBASE_HOSTING.md`; the archive has no history without them.
+
 The same codebase also contains `mcp`, the hosted connector for Claude. Its setup is in `mcp/README.md` ("Hosted
 connector"). Deploying everything also deploys it; once its sign-in is set up, deploy it on its own with `--only functions:analysis:mcp`.
 
@@ -82,5 +86,6 @@ from FIREBASE_HOSTING.md.
 - **Logs:** Firebase console → *Functions* → *Logs* ("Analysed photo …", "Daily analysis: …").
 - **Test locally** (needs Java and the Firebase CLI): `npm run test:functions`. It runs both functions against
   the Firestore and Functions emulators with a public test portrait.
+  `npm run test:history-triggers` does the same for the change history alone and also runs in CI.
 - **Turn off:** `npx firebase-tools functions:delete analyzeNewPhoto analyzeArchive --project <projectId>`.
   The app keeps analysing in the browser as before.

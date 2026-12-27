@@ -1,18 +1,23 @@
 import type { Photo } from '../types';
 import { isAiMetadata, isAiPerson } from '../components/AiSuggestionBadge';
 import { isUnconfirmedPerson, resolvePhotoPeople, type PeopleIndex, type PhotoPerson } from './personDirectory';
+import type { FamilySuggestion } from './familySuggestions';
 import type { FaceSuggester, RecognizedFace } from './recognizedFaces';
 
-/** Something on a photo that waits for a yes: a pending AI suggestion, or a detail the family marked as unconfirmed. */
-export type ReviewItem = { source: 'ai' | 'family' } & (
+/** The waiting suggestions of relatives for a photo; undefined where there are no relatives. */
+export type SuggestedFor = ((photo: Photo) => FamilySuggestion[]) | undefined;
+
+/** Something on a photo that waits for a yes: a relative's or an AI's suggestion, or a detail the family marked as unconfirmed. */
+export type ReviewItem = { source: 'relative' | 'ai' | 'family' } & (
+  | { field: 'suggestion'; suggestion: FamilySuggestion }
   | { field: 'dateOfPhoto' | 'location' | 'description' }
   | { field: 'person'; person: PhotoPerson }
   | ({ field: 'face' } & RecognizedFace) // looks like someone, but has no tag
 );
 
 /** Marks without a value, or for someone no longer on the photo, are left out: there is nothing to confirm. */
-export const reviewItems = (photo: Photo, index: PeopleIndex, recognized: FaceSuggester): ReviewItem[] => {
-  const items: ReviewItem[] = [];
+export const reviewItems = (photo: Photo, index: PeopleIndex, recognized: FaceSuggester, suggested: SuggestedFor): ReviewItem[] => {
+  const items: ReviewItem[] = (suggested?.(photo) ?? []).map(suggestion => ({ field: 'suggestion', source: 'relative', suggestion }));
   for (const field of ['dateOfPhoto', 'location'] as const) {
     if (isAiMetadata(photo, field)) items.push({ field, source: 'ai' });
     else if (photo[field]?.trim() && photo.unconfirmed?.[field === 'dateOfPhoto' ? 'date' : 'location']) items.push({ field, source: 'family' });
@@ -28,16 +33,17 @@ export const reviewItems = (photo: Photo, index: PeopleIndex, recognized: FaceSu
 
 /** What can be reviewed on its own. The family's marks have no description. */
 export const REVIEW_TYPES = {
+  relative: ['relative:suggestion'],
   ai: ['ai:dateOfPhoto', 'ai:location', 'ai:person', 'ai:face', 'ai:description'],
   family: ['family:dateOfPhoto', 'family:location', 'family:person'],
 } as const;
 export type ReviewSource = keyof typeof REVIEW_TYPES;
 export type ReviewType = typeof REVIEW_TYPES[ReviewSource][number];
-export const ALL_REVIEW_TYPES: readonly ReviewType[] = [...REVIEW_TYPES.ai, ...REVIEW_TYPES.family];
+export const ALL_REVIEW_TYPES: readonly ReviewType[] = [...REVIEW_TYPES.relative, ...REVIEW_TYPES.ai, ...REVIEW_TYPES.family];
 export const reviewType = (item: ReviewItem) => `${item.source}:${item.field}` as ReviewType;
 
-export const needsReview = (photo: Photo, index: PeopleIndex, types: readonly ReviewType[], recognized: FaceSuggester) =>
-  reviewItems(photo, index, recognized).some(item => types.includes(reviewType(item)));
+export const needsReview = (photo: Photo, index: PeopleIndex, types: readonly ReviewType[], recognized: FaceSuggester, suggested: SuggestedFor) =>
+  reviewItems(photo, index, recognized, suggested).some(item => types.includes(reviewType(item)));
 
 // The choice is kept per device. What is left out is stored, so a type added later is reviewed.
 const STORAGE_KEY = 'ftb-review-left-out-2';

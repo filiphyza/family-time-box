@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 // One-off: copy a folder archive (ancestry_db.json + ancestry_family_tree.json + images/) into
-// the Firebase project used by the hosted app, set the family allowlist, and allow the hosted
-// site to fetch images (bucket CORS).
+// the Firebase project used by the hosted app, and allow the hosted site to fetch images (bucket CORS).
+// Who may see it is set afterwards with scripts/set-members.mjs, as everyone is linked to a person in the tree.
 //
 // Runs with a service-account key, which bypasses security rules. Keep that key out of the repo.
 //
-//   node scripts/upload-archive-to-firebase.mjs --key <service-account.json> --allow a@gmail.com,b@gmail.com
+//   node scripts/upload-archive-to-firebase.mjs --key <service-account.json>
 //   ...same command plus --apply to actually write.
 //
 // Options:
 //   --archive <dir>   archive root (default ../images, i.e. E:\Photos\images)
 //   --key <file>      service-account JSON (or set GOOGLE_APPLICATION_CREDENTIALS)
 //   --bucket <name>   Storage bucket (default <projectId>.firebasestorage.app)
-//   --allow <emails>  comma-separated Google accounts to add to access/allowlist
 //   --origin <url>    extra site origin allowed to fetch images (repeatable)
 //   --apply           write; without it this is a dry run
 //
@@ -39,7 +38,8 @@ if (!keyFile || !fs.existsSync(keyFile)) {
 const serviceAccount = JSON.parse(fs.readFileSync(keyFile, 'utf8'));
 const projectId = serviceAccount.project_id;
 const bucketName = option('bucket') || `${projectId}.firebasestorage.app`;
-const allow = (option('allow') || '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+if (args.includes('--allow')) { console.error('--allow is gone. Upload the archive first, then name the members with scripts/set-members.mjs.'); process.exit(1); }
+const signature = { changedBy: 'server', changedVia: 'script' }; // for the change history
 const origins = ['https://filiphyza.github.io', 'http://127.0.0.1:3000', 'http://localhost:3000', ...options('origin')];
 
 const dbPath = path.join(archive, 'ancestry_db.json');
@@ -65,7 +65,6 @@ for (const photo of photos) for (const [field] of kinds) {
 }
 console.log(`Project ${projectId}, bucket ${bucketName}`);
 console.log(`Archive ${archive}: ${photos.length} photos, ${(bytes / 1024 / 1024).toFixed(0)} MB of images, family tree: ${tree ? `${tree.people?.length ?? 0} people` : 'none'}`);
-console.log(`Allowlist additions: ${allow.length ? allow.join(', ') : '(none)'}`);
 if (missing.length) {
   console.error(`${missing.length} referenced files are missing; nothing was uploaded:\n  ${missing.slice(0, 20).join('\n  ')}`);
   process.exit(1);
@@ -85,11 +84,6 @@ if (!bucketExists) {
 
 await bucket.setCorsConfiguration([{ origin: origins, method: ['GET', 'HEAD'], responseHeader: ['Content-Type'], maxAgeSeconds: 3600 }]);
 console.log(`Bucket CORS allows: ${origins.join(', ')}`);
-
-if (allow.length) {
-  await db.doc('access/allowlist').set({ emails: FieldValue.arrayUnion(...allow) }, { merge: true });
-  console.log('Allowlist updated.');
-}
 
 const downloadUrl = (objectPath, token) =>
   `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
@@ -126,7 +120,7 @@ const worker = async () => {
         if (photo[field]) record[field] = await uploadFile(path.join(archive, photo[field]), `photos/${photo.id}/${kind}`);
       }
       const batch = db.batch();
-      batch.set(db.doc(`photos/${photo.id}`), record);
+      batch.set(db.doc(`photos/${photo.id}`), { ...record, ...signature });
       batch.set(db.doc(`photoIndexes/${photo.id}`), {
         ...(faceRecognition ? { faceRecognition } : {}), ...(similarityIndex ? { similarityIndex } : {}), updatedAt: FieldValue.serverTimestamp(),
       });
@@ -140,7 +134,7 @@ const worker = async () => {
 await Promise.all(Array.from({ length: 4 }, worker));
 
 if (tree) {
-  await db.doc('archive/familyTree').set(tree);
+  await db.doc('archive/familyTree').set({ ...tree, ...signature });
   console.log('Family tree saved.');
 }
 if (failures.length) {

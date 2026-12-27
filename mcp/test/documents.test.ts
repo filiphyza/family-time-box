@@ -178,7 +178,7 @@ describe('tools on the hosted archive', () => {
 
   it('names an existing document, touching nothing else, with a backup', async () => {
     expect((await call('update_document', { documentId: 'd2', name: 'Občiansky preukaz' })).data).toMatchObject({ saved: true, changed: ['name'] });
-    expect(get('documents/d2')).toEqual({ ...old, name: 'Občiansky preukaz' });
+    expect(get('documents/d2')).toEqual({ ...old, name: 'Občiansky preukaz', changedBy: 'someone@example.com', changedVia: 'claude' });
     expect((await call('search_documents', { text: 'preukaz' })).data.total).toBe(1);
     const backups = path.join(dir, 'home', 'backups');
     expect(await readFile(path.join(backups, (await readdir(backups))[0]), 'utf8')).toContain('"target":"documents/d2"');

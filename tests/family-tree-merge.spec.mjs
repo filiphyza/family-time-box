@@ -869,6 +869,7 @@ test.describe('in the app, in the cloud', () => {
     await archive.fill({ tree: { rootId: null, people: [], families: [] } });
     await one.reload();
     await openTree(one);
+    await one.locator('.ft-start-picker input').first().waitFor(); // it has read the empty tree
     await load(two, archive.stored);
     await act(two, 'add', 'Gita Stará', { type: 'self' });
     await one.locator('.ft-start-picker input').first().fill('Hugo Starý');

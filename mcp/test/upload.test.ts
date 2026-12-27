@@ -132,7 +132,7 @@ describe('upload_photos tool', () => {
       id, fileName: 'img901.jpg', uploadDate: expect.any(Number),
       originalUrl: `https://firebasestorage.googleapis.com/v0/b/demo.firebasestorage.app/o/${encodeURIComponent(`photos/${id}/original`)}?alt=media&token=tok`,
       description: '', people: [], tags: [], faceTags: [], dateOfPhoto: '', isRestoring: false,
-      autoSuggestions: { faces: true, metadata: true },
+      autoSuggestions: { faces: true, metadata: true }, changedBy: 'someone@example.com', changedVia: 'claude',
     });
     expect(objects.get(`photos/${data.results[1].photoId}/original`)).toEqual({ contentType: 'image/png', size: PNG_1x1.length });
   });

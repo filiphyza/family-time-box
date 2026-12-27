@@ -2,7 +2,7 @@
  * API keys and provider choices for the AI services.
  *
  * In the cloud archive they are shared: stored with the archive (Firestore `archive/settings`,
- * readable only by the signed-in accounts on the allowlist) and loaded on every device. Without a
+ * readable only by editors and the owner) and loaded on every device. Without a
  * cloud archive they stay in this browser. The hosted site itself has no built-in key, because
  * anything in its files is public; a local build may have one from .env.local.
  */

@@ -1,9 +1,10 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
+import { permissionsOf, type Role } from '../../../utils/roles';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
 import { toArchiveDocument } from '../documents';
-import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS } from '../firestoreSource';
+import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS, signedBy } from '../firestoreSource';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../../utils/photoIndexes';
 
 /** Audit trail of every change the hosted connector makes: who, what, and the record as it was. */
@@ -17,18 +18,26 @@ const toUpdate = (patch: FieldPatch) =>
 
 /**
  * The archive as the hosted endpoint sees it. The Admin SDK skips the security rules, so the
- * endpoint checks the allowlist itself before anything here runs (see oauth.ts). Writes are
+ * endpoint checks the member record itself before anything here runs (see oauth.ts), and a relative
+ * gets neither a writer nor the family's internal notes. Writes are
  * transactions: Firestore re-runs the plan if the record changed meanwhile, so a suggestion is
  * always checked against the record it is written to.
  */
 export class AdminSource implements ArchiveSource {
-  constructor(private readonly db: Firestore, private readonly actor: string) {}
+  readonly writer?: SuggestionWriter;
+  readonly refusal?: string;
+  private readonly edits: boolean;
+  constructor(private readonly db: Firestore, private readonly actor: string, role: Role) {
+    this.edits = permissionsOf(role).edit;
+    if (this.edits) this.writer = this.createWriter();
+    else this.refusal = 'This person can look at the archive but not change it. They propose corrections with “Suggest a correction” in the app, next to the photo, document or person.';
+  }
 
   get description() { return `hosted archive (signed in as ${this.actor})`; }
 
   async loadPhotos(): Promise<ArchivePhoto[]> {
     const [snapshot, indexes] = await Promise.all([
-      this.db.collection('photos').select(...PHOTO_FIELDS).get(),
+      this.db.collection('photos').select(...PHOTO_FIELDS.filter(field => this.edits || field !== 'notes')).get(),
       this.db.collection(PHOTO_INDEX_COLLECTION).select(...PHOTO_INDEX_FIELDS).get(),
     ]);
     const byId = new Map(indexes.docs.map(doc => [doc.id, doc.data()]));
@@ -36,7 +45,7 @@ export class AdminSource implements ArchiveSource {
   }
 
   async loadDocuments(): Promise<ArchiveDocument[]> {
-    return (await this.db.collection('documents').get()).docs.map(doc => toArchiveDocument({ id: doc.id, ...doc.data() }));
+    return (await this.db.collection('documents').get()).docs.map(doc => toArchiveDocument({ id: doc.id, ...doc.data(), ...(this.edits ? {} : { notes: undefined }) }));
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {
@@ -51,7 +60,7 @@ export class AdminSource implements ArchiveSource {
     return { at: FieldValue.serverTimestamp(), by: this.actor, target, fields, before: plain(before), after: plain(after) };
   }
 
-  readonly writer: SuggestionWriter = {
+  private readonly createWriter = (): SuggestionWriter => ({
     updatePhoto: (id, plan) => this.db.runTransaction(async tx => {
       const ref = this.db.collection('photos').doc(id);
       const [doc, index] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id))]);
@@ -59,7 +68,7 @@ export class AdminSource implements ArchiveSource {
       const photo = toArchivePhoto(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined));
       const patch = plan(photo);
       const { detectedFaces, detectedFaceCount, ...before } = photo;
-      tx.update(ref, toUpdate(patch));
+      tx.update(ref, { ...toUpdate(patch), ...signedBy(this.actor) });
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`photos/${id}`, Object.keys(patch), before, patch));
       return { before: photo, patch };
     }),
@@ -70,7 +79,7 @@ export class AdminSource implements ArchiveSource {
       if (!doc.exists) throw new Error(`No document with id "${id}".`);
       const before = toArchiveDocument({ id, ...doc.data() });
       const patch = plan(before);
-      tx.update(ref, toUpdate(patch));
+      tx.update(ref, { ...toUpdate(patch), ...signedBy(this.actor) });
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`documents/${id}`, Object.keys(patch), before, patch));
     }),
 
@@ -84,9 +93,9 @@ export class AdminSource implements ArchiveSource {
       const doc = await tx.get(ref);
       const current: FamilyTreeSuggestions = doc.exists ? validateTreeSuggestions(doc.data()) : emptyTreeSuggestions();
       const next = validateTreeSuggestions(plan(current));
-      tx.set(ref, plain(next));
+      tx.set(ref, { ...plain(next), ...signedBy(this.actor) });
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup('archive/treeSuggestions', ['suggestions'], current, { suggestions: next.suggestions }));
       return next;
     }),
-  };
+  });
 }

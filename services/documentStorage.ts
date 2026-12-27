@@ -5,6 +5,7 @@ import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
 import { sameValue } from '../utils/photoChanges';
 import { signedInUser } from './firebaseApp';
+import { deleteSigned, signature, unsigned } from './members';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
 /** A record before and after a change, both as the archive had them at that moment. */
@@ -369,7 +370,7 @@ export class CloudDocumentBackend implements DocumentBackend {
     const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
     // Offline, nothing on this device does not mean that the archive has none.
     if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError();
-    return docs.map(snapshot => snapshot.data() as ArchiveDocument);
+    return docs.map(snapshot => unsigned(snapshot.data()) as ArchiveDocument);
   }
   async imageUrl(reference: string) { return reference; }
   async putImage(documentId: string, name: string, image: Blob) {
@@ -377,9 +378,9 @@ export class CloudDocumentBackend implements DocumentBackend {
     await uploadBytes(file, image, { contentType: image.type });
     return getDownloadURL(file);
   }
-  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), record); }
+  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), { ...record, ...signature() }); }
   private fields(changes: Record<string, unknown>) {
-    return Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value]));
+    return { ...Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value])), ...signature() };
   }
 
   private reader?: string; // who the documents were loaded for; another tab can sign someone else in
@@ -410,7 +411,7 @@ export class CloudDocumentBackend implements DocumentBackend {
   async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument, maxAttempts = 5) {
     const reference = doc(this.db, 'documents', id);
     const written = await runTransaction(this.db, async transaction => {
-      const before = (await transaction.get(reference)).data() as ArchiveDocument;
+      const before = unsigned((await transaction.get(reference)).data()) as ArchiveDocument;
       const after = change(before);
       const changes = changedFields(before, after);
       if (Object.keys(changes).length) transaction.update(reference, this.fields(changes));
@@ -420,7 +421,10 @@ export class CloudDocumentBackend implements DocumentBackend {
     void getDocFromServer(reference).catch(() => {});
     return written;
   }
-  async deleteRecord(id: string) { await deleteDoc(doc(this.db, 'documents', id)); }
+  async deleteRecord(id: string) {
+    const record = doc(this.db, 'documents', id);
+    await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
+  }
   async deleteImages(documentId: string, references: string[] | 'all') {
     const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));
     await Promise.all(files.map(file => deleteObject(file)));

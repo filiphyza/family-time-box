@@ -68,6 +68,8 @@ const credentials: StoredCredentials = {
   refreshToken: 'r', email: 'someone@example.com', referer: 'http://localhost:4180/', savedAt: '',
 };
 
+const SIGNED = { changedBy: 'someone@example.com', changedVia: 'claude' };
+
 let home: string;
 let firestore: FakeFirestore;
 let client: Client;
@@ -119,7 +121,7 @@ describe('suggestion tools against Firestore', () => {
 
     const patch = firestore.requests.find(request => request.method === 'PATCH')!;
     const url = new URL(patch.url);
-    expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(['aiMetadata.dateOfPhoto', 'aiMetadata.description', 'dateOfPhoto', 'description']);
+    expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(['aiMetadata.dateOfPhoto', 'aiMetadata.description', 'changedBy', 'changedVia', 'dateOfPhoto', 'description']);
     expect(url.searchParams.get('currentDocument.updateTime')).toBeTruthy();
 
     const after = firestore.get('photos/p3')!;
@@ -164,12 +166,12 @@ describe('suggestion tools against Firestore', () => {
     const before = firestore.get('photos/p1')!;
     expect((await call('add_photo_notes', { photoId: 'p1', text: '  Album 3, strana 2 ' })).data).toEqual({ saved: true, photoId: 'p1', notes: 'Album 3, strana 2' });
     const patch = firestore.requests.find(request => request.method === 'PATCH')!;
-    expect(new URL(patch.url).searchParams.getAll('updateMask.fieldPaths')).toEqual(['notes']);
+    expect(new URL(patch.url).searchParams.getAll('updateMask.fieldPaths')).toEqual(['notes', 'changedBy', 'changedVia']);
     // Someone writes in the app between the connector's read and write: both texts are kept.
     let raced = false;
     firestore.beforePatch = path => { if (!raced) { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: 'Album 3, strana 2\n\nPísala babka' }); } };
     await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' });
-    expect(firestore.get('photos/p1')).toEqual({ ...before, notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo' });
+    expect(firestore.get('photos/p1')).toEqual({ ...before, notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo', ...SIGNED });
     const writes = firestore.requests.filter(request => request.method === 'PATCH').length;
     expect((await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' })).text).toContain('already contain');
     expect((await call('add_photo_notes', { photoId: 'p1', text: '   ' })).text).toContain('empty');
@@ -182,7 +184,7 @@ describe('suggestion tools against Firestore', () => {
     expect((await call('mark_photo_unconfirmed', { photoId: 'p4', date: true, people: ['jan'] })).data).toEqual({ saved: true, photoId: 'p4', marked: ['date', 'Ján Hyža'] });
     expect((await call('mark_photo_unconfirmed', { photoId: 'p4', date: true, location: true, people: ['teta maria', 'Ján Hyža'] })).data)
       .toMatchObject({ marked: ['place', 'Teta Mária'], alreadyMarked: ['date', 'Ján Hyža'] });
-    expect(firestore.get('photos/p4')).toEqual({ ...before, unconfirmed: { date: true, location: true, people: [{ name: 'Ján Hyža', personId: 'jan' }, { name: 'Teta Mária' }] } });
+    expect(firestore.get('photos/p4')).toEqual({ ...before, unconfirmed: { date: true, location: true, people: [{ name: 'Ján Hyža', personId: 'jan' }, { name: 'Teta Mária' }] }, ...SIGNED });
     expect((await call('get_photo', { photoId: 'p4' })).data.familyUnsureAbout).toEqual(['date', 'location', 'person: Ján Hyža', 'person: Teta Mária']);
   });
 
@@ -216,6 +218,19 @@ describe('suggestion tools against Firestore', () => {
 
     await call('withdraw_suggestion', { photoId: 'p3', faceTagId: saved.faceTagId });
     expect(firestore.get('photos/p3')).toMatchObject({ people: [], faceTags: [] });
+  });
+
+  it('signs every change with who is signed in, as the rules demand', async () => {
+    await call('suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' });
+    await call('suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' });
+    await call('suggest_relative', { person: 'Filip Hyža', relation: 'child', name: 'Adam Hyža' });
+    const patches = firestore.requests.filter(request => request.method === 'PATCH');
+    expect(patches).toHaveLength(3);
+    for (const { url, body } of patches) {
+      expect(new URL(url).searchParams.getAll('updateMask.fieldPaths')).toEqual(expect.arrayContaining(['changedBy', 'changedVia']));
+      expect(decodeFirestoreFields(body.fields)).toMatchObject(SIGNED);
+    }
+    expect(firestore.get('archive/treeSuggestions')!.suggestions).toHaveLength(2);
   });
 
   it('queues tree suggestions in their own document and leaves the tree alone', async () => {

@@ -1,37 +1,135 @@
 rules_version = '2';
 
-// Family Time Box: only signed-in Google accounts on the allowlist can see or change the archive.
-// The allowlist is the `emails` array (lowercase addresses) in the Firestore document
-// access/allowlist. Edit it in the Firebase console or with scripts/upload-archive-to-firebase.mjs.
+// Family Time Box: who may do what is in members/{address}, one record per person (see utils/roles.ts).
+//   relative  sees everything and may suggest corrections
+//   editor    adds and changes, but deletes nothing
+//   owner     also deletes, and manages people and AI keys. Only scripts/set-members.mjs makes an owner.
+// Every change is signed with `changedBy`, and what is about to be deleted with `deletingBy`: the history
+// (functions/src/history.ts) takes from there who it was. firebase/rules.test.ts goes through every case.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isFamily() {
-      return request.auth != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email.lower()
-          in get(/databases/$(database)/documents/access/allowlist).data.emails;
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function me() {
+      return request.auth.token.email.lower();
+    }
+    // Fails, and so allows nothing, for someone without a record.
+    function member() {
+      return get(/databases/$(database)/documents/members/$(me())).data;
+    }
+    function isMember() {
+      return signedIn() && member().role in ['relative', 'editor', 'owner'];
+    }
+    function isEditor() {
+      return signedIn() && member().role in ['editor', 'owner'];
+    }
+    function isOwner() {
+      return signedIn() && member().role == 'owner';
+    }
+    function signed() {
+      return request.resource.data.changedBy == me() && request.resource.data.changedVia in ['app', 'claude'];
+    }
+    function marked() {
+      return resource.data.deletingBy == me();
+    }
+    // Lists that only the owner may shorten.
+    function keeps(list) {
+      return request.resource.data.get(list, []).size() >= resource.data.get(list, []).size() || isOwner();
     }
 
     match /photos/{photoId} {
-      allow read, write: if isFamily();
+      allow read: if isMember();
+      allow create: if isEditor() && signed();
+      allow update: if isEditor() && signed()
+        && (request.resource.data.get('originalUrl', '') == resource.data.get('originalUrl', '') || isOwner());
+      allow delete: if isOwner() && marked();
     }
 
     // Search data (face signatures, scene fingerprints), one record per photo, kept apart so the
-    // gallery does not download it.
+    // gallery does not download it. Computed, so it is neither signed nor in the history.
     match /photoIndexes/{photoId} {
-      allow read, write: if isFamily();
+      allow read, create, update: if isEditor();
+      allow delete: if isOwner();
     }
 
     // Letters, IDs, magazines…: one record per document, with its pages in order.
     match /documents/{documentId} {
-      allow read, write: if isFamily();
+      allow read: if isMember();
+      allow create: if isEditor() && signed();
+      allow update: if isEditor() && signed() && keeps('pages');
+      allow delete: if isOwner() && marked();
     }
 
-    match /archive/{documentId} {
-      allow read, write: if isFamily();
+    match /archive/familyTree {
+      allow read: if isMember();
+      allow create: if isEditor() && signed();
+      allow update: if isEditor() && signed() && keeps('people');
+      allow delete: if isOwner();
+    }
+    // What the AI suggests for the tree.
+    match /archive/treeSuggestions {
+      allow read: if isEditor();
+      allow create, update: if isEditor() && signed();
+      allow delete: if isOwner();
+    }
+    // The paid AI keys. Editors use the AI from their browser, so they can read them.
+    match /archive/settings {
+      allow read: if isEditor();
+      allow create, update: if isOwner() && signed();
+      allow delete: if isOwner();
     }
 
-    // Nobody can read or change the allowlist from the app.
+    match /members/{address} {
+      function validMember() {
+        return request.resource.data.role in ['relative', 'editor']
+          && request.resource.data.personId is string && request.resource.data.personId.size() > 0;
+      }
+      // Also when there is no record, so that the app can tell "not invited" from "no connection".
+      allow get: if signedIn() && address == me() || isOwner();
+      allow list: if isOwner();
+      allow create: if isOwner() && signed() && validMember() && address == address.lower();
+      allow update: if isMember() && address == me()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt'])
+          && request.resource.data.lastSeenAt is number
+        || isOwner() && signed() && resource.data.role != 'owner' && validMember();
+      allow delete: if isOwner() && resource.data.role != 'owner' && marked();
+    }
+
+    // Corrections proposed by the family (utils/familySuggestions.ts). An editor applies them with a save of their own.
+    match /suggestions/{suggestionId} {
+      function validSuggestion() {
+        let suggestion = request.resource.data;
+        return suggestion.keys().hasAll(['id', 'kind', 'targetId', 'field', 'value', 'by', 'byPersonId', 'createdAt', 'status'])
+          && suggestion.keys().hasOnly(['id', 'kind', 'targetId', 'field', 'value', 'by', 'byPersonId', 'createdAt', 'status', 'personId', 'reason'])
+          && suggestion.id == suggestionId
+          && suggestion.kind in ['photo', 'document', 'person']
+          && suggestion.targetId is string && suggestion.targetId.size() <= 200
+          && suggestion.field in ['date', 'location', 'description', 'person', 'name', 'birthDate', 'deathDate', 'other']
+          && suggestion.value is string && suggestion.value.size() > 0 && suggestion.value.size() <= 2000
+          && suggestion.get('reason', '') is string && suggestion.get('reason', '').size() <= 500
+          && suggestion.get('personId', '') is string && suggestion.get('personId', '').size() <= 200
+          && suggestion.createdAt is number
+          && suggestion.status == 'waiting';
+      }
+      allow read: if isMember() && resource.data.by == me() || isEditor();
+      allow create: if isMember() && validSuggestion()
+        && request.resource.data.by == me() && request.resource.data.byPersonId == member().personId;
+      allow update: if isEditor()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedBy', 'decidedAt'])
+        && request.resource.data.status in ['confirmed', 'dismissed']
+        && request.resource.data.decidedBy == me() && request.resource.data.decidedAt is number;
+      allow delete: if isMember() && resource.data.by == me() && resource.data.status == 'waiting';
+    }
+
+    // Written by the server alone. Changes to people and settings are the owner's business.
+    match /history/{entryId} {
+      allow read: if isOwner()
+        || isEditor() && resource.data.kind in ['photo', 'document', 'person', 'family', 'treeSuggestion', 'suggestion'];
+      allow write: if false;
+    }
+
+    // The allowlist from before there were roles. Kept as it was, to be able to go back.
     match /access/{documentId} {
       allow read, write: if false;
     }

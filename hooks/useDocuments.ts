@@ -211,6 +211,13 @@ export const useDocuments = () => {
     flush(id);
   }, [get]);
 
+  /** Like `update`, for changes that are not typed: done when the archive has it, and fails while it does not. */
+  const updateStored = async (id: string, change: (document: ArchiveDocument) => ArchiveDocument): Promise<void> => {
+    update(id, change);
+    await saving.current.get(id);
+    if (!get(id) || holds.current.has(id)) throw new Error('The document is not saved.');
+  };
+
   /** Stores every readable page of the files, in file-name order, and hands each one over as it is ready. */
   const storePages = async (documentId: string, files: File[], onPage: (page: DocumentPage) => void): Promise<ImportFailure[]> => {
     const failures: ImportFailure[] = [];
@@ -319,6 +326,6 @@ export const useDocuments = () => {
   useEffect(() => anyLost ? holdUnsent() : undefined, [anyLost]);
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, create, addPages, saveResult, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, updateStored, create, addPages, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;

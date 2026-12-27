@@ -275,7 +275,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   const writerFor = async () => {
     const source = await archive();
     const writer = source.source.writer;
-    if (!writer) throw new Error('Changes can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
+    if (!writer) throw new Error(source.source.refusal ?? 'Changes can only be saved to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
     source.invalidate(); // Plan against fresh data.
     return { source, writer };
   };
@@ -440,7 +440,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   }, async () => {
     try {
       const source = await archive();
-      if (!source.source.writer) return json({ suggestions: [], note: 'Tree suggestions are only kept in the hosted archive.' });
+      if (!source.source.writer) return json({ suggestions: [], note: source.source.refusal ?? 'Tree suggestions are only kept in the hosted archive.' });
       const [tree, current] = await Promise.all([source.loadFamilyTree(), source.source.writer.loadTreeSuggestions()]);
       const projected = projectTree(tree, current.suggestions);
       return json({ suggestions: current.suggestions.map(suggestion => {
