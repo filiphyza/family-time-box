@@ -13,7 +13,7 @@ import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { PHONE_QUERY, TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useVisibleArea } from '../hooks/useVisibleArea';
 import { PhotoDateField } from './PhotoDateField';
-import { RESTORATION_PRESETS } from '../services/restorationPrompt';
+import { RESTORATION_PRESETS } from '../services/restorationOptions';
 import { FaceCutout } from './FaceCutout';
 import { faceCenter, mayBePerson, peopleById, rejectFace, rejectRemovedSuggestions, type FaceSuggester } from '../utils/recognizedFaces';
 import { withPhotoDetail } from '../utils/photoDetails';

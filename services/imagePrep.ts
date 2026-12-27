@@ -1,6 +1,8 @@
 // Re-encodes a photo for an AI provider: caps its long edge and converts formats the provider
 // does not accept. Outside a browser (tests, SSR) the image passes through unchanged.
 
+import { loadOnDemand } from '../utils/lazyLoad';
+
 export interface PreparedImage {
   mimeType: string;
   data: string;
@@ -40,6 +42,12 @@ export const prepareImage = async (
     bitmap.close();
   }
 };
+
+// Only a restoration needs it, so it is not part of the first download.
+const loadMeasure = loadOnDemand(() => import('../utils/monochrome'));
+/** Whether the photo is black and white, however yellowed. False when it is in color or unclear. */
+export const looksMonochrome = async (image: { mimeType: string; data: string }): Promise<boolean> =>
+  (await loadMeasure()).looksMonochrome(image);
 
 // Turns a photo clockwise by whole quarter turns on a canvas, before any AI sees it: exact,
 // lossless in geometry, and not something to leave to an image model.
