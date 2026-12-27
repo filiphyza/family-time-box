@@ -7,10 +7,14 @@ import { historyTranslations } from '../utils/historyTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { personLabel } from '../utils/people';
 import type { PeopleDirectory } from '../utils/personDirectory';
+import type { SuggestionTargets } from '../hooks/useFamilySuggestions';
+import type { SuggestionKind } from '../utils/familySuggestions';
+import { familySuggestionTranslations } from '../utils/familySuggestionTranslations';
+import { describeTarget } from './FamilySuggestionList';
 import { translations } from '../utils/translations';
 import { ModalDialog } from './ModalDialog';
 
-interface Props { language: Language; directory: PeopleDirectory; owner: boolean; /** Only what is about this, as "photo:<id>". */ target?: string }
+interface Props { language: Language; targets: SuggestionTargets; owner: boolean; /** Only what is about this, as "photo:<id>". */ target?: string }
 type Words = (typeof historyTranslations)['en'];
 
 const DATES = new Set(['dateOfPhoto', 'date', 'birthDate', 'deathDate']);
@@ -68,18 +72,22 @@ const Record_: React.FC<{ record: Record<string, unknown>; words: Describer }> =
   return lines.length ? <details><summary className="cursor-pointer text-ink-soft underline">{h.details}</summary><div className="space-y-1 pt-1">{lines.map(line => <Line key={line.label} {...line} showAll={h.showAll} />)}</div></details> : null;
 };
 
-const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: Language; named: boolean }> = ({ entry, words, language, named }) => {
+const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: Language; targets: SuggestionTargets; named: boolean }> = ({ entry, words, language, targets, named }) => {
   const { h, person, line } = words, { kind, action, by, byPersonId, via, at, changes, record, late } = entry;
   const who = person(byPersonId) ?? by ?? (via === 'server' ? h.automatic : via === 'script' ? h.script : h.unknown);
   const time = new Intl.DateTimeFormat(language === 'sk' ? 'sk-SK' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
   const suggestion = kind === 'suggestion';
   const suggestedBy = suggestion ? person(record.byPersonId) ?? String(record.by ?? h.unknown) : '';
+  const about = () => {
+    const of = record.kind as SuggestionKind, { known, exists, title } = describeTarget(of, String(record.targetId), targets, language);
+    return `${h.kinds[of]}${exists ? `: ${title}` : known ? `: ${familySuggestionTranslations[language].gone}` : ''}`;
+  };
   const title = !suggestion ? h.actions[action] : action === 'deleted' ? h.takenBack : (record.status === 'confirmed' || record.status === 'dismissed' ? h.decided[record.status] : h.suggested).replace('{by}', suggestedBy).replace('{who}', who);
   const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
     : changes.flatMap((change, index) => { const shown = line(change); return shown && !changes.slice(0, index).some(other => line(other)?.label === shown.label) ? [shown] : []; });
   return <li className="space-y-1 py-3 text-sm text-ink">
     <p className="text-xs text-ink-soft"><time dateTime={new Date(at).toISOString()}>{time}</time>{!suggestion && <> · <span className="font-semibold text-ink">{who}</span></>}{via === 'claude' && ` · ${h.withClaude}`}{late && ` · ${h.late}`}</p>
-    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
+    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
     {(suggestion || action !== 'changed') && <p>{title}</p>}
     {lines.map(item => <Line key={item.label} {...item} showAll={h.showAll} />)}
     {!suggestion && (action === 'deleted' || action === 'start' || action === 'created') && <Record_ record={record} words={words} />}
@@ -87,8 +95,8 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
 };
 
 /** Changes, newest first. Without a `target` everything, with a choice of who and what. */
-export const HistoryList: React.FC<Props> = ({ language, directory, owner, target }) => {
-  const words = describer(language, directory), { h, person } = words, t = translations[language];
+export const HistoryList: React.FC<Props> = ({ language, targets, owner, target }) => {
+  const words = describer(language, targets.directory), { h, person } = words, t = translations[language];
   const [entries, setEntries] = useState<StoredHistoryEntry[]>([]);
   const [state, setState] = useState<'loading' | 'failed' | 'more' | 'done'>('loading');
   const [filter, setFilter] = useState<HistoryFilter>({ target });
@@ -118,7 +126,7 @@ export const HistoryList: React.FC<Props> = ({ language, directory, owner, targe
       <label className="space-y-1 text-sm text-ink"><span>{h.what}</span><select aria-label={h.what} value={filter.kind ?? ''} onChange={event => setFilter({ ...filter, kind: (event.target.value || undefined) as HistoryKind | undefined })} className={select}>
         <option value="">{h.everything}</option>{(owner ? OWNER_HISTORY : EDITOR_HISTORY).map(kind => <option key={kind} value={kind}>{h.kindFilter[kind]}</option>)}</select></label>
     </div>}
-    {entries.length > 0 && <ul aria-label={h.list} className="divide-y divide-hairline border-y border-hairline">{entries.map(entry => <Entry key={entry.id} entry={entry} words={words} language={language} named={!target} />)}</ul>}
+    {entries.length > 0 && <ul aria-label={h.list} className="divide-y divide-hairline border-y border-hairline">{entries.map(entry => <Entry key={entry.id} entry={entry} words={words} language={language} targets={targets} named={!target} />)}</ul>}
     {state === 'loading' && <p role="status" className="text-sm text-ink-soft">{h.loading}</p>}
     {state === 'failed' && <div role="alert" className="space-y-3 border-l-[3px] border-oxblood bg-vellum p-4 text-sm text-ink"><p>{h.loadFailed}</p><button type="button" onClick={() => void load(entries.at(-1))} className={button}>{t.treeRetry}</button></div>}
     {state === 'done' && !entries.length && <p role="status" className="text-sm text-ink">{h.empty}</p>}

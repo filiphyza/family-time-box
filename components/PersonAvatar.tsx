@@ -5,7 +5,7 @@ import { personLabel, personNameKey } from '../utils/people';
 import { shownFaceTags } from '../utils/restoredFrame';
 import { displaySource, hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
-import { saveRefusal } from '../utils/familyTree';
+import { saveProblem } from '../utils/saveProblem';
 
 const initials = (name: string) => name.split(' ').map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
 
@@ -79,7 +79,7 @@ export const PersonAvatarPicker: React.FC<PickerProps> = ({ person, photos, lang
     setSaving(true);
     setError(null);
     try { await onSelect(photoId, photoId ? crop : undefined); }
-    catch (cause) { const refusal = saveRefusal(cause); setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed); }
+    catch (cause) { setError(saveProblem(cause, language, t.treeSaveFailed)); }
     finally { lock.current = false; setSaving(false); }
   };
 

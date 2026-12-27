@@ -4,12 +4,13 @@ import type { FamilyTreePerson, Language } from '../types';
 import { getPersonLocations, type FamilyTreePersonDetails } from '../utils/familyTree';
 import { partialDateDraft, serializePartialDate, formatPartialDate, type PartialDateDraft, type DatePrecision } from '../utils/partialDates';
 import { getPersonNameParts, personLabel, type MaidenNameInfo } from '../utils/people';
+import { saveProblem } from '../utils/saveProblem';
 import { translations } from '../utils/translations';
 
 export const personError = (error: unknown, language: Language) => {
   const t = translations[language];
   const code = (error as { code?: keyof typeof t.treeErrors })?.code;
-  return code && t.treeErrors[code] || t.treeSaveFailed;
+  return code && t.treeErrors[code] || saveProblem(error, language, t.treeSaveFailed);
 };
 
 interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; /** Missing for someone who may only look. */ onSave?: (details: FamilyTreePersonDetails) => Promise<void> }

@@ -4,6 +4,7 @@ import { ArchiveNotOpenError, storageService } from '../services/storageService'
 import { ArchiveFileLostError } from '../services/archiveFolder';
 import { AiResultUnused, archiveLoaded } from '../services/aiRequests';
 import { isPermissionDenied } from '../services/firebaseApp';
+import { isRefused } from '../services/members';
 import { prepareDocumentPages } from '../utils/imageUpload';
 import { applyDocumentEdit, documentEdit, lostChange, withListsOf, type LostChange } from '../utils/documentChanges';
 import { documentRelinker } from '../utils/personDirectory';
@@ -18,9 +19,9 @@ export interface ImportFailure { fileName: string; reason: 'unreadable' | 'full'
 
 /**
  * What is wrong with the edits of a document. `failed`: they are on this page only, until a later save. `waiting`: they
- * are saved as soon as the archive answers.
+ * are saved as soon as the archive answers. `refused`: the user may not make them, or not any more.
  */
-export interface SaveProblems { failed?: boolean; waiting?: boolean }
+export interface SaveProblems { failed?: boolean; waiting?: boolean; refused?: boolean }
 /** An edit that was given up; the pages and people are shown as stored again. */
 export interface LostEdit extends LostChange { key: string; documentId: string; name: string }
 export const documentTitle = (document: ArchiveDocument): string => document.name?.trim() || document.description.trim().slice(0, 80) || document.pages[0]?.fileName || '';
@@ -52,6 +53,7 @@ export const useDocuments = () => {
   /** Edits of lists that were sent, but nobody knows whether they arrived. `seen` is the stored record they were made in. */
   const uncertain = useRef(new Map<string, { document: ArchiveDocument; seen: ArchiveDocument }>());
   const holds = useRef(new Map<string, () => void>()); // for every document whose edits are not all in the archive
+  const failures = useRef(new Map<string, unknown>()); // why the last save did not go through
   const busyLoading = useRef(false);
   const importing = useRef(false);
 
@@ -130,7 +132,8 @@ export const useDocuments = () => {
    * one that waits or is refused never takes the other with it, or makes it look saved.
    */
   const saveEdits = async (id: string, mine: ArchiveDocument, archive: string | null) => {
-    const problems: SaveProblems = { failed: false, waiting: false };
+    const problems: SaveProblems = { failed: false, waiting: false, refused: false };
+    failures.current.delete(id);
     // Each save on its own: steady typing on a slow connection is not an archive that does not answer.
     const save = async (target: ArchiveDocument, base: ArchiveDocument, again?: ArchiveDocument) => {
       let slow = false;
@@ -154,6 +157,8 @@ export const useDocuments = () => {
         if (part === 'again') uncertain.current.delete(id);
       } catch (error) {
         console.error('Failed to save document', error);
+        failures.current.set(id, error);
+        if (isRefused(error)) problems.refused = true;
         if (error instanceof NotSentError) {
           problems.waiting = true;
           if (error.seen) uncertain.current.set(id, { document: target, seen: error.seen });
@@ -225,7 +230,7 @@ export const useDocuments = () => {
   const updateStored = async (id: string, change: (document: ArchiveDocument) => ArchiveDocument): Promise<void> => {
     update(id, change);
     await saving.current.get(id);
-    if (!get(id) || holds.current.has(id)) throw new Error('The document is not saved.');
+    if (!get(id) || failures.current.has(id) || holds.current.has(id)) throw new Error('The document is not saved.', { cause: failures.current.get(id) });
   };
 
   /** Stores every readable page of the files, in file-name order, and hands each one over as it is ready. */

@@ -13,10 +13,10 @@ const at = (db: Firestore, id: string) => doc(db, 'suggestions', id);
 // Transactions, unlike other writes, fail without a connection instead of waiting for one.
 const once = { maxAttempts: 2 };
 
-/** Everything that was suggested, or only what `by` did: a relative may not ask for more. */
+/** Everything that waits for a decision, or all that `by` suggested: a relative may not ask for more. */
 export const readFamilySuggestions = async (db: Firestore, by?: string): Promise<FamilySuggestion[]> => {
   const all = collection(db, 'suggestions');
-  return (await getDocsFromServer(by ? query(all, where('by', '==', by)) : all)).docs.flatMap(entry => parseFamilySuggestion(entry.data()) ?? []);
+  return (await getDocsFromServer(by ? query(all, where('by', '==', by)) : query(all, where('status', '==', 'waiting')))).docs.flatMap(entry => parseFamilySuggestion(entry.data()) ?? []);
 };
 
 /** Sending the same one again is fine: the answer to the first try may have been lost. */

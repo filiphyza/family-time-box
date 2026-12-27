@@ -21,6 +21,7 @@ import { TreeNotices } from './TreeNotices';
 import { viewedFrom, type Permissions } from '../utils/roles';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { FamilySuggestionsButton, SuggestButton } from './FamilySuggestions';
+import { saveProblem } from '../utils/saveProblem';
 import { HistoryButton } from './HistoryButton';
 import { FamilySuggestionList } from './lazyDialogs';
 import type { LostTreeEdit } from '../hooks/useFamilyTree';
@@ -399,10 +400,9 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
       if (added) { focusAfterSave.current = added.id; setSelectedId(added.id); }
       setRelation(null); setNamesake(null); setSharing(null);
     } catch (cause) {
-      const refusal = saveRefusal(cause);
       // Added elsewhere meanwhile.
-      if (refusal === 'duplicateName' && !birthDate) setNamesake({ name: choice.name, year: '' });
-      else setError(refusal ? t.treeErrors[refusal] : t.treeSaveFailed);
+      if (saveRefusal(cause) === 'duplicateName' && !birthDate) setNamesake({ name: choice.name, year: '' });
+      else setError(saveProblem(cause, language, t.treeSaveFailed));
     }
     finally { saveLock.current = false; setSaving(false); }
   };

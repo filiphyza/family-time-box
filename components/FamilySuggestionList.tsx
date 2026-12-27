@@ -3,11 +3,11 @@ import { Check, X } from 'lucide-react';
 import type { Language } from '../types';
 import type { FamilySuggestionsApi, SuggestionTargets } from '../hooks/useFamilySuggestions';
 import { documentTitle } from '../hooks/useDocuments';
-import { saveRefusal } from '../utils/familyTree';
-import { isDateField, type FamilySuggestion, type SuggestionKind } from '../utils/familySuggestions';
+import { isDateField, TargetGone, type FamilySuggestion, type SuggestionKind } from '../utils/familySuggestions';
 import { familySuggestionTranslations } from '../utils/familySuggestionTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { personLabel } from '../utils/people';
+import { saveProblem } from '../utils/saveProblem';
 import { translations } from '../utils/translations';
 import { ModalDialog } from './ModalDialog';
 
@@ -45,8 +45,7 @@ export const FamilySuggestionList: React.FC<ListProps> = ({ family, suggestions,
     try { await family.decide(id, status); }
     catch (error) {
       console.error('Could not decide a suggestion', error);
-      const refusal = saveRefusal(error);
-      setProblem({ id, text: refusal ? t.treeErrors[refusal] : f.failed });
+      setProblem({ id, text: error instanceof TargetGone ? f.goneNow : saveProblem(error, language, f.failed) });
     } finally { setBusy(null); }
   };
   const button = 'flex min-h-[40px] items-center gap-1.5 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink hover:border-ink-soft disabled:opacity-45 sm:min-h-[36px]';

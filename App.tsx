@@ -29,7 +29,7 @@ import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
 import { useFamilySuggestions, type FamilySuggestionsApi } from './hooks/useFamilySuggestions';
 import { FamilySuggestionsButton, SuggestButton } from './components/FamilySuggestions';
-import { applyToDocument, applyToPerson, applyToPhoto, type FamilySuggestion } from './utils/familySuggestions';
+import { applyToDocument, applyToPerson, applyToPhoto, TargetGone, type FamilySuggestion } from './utils/familySuggestions';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
@@ -514,13 +514,13 @@ const App: React.FC = () => {
 
   /**
    * Changes the stored photos one after another, for edits of many photos at once. It stops at the first one that
-   * cannot be saved; `left` are the photos it did not get to. Photos deleted meanwhile are passed over.
+   * cannot be saved; `left` are the photos it did not get to, `failure` why. Photos deleted meanwhile are passed over.
    */
   const changePhotos = (ids: string[], change: (stored: Photo) => Photo, onProgress: (done: number) => void) => trackWork(async () => {
     const archive = loadedArchive.current;
     const saved: BulkChange[] = [];
     const changes = new Map<string, PhotoChange[]>();
-    let left: string[] = [];
+    let left: string[] = [], failure: unknown;
     setPhotoMutations(count => count + 1);
     for (const [position, id] of ids.entries()) {
       let before: PhotoDetails | null = null, after: PhotoDetails | null = null;
@@ -537,6 +537,7 @@ const App: React.FC = () => {
         if (!(error instanceof PhotoGone)) {
           console.error('Failed to change photos', error);
           left = ids.slice(position);
+          failure = error;
           break;
         }
       }
@@ -550,7 +551,7 @@ const App: React.FC = () => {
       setSelectedPhoto(current => current && merge(current));
     }
     setPhotoMutations(count => count - 1);
-    return { saved, left };
+    return { saved, left, failure };
   });
   /** Saves what a relative suggested, the way an edit by hand is saved. Fails when it was not saved. */
   const applySuggestion = async (suggestion: FamilySuggestion) => {
@@ -558,9 +559,14 @@ const App: React.FC = () => {
       // The person may have been renamed since, or be gone from the tree.
       const person = familyTree?.people.find(item => item.id === suggestion.personId);
       const current = { ...suggestion, personId: person?.id, value: person?.name ?? suggestion.value };
-      const { left } = await changePhotos([suggestion.targetId], stored => asManualEdit(stored, applyToPhoto(stored, current)), () => {});
-      if (left.length) throw new Error('The photo is not saved.');
-    } else if (suggestion.kind === 'document') await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion));
+      let found = false;
+      const { left, failure } = await changePhotos([suggestion.targetId], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current)); }, () => {});
+      if (left.length) throw failure;
+      if (!found) throw new TargetGone();
+    } else if (suggestion.kind === 'document') {
+      try { await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion)); }
+      catch (error) { throw (error as { cause?: { code?: string } }).cause?.code === 'not-found' ? new TargetGone() : error; }
+    }
     else await tree.save(applyToPerson(tree.shown!, suggestion), tree.shown!);
   };
   const openBulkEdit = () => {
@@ -1276,7 +1282,7 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? directory : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? family?.targets : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 
