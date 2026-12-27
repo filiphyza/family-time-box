@@ -19,6 +19,7 @@ import { rawPhotos, tree } from './fixtures';
 const emulated = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 const MEMBER = 'member@example.com';
 const STRANGER = 'stranger@example.com';
+const member = (role: string) => ({ role, personId: 'p1', addedAt: 1 });
 const CALLBACK = 'http://localhost:33418/callback';
 
 let adminApp: App;
@@ -103,11 +104,11 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
   beforeAll(async () => {
     adminApp = initializeApp({ projectId: 'demo-ftb' }, `remote-${Date.now()}`);
     db = getFirestore(adminApp);
-    for (const name of [...Object.values(COLLECTIONS), 'photos', 'photoIndexes', 'documents', 'mcpBackups']) {
+    for (const name of [...Object.values(COLLECTIONS), 'photos', 'photoIndexes', 'documents', 'mcpBackups', 'members']) {
       const docs = await db.collection(name).listDocuments();
       await Promise.all(docs.map(doc => doc.delete()));
     }
-    await db.doc('access/allowlist').set({ emails: [MEMBER.toUpperCase()] }); // Matching ignores case.
+    await db.doc(`members/${MEMBER}`).set(member('editor'));
     await db.doc('archive/familyTree').set(JSON.parse(JSON.stringify(tree)));
     await db.doc('archive/treeSuggestions').delete();
     for (const photo of rawPhotos) await db.collection('photos').doc(photo.id).set(JSON.parse(JSON.stringify(photo)));
@@ -177,7 +178,7 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     const saved = await call(client, 'suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'test' });
     expect(saved.data).toMatchObject({ saved: true, suggested: ['date'] });
     const photo = (await db.doc('photos/p3').get()).data()!;
-    expect(photo).toMatchObject({ dateOfPhoto: '1975', aiMetadata: { dateOfPhoto: { value: '1975', suggestedBy: 'Claude', reason: 'test' } } });
+    expect(photo).toMatchObject({ dateOfPhoto: '1975', changedBy: MEMBER, changedVia: 'claude', aiMetadata: { dateOfPhoto: { value: '1975', suggestedBy: 'Claude', reason: 'test' } } });
     expect(photo.faceRecognition.faces).toHaveLength(1); // Untouched.
     expect((await db.doc('photoIndexes/p3').get()).data()!.faceRecognition.faces).toHaveLength(2); // Untouched.
     const audit = (await db.collection('mcpBackups').where('target', '==', 'photos/p3').get()).docs.map(doc => doc.data());
@@ -233,12 +234,12 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     expect((await again.json()).error).toBe('invalid_grant');
   });
 
-  it('refuses people who are not on the allowlist', async () => {
+  it('refuses people without a member record', async () => {
     const provider = new TestClientProvider();
     await expect(connect(provider)).rejects.toBeInstanceOf(UnauthorizedError);
     const signIn = await signInThroughBrowser(provider.authorizationUrl!, STRANGER);
     expect(signIn.status).toBe(403);
-    expect(signIn.body.error).toContain('not on the family allowlist');
+    expect(signIn.body.error).toContain('does not have access');
     // The link stays usable for the right account; a forged token is refused.
     const forged = await fetch(`${base}login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request: signIn.request, idToken: 'not-a-token' }) });
     expect(forged.status).toBe(403);
@@ -269,18 +270,34 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await client.close(); await reconnected.close();
   });
 
-  it('cuts off a person removed from the allowlist within a minute', async () => {
+  it('someone made a relative keeps reading, but loses writing and the notes within a minute', async () => {
+    const { client } = await authorizeAndConnect();
+    await call(client, 'add_photo_notes', { photoId: 'p2', text: 'Only for editors' });
+    expect((await call(client, 'get_photo', { photoId: 'p2' })).text).toContain('Only for editors');
+    await db.doc(`members/${MEMBER}`).set(member('relative'));
+    clock += 61_000; // Past the cache of roles.
+    expect((await call(client, 'search_photos', { text: 'skolka' })).data.photos).toHaveLength(1);
+    expect((await call(client, 'get_photo', { photoId: 'p2' })).text).not.toContain('Only for editors');
+    const refused = await call(client, 'suggest_photo_details', { photoId: 'p2', location: 'Nitra', reason: 'test' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('“Suggest a correction” in the app');
+    await db.doc(`members/${MEMBER}`).set(member('editor'));
+    clock += 61_000;
+    await client.close();
+  });
+
+  it('cuts off a removed member within a minute', async () => {
     const { provider, client } = await authorizeAndConnect();
     expect((await call(client, 'archive_overview')).isError).toBeFalsy();
-    await db.doc('access/allowlist').set({ emails: [] });
-    clock += 61_000; // Past the allowlist cache.
+    await db.doc(`members/${MEMBER}`).delete();
+    clock += 61_000; // Past the cache of roles.
     const response = await fetch(`${base}mcp`, { method: 'POST', headers: { Authorization: `Bearer ${provider.saved.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
     expect(response.status).toBe(401);
     const refresh = await fetch(`${base}token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: provider.saved.refresh_token, client_id: provider.info.client_id }) });
     expect(refresh.status).toBe(400);
-    await db.doc('access/allowlist').set({ emails: [MEMBER] });
+    await db.doc(`members/${MEMBER}`).set(member('editor'));
     await client.close();
   });
 });

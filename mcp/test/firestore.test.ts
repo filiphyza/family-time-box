@@ -77,7 +77,7 @@ describe('FirestoreSource', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('https://securetoken')
       ? reply(200, { id_token: 'id', expires_in: '3600' }) : reply(403, { error: { message: 'Missing or insufficient permissions.' } })));
     await expect(new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadFamilyTree())
-      .rejects.toThrow(/allowlist/);
+      .rejects.toThrow(/not invited to the archive/);
 
     vi.stubGlobal('fetch', vi.fn(async () => reply(400, { error: { message: 'TOKEN_EXPIRED' } })));
     const failure = new IdTokenProvider(credentials, async () => undefined).token();

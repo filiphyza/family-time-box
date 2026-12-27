@@ -19,8 +19,8 @@ From the app folder (`ancestrylens-app`):
    npm run mcp:login
    ```
 
-   It only saves the sign-in if that account can read the archive (it must be on the family allowlist).
-   Suggestions are written as this account, so the family allowlist and Firestore rules apply to them.
+   It only saves the sign-in if that account can read the archive (it must be invited in the app, *Settings › People*).
+   Suggestions are written as this account, so its role applies: relatives can read, editors and the owner can also suggest and add.
    The sign-in is stored in `%USERPROFILE%\.family-time-box-mcp\credentials.json`. Treat that file like a password.
    Delete it to sign the connector out.
 
@@ -98,7 +98,7 @@ It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free pa
 - JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`, and dated from its Windows comment when it has one.
 - The image goes to `photos/<id>/original` in Storage, then the photo record is created with no description, place, people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
 - Faces, scene similarity and the thumbnail are made by the app the next time it is open, as for any upload.
-- Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (allowlist, images below 60 MB) apply.
+- Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (editors and the owner only, images below 60 MB) apply.
 - Difference: the connector encodes JPEGs with `jpeg-js` (no chroma subsampling), so converted TIFFs are about 1.8× larger than the same scan uploaded in the browser.
 
 ### Documents
@@ -146,17 +146,18 @@ button need an app build that includes them. The older live site shows a suggest
 ## Hosted connector (claude.ai, web and phone)
 
 The same tools also run in the app's Firebase backend as the Cloud Function `mcp`. Add it in claude.ai as a
-custom connector. Everyone on the family allowlist can then connect with their own Google account, from any
-device. Uploading photos and adding document scans is not offered there (the server cannot see your disk).
+custom connector. Everyone who has access to the archive can then connect with their own Google account, from any
+device. A relative can search and look, without the internal notes; for a correction, Claude sends them to
+*Suggest a correction* in the app. Someone who signs in with an email link has no Google account to connect with. Uploading photos and adding document scans is not offered there (the server cannot see your disk).
 
 How sign-in works:
 
 - Claude registers itself and sends you to a sign-in page served by the function. Sign in with Google, like in the
-  app. The function checks the family allowlist (Firestore `access/allowlist`) and sends Claude back with a one-time code.
+  app. The function checks their member record (Firestore `members/{email}`) and sends Claude back with a one-time code.
 - Claude trades the code for an access token (1 hour) and a refresh token (30 days, replaced on each use). Codes
   and tokens are stored only as SHA-256 hashes, in the `mcp*` Firestore collections. The app's security rules never expose these collections.
-- The allowlist is checked at sign-in, on every refresh, and on every request (cached for a minute). Removing an
-  address cuts that person off within a minute. To sign everyone out at once, delete the `mcpTokens` collection.
+- The member record is checked at sign-in, on every refresh, and on every request (cached for a minute). Removing
+  someone cuts them off within a minute, and another role applies within a minute. To sign everyone out at once, delete the `mcpTokens` collection.
 - Sign-in only sends codes to `claude.ai`, `claude.com` or a loopback address (Claude Code). `MCP_REDIRECT_HOSTS`
   in `functions/.env` changes the hosts, comma-separated.
 - Every suggestion is written in a Firestore transaction, with an entry in `mcpBackups`: who, which fields, and the
@@ -204,7 +205,7 @@ Opening the root address in a browser shows a short page with the connector URL.
 
 - Up to 3 instances, 512 MiB each, 20 requests at a time per instance.
 - It runs only when Claude calls it; the first call after a quiet spell takes a few seconds.
-- Family use stays inside the free Cloud Functions allowance. Each request reads the token, the allowlist (cached)
+- Family use stays inside the free Cloud Functions allowance. Each request reads the token, the member record (cached)
   and the archive (cached for a minute per instance).
 - Optional cleanup: in the Google Cloud console, *Firestore* → *Time-to-live*, add policies on the field `expiresAt` for
   `mcpTokens`, `mcpCodes` and `mcpAuthRequests`. Expired entries already stop working without it.

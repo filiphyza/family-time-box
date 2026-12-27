@@ -1,5 +1,6 @@
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../types';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
+import { memberId } from '../../utils/roles';
 import { appendBackup, type BackupEntry } from './backups';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type ArchiveUploader, type SuggestionWriter } from './archive';
 import { toArchiveDocument } from './documents';
@@ -8,8 +9,8 @@ import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
 
 /**
  * Reads the hosted archive through the Firestore REST API with the user's own Firebase ID token,
- * so firestore.rules (the family allowlist) decide what the connector may see, exactly as in the
- * app. Only GET requests are made.
+ * so firestore.rules (who has access, and in what role) decide what the connector may see, exactly as in the
+ * app. Every change says who made it (signedBy).
  */
 
 type FirestoreValue = Record<string, any>;
@@ -73,6 +74,9 @@ export const PHOTO_FIELDS = [
 /** From an index record only the face detections are needed. */
 export const PHOTO_INDEX_FIELDS = ['faceRecognition'];
 
+/** Says in a record who changed it; the rules refuse a change without it, and the change history shows it. */
+export const signedBy = (email: string) => ({ changedBy: memberId(email), changedVia: 'claude' });
+
 export class AuthError extends Error {}
 class ConflictError extends Error {}
 const WRITE_ATTEMPTS = 3;
@@ -125,7 +129,7 @@ export class FirestoreSource implements ArchiveSource {
     if (response.status === 404 && !init.method) return undefined;
     const body = await response.json().catch(() => ({})) as Record<string, any>;
     if (response.status === 401 || response.status === 403) {
-      throw new AuthError(`Firebase refused access for ${this.tokens.email}. The account must be on the family allowlist (Firestore access/allowlist).`);
+      throw new AuthError(`Firebase refused access for ${this.tokens.email}. It is not invited to the archive, or its role does not allow this (Settings › People in the app).`);
     }
     // The document changed after it was read (or was created meanwhile): read again and retry.
     if (init.method && (body?.error?.status === 'FAILED_PRECONDITION' || body?.error?.status === 'ALREADY_EXISTS' || response.status === 409 || response.status === 404)) {
@@ -147,7 +151,8 @@ export class FirestoreSource implements ArchiveSource {
       const { patch, result, before } = plan(document);
       const fields = Object.keys(patch);
       const write = new URLSearchParams();
-      fields.forEach(field => write.append('updateMask.fieldPaths', field));
+      const signature = signedBy(this.tokens.email);
+      [...fields, ...Object.keys(signature)].forEach(field => write.append('updateMask.fieldPaths', field));
       if (document) write.set('currentDocument.updateTime', document.updateTime);
       else write.set('currentDocument.exists', 'false');
       const entry: BackupEntry = { target: path, fields, before, after: patch };
@@ -155,7 +160,7 @@ export class FirestoreSource implements ArchiveSource {
       try {
         await this.request(`${this.base}/${path}?${write}`, {
           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: encodeFirestoreFields(patchBody(patch)) }),
+          body: JSON.stringify({ fields: encodeFirestoreFields({ ...patchBody(patch), ...signature }) }),
         });
         return result;
       } catch (error) {
@@ -211,7 +216,7 @@ export class FirestoreSource implements ArchiveSource {
         method: 'POST', headers: { Authorization: `Firebase ${await this.tokens.token()}`, 'Content-Type': contentType }, body: new Uint8Array(bytes),
       });
       const body = await response.json().catch(() => ({})) as Record<string, any>;
-      if (response.status === 401 || response.status === 403) throw new AuthError(`Firebase Storage refused the upload for ${this.tokens.email}. The account must be on the family allowlist.`);
+      if (response.status === 401 || response.status === 403) throw new AuthError(`Firebase Storage refused the upload for ${this.tokens.email}. Only the owner and editors can add images.`);
       if (!response.ok) throw new Error(`Image upload failed: ${body?.error?.message || `HTTP ${response.status}`}`);
       const token = String(body.downloadTokens || '').split(',')[0];
       if (!token) throw new Error('Firebase Storage returned no download token.');
@@ -225,7 +230,7 @@ export class FirestoreSource implements ArchiveSource {
     const id = String(record.id);
     await appendBackup({ target: `${collection}/${id}`, fields: Object.keys(record), before: null, after: record });
     await this.request(`${this.base}/${collection}/${encodeURIComponent(id)}?currentDocument.exists=false`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields(record) }),
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields({ ...record, ...signedBy(this.tokens.email) }) }),
     });
   }
 

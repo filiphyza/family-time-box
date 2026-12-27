@@ -42,7 +42,7 @@ export const analyzeArchive = onSchedule({ ...machine, schedule: 'every day 03:1
 });
 
 // The Family Time Box connector for Claude (claude.ai custom connector), with OAuth sign-in through
-// Google and the family allowlist. See mcp/README.md, "Hosted connector". Its address is the
+// Google and the member records. See mcp/README.md, "Hosted connector". Its address is the
 // function's run.app URL plus /mcp; discovery documents live at the root of that address.
 const connectorApps = new Map<string, ReturnType<typeof createRemoteApp>>();
 const connectorFor = (base: string) => {

@@ -6,15 +6,16 @@ import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprot
 import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { memberId, parseMember, type Role } from '../../../utils/roles';
 import { AccessDeniedError, InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 
 /**
  * OAuth 2.1 for the hosted connector, as claude.ai expects: dynamic client registration, PKCE,
  * a Google sign-in through Firebase Auth, and rotating refresh tokens.
  *
- * Who may connect is the family allowlist (Firestore access/allowlist), the same list the app's
- * security rules use. It is checked at sign-in, on every token refresh and on every request, so
- * removing an address takes effect within a minute.
+ * Who may connect, and what they may do, is their member record (Firestore members/{email}), which
+ * the app's security rules use too. It is checked at sign-in, on every token refresh and on every
+ * request, so a removed address or another role takes effect within a minute.
  *
  * Codes and tokens are random and stored only as SHA-256 hashes, in collections the app's rules
  * never expose (only the Admin SDK can read them).
@@ -23,7 +24,7 @@ import { AccessDeniedError, InvalidClientMetadataError, InvalidGrantError, Inval
 export const SCOPE = 'archive';
 export const COLLECTIONS = { clients: 'mcpClients', requests: 'mcpAuthRequests', codes: 'mcpCodes', tokens: 'mcpTokens' } as const;
 export const LIFETIME = { request: 10 * 60_000, code: 5 * 60_000, access: 60 * 60_000, refresh: 30 * 24 * 60 * 60_000 };
-const ALLOWLIST_CACHE_MS = 60_000;
+const ROLE_CACHE_MS = 60_000;
 /** Where sign-in may send a code: Claude's web app, plus loopback for Claude Code and local tools. */
 export const DEFAULT_REDIRECT_HOSTS = ['claude.ai', 'claude.com'];
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -55,7 +56,7 @@ export interface ProviderSettings {
 }
 
 export class FamilyOAuthProvider implements OAuthServerProvider {
-  private allowlist?: { at: number; emails: Set<string> };
+  private readonly roles = new Map<string, { at: number; role: Role }>();
   private readonly now: () => number;
   private readonly redirectHosts: string[];
 
@@ -67,15 +68,15 @@ export class FamilyOAuthProvider implements OAuthServerProvider {
   private get db() { return this.settings.db; }
   private col(name: keyof typeof COLLECTIONS) { return this.db.collection(COLLECTIONS[name]); }
 
-  /** True when the address is on the family allowlist (cached for a minute). */
-  async isAllowed(email: string | undefined): Promise<boolean> {
-    if (!email) return false;
-    if (!this.allowlist || this.now() - this.allowlist.at > ALLOWLIST_CACHE_MS) {
-      const doc = await this.db.doc('access/allowlist').get();
-      const emails = (doc.data()?.emails || []) as unknown[];
-      this.allowlist = { at: this.now(), emails: new Set(emails.filter((item): item is string => typeof item === 'string').map(item => item.trim().toLowerCase())) };
-    }
-    return this.allowlist.emails.has(email.trim().toLowerCase());
+  /** What the person with this address may do in the archive, null when nothing. Remembered for a minute. */
+  async roleOf(email: string | undefined): Promise<Role | null> {
+    const id = memberId(email || '');
+    if (!id || id.includes('/')) return null;
+    const known = this.roles.get(id);
+    if (known && this.now() - known.at <= ROLE_CACHE_MS) return known.role;
+    const at = this.now(), role = parseMember(id, (await this.db.doc(`members/${id}`).get()).data())?.role ?? null;
+    if (role) this.roles.set(id, { at, role }); else this.roles.delete(id);
+    return role;
   }
 
   readonly clientsStore: OAuthRegisteredClientsStore = {
@@ -124,7 +125,7 @@ export class FamilyOAuthProvider implements OAuthServerProvider {
   }
 
   /**
-   * Finishes a sign-in: checks the Firebase ID token from the login page and the allowlist, then
+   * Finishes a sign-in: checks the Firebase ID token from the login page and the member record, then
    * hands the client an authorization code. Returns the URL to send the browser to.
    */
   async completeSignIn(requestId: string, idToken: string): Promise<string> {
@@ -136,7 +137,7 @@ export class FamilyOAuthProvider implements OAuthServerProvider {
     catch { throw new AccessDeniedError('Google sign-in could not be verified. Try again.'); }
     const email = decoded.email?.toLowerCase();
     if (!email || decoded.email_verified !== true) throw new AccessDeniedError('This Google account has no verified email address.');
-    if (!await this.isAllowed(email)) throw new AccessDeniedError(`${email} is not on the family allowlist.`);
+    if (!await this.roleOf(email)) throw new AccessDeniedError(`${email} does not have access to the family archive.`);
     const code = secret();
     const stored: StoredCode = { clientId: request.clientId, email, uid: decoded.uid, scopes: request.scopes, redirectUri: request.redirectUri,
       codeChallenge: request.codeChallenge, ...(request.resource ? { resource: request.resource } : {}), expiresAt: this.now() + LIFETIME.code };
@@ -195,7 +196,7 @@ export class FamilyOAuthProvider implements OAuthServerProvider {
       tx.delete(ref); // Refresh tokens rotate: each works once.
       return value;
     });
-    if (!await this.isAllowed(stored.email)) throw new InvalidGrantError(`${stored.email} is no longer on the family allowlist.`);
+    if (!await this.roleOf(stored.email)) throw new InvalidGrantError(`${stored.email} no longer has access to the family archive.`);
     const { email, uid, scopes, resource: granted } = stored;
     return this.issueTokens({ clientId: client.client_id, email, uid, scopes, ...(granted ? { resource: granted } : {}) });
   }
@@ -203,10 +204,11 @@ export class FamilyOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const stored = (await this.col('tokens').doc(hashOf(token)).get()).data() as StoredToken | undefined;
     if (!stored || stored.kind !== 'access' || stored.expiresAt <= this.now()) throw new InvalidTokenError('Invalid or expired access token.');
-    if (!await this.isAllowed(stored.email)) throw new InvalidTokenError(`${stored.email} is no longer on the family allowlist.`);
+    const role = await this.roleOf(stored.email);
+    if (!role) throw new InvalidTokenError(`${stored.email} no longer has access to the family archive.`);
     return {
       token, clientId: stored.clientId, scopes: stored.scopes, expiresAt: Math.floor(stored.expiresAt / 1000),
-      ...(stored.resource ? { resource: new URL(stored.resource) } : {}), extra: { email: stored.email, uid: stored.uid },
+      ...(stored.resource ? { resource: new URL(stored.resource) } : {}), extra: { email: stored.email, uid: stored.uid, role },
     };
   }
 

@@ -51,6 +51,8 @@ export interface ArchiveSource {
   loadFamilyTree(): Promise<FamilyTreeData>;
   loadImage(reference: string): Promise<ArchiveImage>;
   readonly writer?: SuggestionWriter;
+  /** Why there is no `writer`, for a source that is not a folder. */
+  readonly refusal?: string;
   readonly uploader?: ArchiveUploader;
 }
 

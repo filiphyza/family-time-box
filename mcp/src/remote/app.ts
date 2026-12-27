@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { Role } from '../../../utils/roles';
 import { CachedArchive } from '../archive';
 import { createServer } from '../tools';
 import { AdminSource } from './adminSource';
@@ -30,11 +31,12 @@ export const createRemoteApp = (settings: RemoteSettings) => {
   const baseUrl = settings.baseUrl;
   const mcpUrl = new URL('mcp', baseUrl);
   const provider = new FamilyOAuthProvider(settings);
-  // One cached archive per instance: everyone allowed sees the same archive. Writes invalidate it.
+  // One cached archive per person and role: a relative's has no internal notes. Writes invalidate it.
   const archives = new Map<string, CachedArchive>();
-  const archiveFor = (email: string) => {
-    let archive = archives.get(email);
-    if (!archive) { archive = new CachedArchive(new AdminSource(settings.db, email)); archives.set(email, archive); }
+  const archiveFor = (email: string, role: Role) => {
+    const key = `${role} ${email}`;
+    let archive = archives.get(key);
+    if (!archive) { archive = new CachedArchive(new AdminSource(settings.db, email, role)); archives.set(key, archive); }
     return archive;
   };
 
@@ -80,7 +82,8 @@ export const createRemoteApp = (settings: RemoteSettings) => {
 
   app.post('/mcp', bearer, express.json({ limit: '1mb' }), async (req: Request, res: Response) => {
     const email = String(req.auth?.extra?.email || '');
-    const server = createServer(async () => archiveFor(email), { localFileUploads: false });
+    const role = req.auth?.extra?.role as Role;
+    const server = createServer(async () => archiveFor(email, role), { localFileUploads: false });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     // A refused request is logged with what identifies it (no tokens, no arguments): the JSON-RPC
