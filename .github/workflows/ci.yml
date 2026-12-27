@@ -63,6 +63,7 @@ jobs:
       - run: npm run test:members
       - run: npm run test:history
       - run: npm run test:history-remote
+      - run: npm run test:history-triggers
       - run: npm run test:connector-remote
       - run: npm run test:rules
 

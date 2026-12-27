@@ -86,5 +86,6 @@ from FIREBASE_HOSTING.md.
 - **Logs:** Firebase console → *Functions* → *Logs* ("Analysed photo …", "Daily analysis: …").
 - **Test locally** (needs Java and the Firebase CLI): `npm run test:functions`. It runs both functions against
   the Firestore and Functions emulators with a public test portrait.
+  `npm run test:history-triggers` does the same for the change history alone and also runs in CI.
 - **Turn off:** `npx firebase-tools functions:delete analyzeNewPhoto analyzeArchive --project <projectId>`.
   The app keeps analysing in the browser as before.
