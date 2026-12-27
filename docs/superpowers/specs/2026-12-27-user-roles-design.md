@@ -13,6 +13,7 @@
 | Add and edit; confirm or dismiss suggestions | – | yes | yes |
 | Delete photos, documents, people | – | – | yes |
 | Manage people and AI keys | – | – | yes |
+| See the change history | – | yes | yes, also of people and settings |
 
 - The cloud archive enforces this (Firestore and Storage rules); the screen only follows.
 - New people start as Relative. Everyone who has access today becomes Editor; the owner is named once, by script.
@@ -27,11 +28,27 @@
 - **Signing in:** Google as now, or "Email me a link". A link opened in another browser asks for the address again.
 - Everything in English and Slovak.
 
+## Change history
+
+Added at the owner's request: a reliable history for everything that can be changed, before others start editing.
+
+- **What it covers:** photos, documents, people and family links in the tree, the AI's tree suggestions, relatives' suggestions, members and roles, and shared settings. Creating, changing and deleting. AI keys: only that a key changed, never the key. Left out, because they are computed and not entered: previews, face signatures, scene fingerprints.
+- **An entry says** when, who, through what (app, Claude, automatic), and each field's old and new value. It also keeps a full copy of the record's details after the change. A confirmed suggestion shows who suggested it and who confirmed it.
+- **Reliable means:**
+  - The server writes it, not the browser. Nobody can write, change or delete entries from the app, not even the owner.
+  - Who made a change is proven: the rules refuse a save that is not signed with the address of the person signed in.
+  - A nightly check compares every record with its last entry and adds what is missing.
+  - A first entry for every record keeps how it was when the history began.
+- **Where:** "History" at a photo, a document and a person; and "Change history" in Settings for everything, also deleted things, filtered by who and by kind.
+- Entries are kept for good. Archives in a browser or folder have no history, as they have no accounts.
+
 ## Approaches
 
 - **Sign-in:** email link (**chosen**: any address, no password); passwords (forgotten, reset); one shared family link (forwarded to anyone, nobody can be removed alone).
 - **Where suggestions live:** a collection of their own (**chosen**: relatives then need no right to write to photos, and a suggestion can differ from a recorded value); reusing the AI marks inside the photo records (needs write access to those records, and may only fill gaps).
 - **Where roles live:** one record per person (**chosen**: "last seen", and changing one person cannot damage the list); a list in the present allowlist record; roles inside the sign-in token (needs a server function, and takes up to an hour to change).
+
+- **How history is recorded:** by the server after each save, with signed saves and a nightly check (**chosen**: covers the app, Claude and scripts, and nothing in the app can skip it); by the browser in the same save, enforced by the rules (cannot be skipped either, but renaming a person changes hundreds of photos at once, more than the rules can check); Google's own point-in-time recovery (7 days, and does not say who).
 
 ## Builder's calls
 
@@ -39,6 +56,8 @@
 - Replacing a photo's original and removing document pages count as deleting: owner only. Removing an *enhanced* version stays with editors, since it can be made again.
 - Editors can use the AI, so their browser still receives the keys. Relatives' browsers never do.
 - Relatives do not receive face signatures.
+- History shows old values but has no "put back" button yet. The full copies make one possible later.
+- Handled suggestions are kept with their outcome, so the relative can see whether theirs was used.
 - Through the Claude connector, a relative can only read, without internal notes.
 - Server backups of the tree are out of scope: an editor who empties a person's details is not stopped, only one who removes people.
 
@@ -47,4 +66,6 @@
 - Someone without any email address cannot sign in.
 - Relatives can keep copies, and a direct image link they saved still works after removal. A device used offline keeps what it last loaded.
 - Relatives see all documents, including IDs. Internal notes are hidden on screen but are in the data their browser receives.
+- An entry appears a few seconds after the change. If Google fails to deliver a change for a whole day, the nightly check records it; several such changes to one record are then one entry.
+- The history of a deleted photo keeps its details, not its image files. Those are gone when the owner deletes it.
 - On an iPhone, the emailed link opens in Safari, not in the app on the Home Screen; there the relative uses Safari, or Google.
