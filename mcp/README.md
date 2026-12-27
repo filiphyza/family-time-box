@@ -60,7 +60,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `search_photos` | Words (accents ignored), person, tag, place, date range, gaps; paged |
 | `get_photo` | Full metadata, confirmed vs unconfirmed AI suggestions, detected vs named faces |
 | `view_photo` | Thumbnails (up to 8), or the restored or original scan (up to 2; over 3.75 MB falls back to the thumbnail) |
-| `list_people` | Family tree people with relationships to the archive owner and photo counts, plus names tagged but not in the tree |
+| `list_people` | Family tree people with relationships to the person who is signed in and photo counts, plus names tagged but not in the tree |
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |
 | `get_family_tree` | The tree as people and families, optionally only near one person |
 | `list_tree_suggestions` | Family-tree suggestions waiting for review |

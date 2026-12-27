@@ -75,8 +75,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  // Editors need a stored starting person before they can add anyone.
-  const seen = useMemo(() => tree.rootId || !can.edit ? viewedFrom(tree, viewerId) : tree, [tree, viewerId, can.edit]);
+  // Whoever is signed in is the starting person; the stored one is for archives without sign-in.
+  const seen = useMemo(() => viewedFrom(tree, viewerId), [tree, viewerId]);
   const rootId = seen.rootId;
   const [selectedId, setSelectedId] = useState(rootId);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -196,7 +196,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
     try {
       await checkDelete?.(selected.id);
       await onSave(next, tree);
-      const { rootId: shown } = next.rootId ? viewedFrom(next, viewerId) : next;
+      const { rootId: shown } = viewedFrom(next, viewerId);
       setSelectedId(shown);
       setDetailsOpen(false);
       focusAfterSave.current = shown;

@@ -1,6 +1,6 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
-import { permissionsOf, type Role } from '../../../utils/roles';
+import { memberId, parseMember, permissionsOf, viewedFrom, type Role } from '../../../utils/roles';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
 import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
 import { toArchiveDocument } from '../documents';
@@ -49,8 +49,9 @@ export class AdminSource implements ArchiveSource {
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {
-    const doc = await this.db.doc('archive/familyTree').get();
-    return toFamilyTree(doc.exists ? doc.data() : undefined);
+    const id = memberId(this.actor);
+    const [tree, member] = await Promise.all([this.db.doc('archive/familyTree').get(), this.db.doc(`members/${id}`).get()]);
+    return viewedFrom(toFamilyTree(tree.exists ? tree.data() : undefined), parseMember(id, member.exists ? member.data() : undefined)?.personId);
   }
 
   // Storage download URLs carry their own access token, and only come from these records.

@@ -87,15 +87,15 @@ describe('photoDetail', () => {
 describe('people', () => {
   it('lists the tree with relationships to the owner and photo counts', () => {
     const result = listPeople(photos, tree);
-    expect(result.archiveOwner).toEqual({ id: 'filip', name: 'Filip Hyža' });
+    expect(result.seenFrom).toEqual({ id: 'filip', name: 'Filip Hyža' });
     const palo = result.people.find(person => person.id === 'palo')!;
-    expect(palo).toMatchObject({ relationshipToArchiveOwner: 'Grandfather', photoCount: 1, label: 'Pavol Hyža (1931 - 2004)', born: '1931', died: '2004' });
+    expect(palo).toMatchObject({ relationship: 'Grandfather', photoCount: 1, label: 'Pavol Hyža (1931 - 2004)', born: '1931', died: '2004' });
     expect(result.taggedButNotInTree).toEqual([{ name: 'Teta Mária', photoCount: 1 }]);
   });
 
   it('describes a person with kin, maiden name and photos', () => {
     const anna = personDetail(photos, tree, 'Anna Hyžová');
-    expect(anna).toMatchObject({ maidenName: 'Kudláčová', relationshipToArchiveOwner: 'Grandmother' });
+    expect(anna).toMatchObject({ maidenName: 'Kudláčová', relationship: 'Grandmother' });
     expect(anna.partners.map(person => person.name)).toEqual(['Pavol Hyža']);
     expect(anna.children.map(person => person.name)).toEqual(['Ján Hyža']);
 
@@ -127,7 +127,7 @@ describe('family tree and overview', () => {
     const overview = archiveOverview(photos, tree, 'test');
     expect(overview).toMatchObject({
       photos: 4,
-      familyTree: { people: 6, families: 2, archiveOwner: 'Filip Hyža' },
+      familyTree: { people: 6, families: 2, seenFrom: 'Filip Hyža' },
       dates: { dated: 3, undated: 1, earliestYear: 1962, latestYear: 1995, byDecade: { '1960s': 1, '1990s': 2 } },
       gaps: { withoutPeople: 1, withUnnamedFaces: 2, withPendingAiSuggestions: 1 },
       restored: 1,

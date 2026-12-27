@@ -13,7 +13,7 @@ import type { ArchivePhoto } from './archive';
  * - Values the AI suggested (violet in the app) are reported separately and never mixed with
  *   confirmed data, because the family has not checked them.
  * - Dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; '' means unknown.
- * - Relationship titles are seen from the tree's starting person (the archive owner).
+ * - Relationship titles are seen from the tree's starting person: whoever is signed in, or the stored one for a folder.
  */
 
 // ---------- small helpers ----------
@@ -314,7 +314,7 @@ export const listPeople = (photos: ArchivePhoto[], tree: FamilyTreeData, options
       id: person.id,
       name: person.name,
       ...lifeSpan(person),
-      relationshipToArchiveOwner: labels.get(person.id),
+      relationship: labels.get(person.id),
       photoCount: counts.get(person.id) || 0,
     }))
     .sort((a, b) => b.photoCount - a.photoCount || a.name.localeCompare(b.name));
@@ -330,7 +330,7 @@ export const listPeople = (photos: ArchivePhoto[], tree: FamilyTreeData, options
   }
   const owner = tree.rootId ? tree.people.find(person => person.id === tree.rootId) : undefined;
   return {
-    archiveOwner: owner ? { id: owner.id, name: owner.name } : null,
+    seenFrom: owner ? { id: owner.id, name: owner.name } : null,
     people: inTree,
     taggedButNotInTree: [...untracked.values()].sort((a, b) => b.photoCount - a.photoCount || a.name.localeCompare(b.name)),
   };
@@ -372,7 +372,7 @@ export const personDetail = (photos: ArchivePhoto[], tree: FamilyTreeData, refer
     ...lifeSpan(person),
     ...(person.relationshipGender ? { gender: person.relationshipGender } : {}),
     places: getPersonLocations(person),
-    relationshipToArchiveOwner: relationshipLabels(tree).get(person.id),
+    relationship: relationshipLabels(tree).get(person.id),
     ...(relativeTo ? { relationshipAsSeenFrom: relativeTo } : {}),
     parents: [...kin.parents].map(brief),
     partners: [...kin.partners].map(brief),
@@ -416,14 +416,14 @@ export const familyTreeView = (photos: ArchivePhoto[], tree: FamilyTreeData, opt
   const counts = photoCounts(photos, tree);
   const name = (id: string) => { const person = resolver.byId.get(id); return person ? personLabel(person) : id; };
   return {
-    archiveOwner: tree.rootId ? name(tree.rootId) : null,
+    seenFrom: tree.rootId ? name(tree.rootId) : null,
     ...(focus ? { focus: focus.name, steps: Math.min(Math.max(options.steps ?? 2, 1), 10) } : {}),
     peopleCount: included.size,
     people: tree.people.filter(person => included.has(person.id)).map(person => ({
       id: person.id,
       name: person.name,
       ...lifeSpan(person),
-      relationshipToArchiveOwner: labels.get(person.id),
+      relationship: labels.get(person.id),
       photoCount: counts.get(person.id) || 0,
     })),
     families: tree.families
@@ -462,7 +462,7 @@ export const archiveOverview = (photos: ArchivePhoto[], tree: FamilyTreeData, so
   return {
     source: sourceDescription,
     photos: photos.length,
-    familyTree: { people: tree.people.length, families: tree.families.length, archiveOwner: owner?.name ?? null },
+    familyTree: { people: tree.people.length, families: tree.families.length, seenFrom: owner?.name ?? null },
     dates: {
       dated: photos.length - undated,
       undated,

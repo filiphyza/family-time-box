@@ -37,7 +37,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "?" stands for an unknown year, as in "(1960 - ?)" or "(? - ?)", and a single year, "(1960)", means the family confirmed that the person still lives ("living": true). Never conclude from a missing date of death that someone lives. A tagged name without years has no card in the family tree, or is shared by several people and nobody chose which one. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
 - To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
-- Relationship titles ("Grandfather", "Cousin"…) are seen from the archive owner, the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
+- Relationship titles ("Grandfather", "Cousin"…) are seen from the person who is signed in ("seenFrom"), who is the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
 - "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
 - Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
 - Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
@@ -231,7 +231,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('list_people', {
     title: 'List people',
-    description: 'Everyone in the family tree with birth and death dates, relationship to the archive owner and number of photos, plus names tagged on photos that have no family-tree card.',
+    description: 'Everyone in the family tree with birth and death dates, relationship to the person who is signed in and number of photos, plus names tagged on photos that have no family-tree card.',
     inputSchema: { query: z.string().optional().describe('Part of a name, maiden name included.') },
     annotations: readOnly,
   }, async ({ query }) => {
@@ -243,7 +243,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_person', {
     title: 'Get person',
-    description: 'One family member: names (maiden name included), dates, places, parents, partners, siblings, children, relationship to the archive owner or to another person, and their photos, earliest first.',
+    description: 'One family member: names (maiden name included), dates, places, parents, partners, siblings, children, relationship to the person who is signed in or to another person, and their photos, earliest first.',
     inputSchema: {
       person: z.string().describe('Name or family-tree id.'),
       relativeTo: z.string().optional().describe('Another person (name or id): also returns how "person" is related to them, e.g. "Grandfather".'),
