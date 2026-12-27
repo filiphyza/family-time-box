@@ -59,3 +59,6 @@ export const applyToPerson = (tree: FamilyTreeData, { targetId, field, value }: 
   // What is left out here stays as it is, except for the dates and the gender.
   return updateFamilyMember(tree, targetId, { name, birthDate, deathDate, living, relationshipGender, [field]: value });
 };
+
+/** What the suggestion is about was deleted meanwhile. */
+export class TargetGone extends Error {}

@@ -75,14 +75,15 @@ const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave
 import type { FamilyTreePerson } from '../types';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import type { Permissions } from '../utils/roles';
+import type { SuggestionTargets } from '../hooks/useFamilySuggestions';
 import { HistoryList, PeopleSettings } from './lazyDialogs';
 
 interface SettingsModalProps {
   can: Permissions;
   /** Who can be given access; only for the owner of a hosted archive. */
   family?: { people: FamilyTreePerson[]; directory: PeopleDirectory };
-  /** Whom the change history names; without it there is none to show. */
-  historyOf?: PeopleDirectory;
+  /** Whom and what the change history names; without it there is none to show. */
+  historyOf?: SuggestionTargets;
   language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
@@ -241,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, histo
         <div className="p-6 space-y-6 overflow-y-auto">
           
           {activeTab === 'people' && family && <PeopleSettings {...family} language={currentLanguage} />}
-          {activeTab === 'history' && historyOf && <HistoryList directory={historyOf} owner={can.managePeople} language={currentLanguage} />}
+          {activeTab === 'history' && historyOf && <HistoryList targets={historyOf} owner={can.managePeople} language={currentLanguage} />}
           {activeTab === 'general' && (
               <div className="space-y-6">
                 {can.edit && <fieldset className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/40 p-4">

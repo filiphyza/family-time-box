@@ -113,3 +113,27 @@ test('every save is signed, and what is deleted is marked first', async ({ page 
   }
   expect(records.photos.one).toMatchObject({ people: ['Myself Novák'], dateOfPhoto: '1951', location: 'Trnava', tags: ['a'] });
 });
+
+test('in an open document or person, too, it says that the role was changed', async ({ page }) => {
+  const { server, records } = await openCloudApp(page, { role: 'editor' });
+  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.locator('.doc-tile').click();
+  const editor = page.getByRole('dialog', { name: 'Document details', exact: true });
+  await expect(editor).toBeVisible();
+  server.denied = true;
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Orchard');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
+  await expect(editor.getByRole('alert')).toHaveText(NO_PERMISSION);
+  expect(records.documents.letter.description).toBe('');
+});
+
+test('a person refused after a role change says why in their form', async ({ page }) => {
+  const { server } = await openCloudApp(page, { role: 'editor' });
+  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  const details = page.locator('#family-tree-details');
+  await details.getByRole('button', { name: 'Edit details', exact: true }).click();
+  server.denied = true;
+  await details.getByRole('textbox', { name: 'First name', exact: true }).fill('Other');
+  await details.getByRole('button', { name: 'Save person', exact: true }).click();
+  await expect(details.getByRole('alert')).toHaveText(NO_PERMISSION);
+});

@@ -252,6 +252,37 @@ test.describe('an editor', () => {
     expect(records.suggestions.s.status).toBe('waiting');
   });
 
+  for (const kind of ['photo', 'document']) test(`does not count it as used when the ${kind} was deleted meanwhile`, async ({ page }) => {
+    const { records } = await openCloudApp(page, { ...EDITOR, data: suggested(suggestion('s', kind === 'photo' ? {} : { kind, targetId: 'letter' })) });
+    if (kind === 'photo') await review(page);
+    else {
+      await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+      await page.getByRole('button', { name: 'From the family (1)', exact: true }).click();
+    }
+    await expect(row(page, '1951')).toBeVisible();
+    delete records[`${kind}s`][kind === 'photo' ? 'one' : 'letter'];
+    await row(page, '1951').getByRole('button', { name: /^Confirm/ }).click();
+    await expect(row(page, '1951').getByRole('alert')).toHaveText('It is no longer in the archive. The suggestion can only be dismissed.');
+    expect(records.suggestions.s.status).toBe('waiting');
+  });
+
+  test('is told when they may not confirm any more', async ({ page }) => {
+    const { records, server } = await openCloudApp(page, { ...EDITOR, data: suggested(suggestion('s')) });
+    await review(page);
+    server.denied = true;
+    await row(page, '1951').getByRole('button', { name: /^Confirm/ }).click();
+    await expect(row(page, '1951').getByRole('alert')).toHaveText('You no longer have permission to change this. Reload the page.');
+    expect(records.suggestions.s.status).toBe('waiting');
+  });
+
+  test('gets only those that wait, not all there ever were', async ({ page }) => {
+    const { server } = await openCloudApp(page, { ...EDITOR, data: suggested(suggestion('s'), suggestion('old', { status: 'dismissed', decidedBy: addressOf('jan'), decidedAt: 2 })) });
+    await expect(page.getByRole('button', { name: /^Review/ }).first()).toBeVisible();
+    const asked = server.sent.filter(body => body.includes('"suggestions"'));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const body of asked) expect(body).toContain('"stringValue":"waiting"');
+  });
+
   test('can only dismiss one for a deleted photo', async ({ page }) => {
     const { records } = await openCloudApp(page, { ...EDITOR, data: suggested(suggestion('s', { targetId: 'gone' })) });
     await page.getByRole('button', { name: 'From the family (1)', exact: true }).click();

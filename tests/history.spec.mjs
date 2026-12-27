@@ -87,6 +87,18 @@ test('the owner sees everything in Settings, also what is gone, people and keys'
   await expect(items(page)).toContainText('Old house');
 });
 
+test('a suggestion says which photo, document or person it is about', async ({ page }) => {
+  const about = (at, kind, targetId, value) => entry(at, { kind: 'suggestion', targetId: `s${at}`, label: value, targets: [`suggestion:s${at}`, `${kind}:${targetId}`], action: 'created',
+    record: { id: `s${at}`, kind, targetId, field: 'other', value, by: addressOf('eva'), byPersonId: 'cousin', status: 'waiting' } });
+  await openCloudApp(page, { data: data({ a: about(1, 'photo', 'one', 'First'), b: about(2, 'document', 'letter', 'Second'), c: about(3, 'person', 'uncle', 'Third'), d: about(4, 'photo', 'gone', 'Fourth') }) });
+  await openAll(page);
+  const row = text => items(page).filter({ hasText: text });
+  await expect(row('First')).toContainText('Suggestion · Photo: Garden');
+  await expect(row('Second')).toContainText('Suggestion · Document: Letter');
+  await expect(row('Third')).toContainText('Suggestion · Person: Uncle Novák (? - ?)');
+  await expect(row('Fourth')).toContainText('Suggestion · Photo: No longer in the archive');
+});
+
 test('an editor is not shown people and settings', async ({ page }) => {
   const { server } = await openCloudApp(page, { data: data(), role: 'editor' });
   await openAll(page);

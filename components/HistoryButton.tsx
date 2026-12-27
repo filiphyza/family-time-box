@@ -14,6 +14,6 @@ export const HistoryButton: React.FC<Props> = ({ family, owner, target, language
     <button type="button" onClick={() => setOpen(true)} className={`inline-flex min-h-[40px] items-center gap-2 text-sm text-ink-soft underline-offset-4 hover:text-ink hover:underline ${className}`}>
       <History size={16} strokeWidth={1.5} aria-hidden="true" />{translations[language].history}
     </button>
-    {open && <HistoryDialog target={target} owner={owner} directory={family.targets.directory} language={language} onClose={() => setOpen(false)} />}
+    {open && <HistoryDialog target={target} owner={owner} targets={family.targets} language={language} onClose={() => setOpen(false)} />}
   </>;
 };
