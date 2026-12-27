@@ -207,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, histo
         </div>
 
         {/* Tabs */}
-        <div className="flex shrink-0 overflow-x-auto border-b border-slate-800 px-6 [&>*]:shrink-0">
+        <div className="flex shrink-0 flex-wrap border-b border-slate-800 px-2 sm:px-6">
             <button 
                 onClick={() => setActiveTab('general')}
                 className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'general' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}

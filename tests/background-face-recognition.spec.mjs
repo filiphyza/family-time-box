@@ -118,7 +118,9 @@ async function stored(page) {
 async function openEditor(page, index = 1) {
   if (await jobs(page).isVisible()) await jobs(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('img', { name: `Background photo ${index}`, exact: true }).click();
-  return page.getByRole('dialog', { name: 'Photo Details', exact: true });
+  const editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
+  await editor.waitFor(); // loaded on demand
+  return editor;
 }
 async function release(page, starts) {
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(starts);
