@@ -64,8 +64,10 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
 /** The single details of a record, those inside others as "unconfirmed.date". Lists stay whole. */
 const details = (record: Data, prefix = ''): Map<string, unknown> => new Map(Object.entries(record).flatMap(([field, value]) =>
   isGroup(value) ? [...details(value, `${prefix}${field}.`)] : value === undefined ? [] : [[prefix + field, value] as const]));
+/** Without the key in the link of an image: it is renewed for all images at once (functions/src/images.ts), and the image stays the same. */
+const sameImage = (value: string) => value.startsWith('https://firebasestorage.googleapis.com/') ? value.replace(/([?&])token=[\w-]+/, '$1') : value;
 /** The same text for the same value, whatever the order of its fields. */
-const stable = (value: unknown): string => JSON.stringify(value, (_key, item) => isGroup(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item) ?? '';
+const stable = (value: unknown): string => JSON.stringify(value, (_key, item) => typeof item === 'string' ? sameImage(item) : isGroup(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item) ?? '';
 
 /** An AI key is a secret: that there is one is all the history may know. */
 const isSecret = (kind: HistoryKind, field: string) => kind === 'settings' && field.split('.').includes('keys');
