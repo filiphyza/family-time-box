@@ -251,6 +251,24 @@ test('arrow keys follow the rings of the fan chart', async ({ page }) => {
   await expect(selectedName(page)).toHaveText(/^Filip/);
 });
 
+test('arrow keys lead from the children in the center of the fan chart to both parents and back', async ({ page }) => {
+  await seed(page);
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    const tree = await storageService.loadFamilyTree();
+    tree.people.push({ id: 'wife', name: 'Jana Kováčová' }, { id: 'wifemum', name: 'Oľga Malá', relationshipGender: 'female' }, { id: 'kid1', name: 'Adam Kováč' }, { id: 'kid2', name: 'Nina Kováčová' });
+    tree.families.push({ id: 'us', parentIds: ['me', 'wife'], childIds: ['kid1', 'kid2'] }, { id: 'hers', parentIds: ['wifemum'], childIds: ['wife'] });
+    await storageService.saveFamilyTree(tree);
+  });
+  await page.reload();
+  await openTree(page);
+  await page.getByTestId('tree-view-fan').click();
+  for (const [key, name] of [['ArrowRight', 'Jana'], ['ArrowUp', 'Oľga'], ['ArrowDown', 'Jana'], ['ArrowDown', 'Adam'], ['ArrowRight', 'Nina'], ['ArrowUp', 'Filip'], ['ArrowUp', 'Štefan']]) {
+    await page.keyboard.press(key);
+    await expect(selectedName(page)).toHaveText(new RegExp(`^${name}`));
+  }
+});
+
 test('Escape closes the open photo in both modes, but first whatever is open above it', async ({ page }) => {
   await seed(page);
   await openPhoto(page, 'Svadba');
