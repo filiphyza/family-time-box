@@ -1,5 +1,7 @@
 // Shared by every restoration provider (Gemini, FLUX Kontext) so switching providers keeps the
 // same conservative brief.
+import { asksToKeepBw, MAX_RESTORATION_NOTES, RESTORATION_PRESETS, type RestorationOptions, type RestorationPreset } from './restorationOptions';
+
 export const RESTORATION_PROMPT = `Conservatively restore and, if monochrome, naturally colorize this original family photograph.
 Remove scratches, dust, tears, scanning marks and fading. Correct exposure and color casts gently; preserve the original photographic texture and natural skin detail.
 Preserve every person's identity, facial geometry, age, expression and pose. Preserve clothing, objects, visible text, background, framing, orientation and the original aspect ratio.
@@ -21,40 +23,17 @@ Preserve every letter, digit, signature, stamp, line and drawing exactly where i
 Keep the existing colors of ink, stamps and pictures; do not colorize. Preserve faces in pictures, the layout, framing, orientation and the original aspect ratio. Do not crop.
 Return one restored image of the page only.`;
 
-// FLUX Kontext reads at most ~512 prompt tokens, so the family's notes stay short.
-export const MAX_RESTORATION_NOTES = 400;
-
-export type QuarterTurns = 0 | 1 | 2 | 3;
-
-// Ready-made wishes, short for the same reason. The model gets these fixed words, whatever the app's language.
-const PRESETS = {
+// Ready-made wishes, short because FLUX Kontext reads at most ~512 prompt tokens. The model gets these fixed words, whatever the app's language.
+const PRESETS: Record<RestorationPreset, string> = {
   defects: 'Remove defects: scratches, stains, spots, creases and tears.',
   sharpen: 'Sharpen gently.',
   keepBw: 'If the photo is black and white (or sepia), keep it black and white and do not colorize it, unless the family notes ask for color. An overall yellow, brown or faded tint is aging, not color: a photo in shades of one tint is black and white. If it is a color photo, ignore this point and keep its colors.',
   borders: 'Remove scan borders.',
   contrast: 'Boost faded contrast.',
   skin: 'In color, use natural skin tones.',
-} as const;
+};
 // Said instead when the app has measured it, so the model does not have to judge a yellowed print.
 const KNOWN_BW = 'This photo is black and white. Any yellow, brown or other tint is aging or toning, not color. Keep it black and white and do not colorize it, unless the family notes ask for color.';
-export type RestorationPreset = keyof typeof PRESETS;
-export const RESTORATION_PRESETS = Object.keys(PRESETS) as RestorationPreset[];
-
-export interface RestorationOptions {
-  /** What is being restored; a photo unless said otherwise. */
-  kind?: 'photo' | 'document';
-  /** Free-text notes from the family, e.g. "sharpen the faces", "the coat was #2b3a67". */
-  notes?: string;
-  /** The ready-made wishes that are switched on. */
-  presets?: readonly RestorationPreset[];
-  /** Clockwise quarter turns, applied to the scan locally before it is sent. */
-  rotation?: QuarterTurns;
-  /** The photo was measured to be black and white, however yellowed. Unset when it is in color or unclear. */
-  monochrome?: boolean;
-}
-
-/** Whether it matters for the brief if the photo is black and white. */
-export const asksToKeepBw = ({ presets = [], kind = 'photo' }: RestorationOptions): boolean => kind === 'photo' && presets.includes('keepBw');
 
 // Notes are untrusted text that ends up inside a model prompt. Keep them plain, short and unable
 // to close the tag that fences them in, so they can only ever be read as notes about this photo.
@@ -92,10 +71,4 @@ export const buildRestorationPrompt = (options: RestorationOptions = {}): string
     ...(clean ? [`${NOTES_RULES}\n<family_notes>\n${clean}\n</family_notes>`] : []),
     ...(wishes.length ? [`These wishes take precedence over the defaults at the top:\n${wishes.join('\n')}`] : []),
   ].join('\n\n');
-};
-
-export const normalizeQuarterTurns = (value: unknown): QuarterTurns => {
-  const turns = Number(value);
-  if (!Number.isInteger(turns)) return 0;
-  return (((turns % 4) + 4) % 4) as QuarterTurns;
 };

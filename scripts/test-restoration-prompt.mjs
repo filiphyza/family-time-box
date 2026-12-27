@@ -3,7 +3,7 @@ import { createServer } from 'vite';
 // Offline checks that family notes reach the restoration prompt as fenced, plain, short text.
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
 try {
-  const p = await server.ssrLoadModule('/services/restorationPrompt.ts');
+  const p = { ...await server.ssrLoadModule('/services/restorationOptions.ts'), ...await server.ssrLoadModule('/services/restorationPrompt.ts') };
 
   assert.equal(p.buildRestorationPrompt(), p.RESTORATION_PROMPT);
   assert.equal(p.buildRestorationPrompt({ notes: '   \n\t ', presets: [] }), p.RESTORATION_PROMPT);

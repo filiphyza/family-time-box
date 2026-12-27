@@ -3,7 +3,7 @@ import { Check, ChevronDown, Palette, RotateCcw, RotateCw } from 'lucide-react';
 import type { Language } from '../types';
 import { translations } from '../utils/translations';
 import { MAX_RESTORATION_NOTES, type QuarterTurns, type RestorationPreset } from '../services/aiProvider';
-import { RESTORATION_PRESETS } from '../services/restorationPrompt';
+import { RESTORATION_PRESETS } from '../services/restorationOptions';
 
 interface RestoreInstructionsProps {
   language: Language;

@@ -52,3 +52,27 @@ export const isMonochrome = ({ data, width, height }: { data: ArrayLike<number>;
   const aside = pixels.map(({ a, b }) => (b * tintA - a * tintB) / strength);
   return share(toward, 0.03) > 0 && within(strays(aside).map(Math.abs), AGED_TINT);
 };
+
+/** Whether the photo is black and white, however yellowed. False when it is in color, unclear or cannot be read here. */
+export const looksMonochrome = async (image: { mimeType: string; data: string }): Promise<boolean> => {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return false;
+  let bitmap: ImageBitmap | undefined;
+  try {
+    const bytes = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
+    bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+    // In two steps, since one big step skips pixels in some browsers and keeps the grain.
+    const shrink = (source: ImageBitmap | HTMLCanvasElement, edge: number) => {
+      const scale = Math.min(1, edge / Math.max(source.width, source.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(source.width * scale));
+      canvas.height = Math.max(1, Math.round(source.height * scale));
+      const context = canvas.getContext('2d', { willReadFrequently: true })!;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return { canvas, context };
+    };
+    const { canvas, context } = shrink(shrink(bitmap, 384).canvas, 96);
+    return isMonochrome(context.getImageData(0, 0, canvas.width, canvas.height));
+  } catch { return false; } // Only a help for the model; the restoration goes on without it.
+  finally { bitmap?.close(); }
+};
