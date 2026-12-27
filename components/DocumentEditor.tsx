@@ -13,6 +13,8 @@ import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import type { Permissions } from '../utils/roles';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { FamilySuggestionList } from './lazyDialogs';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
@@ -27,6 +29,8 @@ interface DocumentEditorProps {
   document: ArchiveDocument;
   api: DocumentsApi;
   can: Permissions;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   directory: PeopleDirectory;
   locations: string[];
   language: Language;
@@ -39,7 +43,7 @@ interface DocumentEditorProps {
   onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
 }
 
-export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
+export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, family, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
   const t = translations[language];
   const d = documentTranslations[language];
   const id = useId();
@@ -183,6 +187,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
             <LostEdits api={api} documentId={document.id} language={language} />
             {api.saveErrors[document.id]?.waiting && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.notSaved}</p>}
             {error && <div role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{error.map((message, index) => <p key={index}>{message}</p>)}</div>}
+
+            {family && <FamilySuggestionList family={family} suggestions={family.waiting('document', document.id)} language={language} />}
 
             <div className="space-y-2">
               <label htmlFor={`${id}-name`} className={labelClass}>{d.name}</label>

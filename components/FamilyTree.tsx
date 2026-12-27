@@ -19,6 +19,9 @@ import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { TreeSearch } from './TreeSearch';
 import { TreeNotices } from './TreeNotices';
 import { viewedFrom, type Permissions } from '../utils/roles';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { FamilySuggestionsButton, SuggestButton } from './FamilySuggestions';
+import { FamilySuggestionList } from './lazyDialogs';
 import type { LostTreeEdit } from '../hooks/useFamilyTree';
 import { fanNeighbour, treeNeighbour, type Direction } from '../utils/familyNavigation';
 import './FamilyTree.css';
@@ -38,6 +41,8 @@ interface Props {
   /** Fails when this person must stay in the tree. */
   checkDelete?: (personId: string) => Promise<void>;
   directory: PeopleDirectory;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   photos: Photo[];
   language: Language;
   /** `before` is the tree that the user has changed. */
@@ -63,7 +68,7 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, directory, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, directory, family, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -498,6 +503,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
           {rootId && <span className="rk-title-meta ft-count-meta">{tree.people.length} {t.peopleCount}</span>}
         </div>
       </div>
+      {family && <FamilySuggestionsButton family={family} suggestions={family.waiting('person')} language={language} />}
     </header>
   );
 
@@ -653,6 +659,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
                 <span className="ft-node-role">{relationshipLabels.get(selected.id)}</span><h2>{personLabel(selected)}</h2>{maidenNames.get(selected.id)?.display && <p className="ft-detail-maiden">{t.treeMaidenName}: {maidenNames.get(selected.id)!.display}</p>}<p>{photosOf(selected.id).length} {t.treePhotos}</p>
               </div>
             </div>
+            {family && <SuggestButton key={`suggest-${selected.id}`} family={family} kind="person" targetId={selected.id} language={language} className="-ml-3 text-ink-soft" />}
+            {family?.canDecide && <FamilySuggestionList key={`family-${selected.id}`} family={family} suggestions={family.waiting('person', selected.id)} language={language} />}
             <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={can.edit ? savePerson : undefined} />
             <div className="ft-detail-section"><h3>{t.treeParents}</h3>
               {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(id => relativeRow(id, { familyId: parentFamily.id, childId: selected.id, parentId: id }))}</div> : <p>{t.treeNoParents}</p>}

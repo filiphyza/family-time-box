@@ -51,6 +51,8 @@ interface PhotoEditorProps {
   familyPeople: FamilyTreePerson[];
   recognition: ReturnType<typeof useBackgroundFaceRecognition>;
   onShowJobs: () => void;
+  family?: import('../hooks/useFamilySuggestions').FamilySuggestionsApi;
+  suggested: import('../utils/photoReview').SuggestedFor;
   can: import('../utils/roles').Permissions;
   jobsOpen: boolean;
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
@@ -96,7 +98,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -356,11 +358,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
-  const waitingItems = reviewItems(photo, directory.index, recognized);
+  const waitingItems = reviewItems(photo, directory.index, recognized, suggested);
   const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
   const confirmReviewItem = (item: ReviewItem) => {
     if (item.source === 'ai') {
-      if (item.field === 'person') confirmAiName(item.person); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else confirmAiMetadata(item.field);
+      if (item.field === 'person') confirmAiName(item.person); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else if (item.field !== 'suggestion') confirmAiMetadata(item.field);
     } else if (item.field === 'person') togglePersonUnconfirmed(item.person);
     else if (item.field === 'dateOfPhoto' || item.field === 'location') setUnconfirmed(item.field === 'dateOfPhoto' ? 'date' : 'location', false);
   };
@@ -583,7 +585,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
             {removeResult === 'done' && !photo.restoredUrl && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.removeEnhancedSuccess}</p>}
 
-            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} scope={reviewScope(reviewTypes, language)} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
+            {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} family={family} scope={reviewScope(reviewTypes, language, Boolean(suggested))} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
               othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
 
             {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}

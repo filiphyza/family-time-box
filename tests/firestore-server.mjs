@@ -26,11 +26,12 @@ const archiveOf = data => {
  * `deniedLists`: collections nobody may list. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
- * every request. `files`: the names of the stored images. Any custom token signs in as the user it names.
+ * every request. `links`: the sign-in links that were sent, as { email, returnTo }, and `openLink(link)` the address it opens; each works once. `files`: the names of the stored images. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
+  const server = { online: true, denied: false, deniedLists: [], links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
+  server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
   const stamp = count => new Date(Date.UTC(2026, 0, 1) + count * 1000).toISOString();
@@ -87,7 +88,17 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
     const json = (body, status = 200) => route.fulfill({ status, headers, json: body });
     if (accounts) {
-      const { token, idToken: known } = request.postDataJSON();
+      const { token, idToken: known, email, oobCode, continueUrl } = request.postDataJSON();
+      const refused = message => json({ error: { code: 400, message, errors: [{ message, domain: 'global', reason: 'invalid' }] } }, 400);
+      if (url.pathname.endsWith(':sendOobCode')) { server.links.push({ email, returnTo: continueUrl, code: `code${server.links.length + 1}` }); return json({ email }); }
+      if (url.pathname.endsWith(':signInWithEmailLink')) {
+        const link = server.links.find(item => item.code === oobCode);
+        if (!link || link.used) return refused('INVALID_OOB_CODE');
+        if (link.email !== email) return refused('INVALID_EMAIL');
+        link.used = true;
+        const user = email.split('@')[0];
+        return json({ idToken: idToken(user), refreshToken: user, expiresIn: '360000', localId: user, email, isNewUser: true });
+      }
       if (url.pathname.endsWith(':signInWithCustomToken')) return json({ idToken: idToken(token), refreshToken: token, expiresIn: '360000' });
       return json({ users: [{ localId: userOf(known), email: `${userOf(known)}@example.invalid`, emailVerified: true }] });
     }

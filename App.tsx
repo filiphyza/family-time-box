@@ -27,6 +27,9 @@ import { emptyFilters, filterArchive, hasFilters, yearSpan } from './utils/archi
 import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
+import { useFamilySuggestions, type FamilySuggestionsApi } from './hooks/useFamilySuggestions';
+import { FamilySuggestionsButton, SuggestButton } from './components/FamilySuggestions';
+import { applyToDocument, applyToPerson, applyToPhoto, type FamilySuggestion } from './utils/familySuggestions';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
@@ -147,6 +150,7 @@ const App: React.FC = () => {
   const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
+  const relatives = useFamilySuggestions(suggestion => applySuggestion(suggestion));
 
   // PWA Install Prompt Listener
   useEffect(() => {
@@ -187,6 +191,7 @@ const App: React.FC = () => {
     tree.reset();
     setTreeLoadError(false);
     documents.reset();
+    relatives.reset();
     try {
         const problem = storageService.openArchive();
         setArchiveProblem(problem);
@@ -229,6 +234,7 @@ const App: React.FC = () => {
 
         // On its own: documents that cannot be read must not hold up or hide the photos.
         void documents.load();
+        void relatives.load(opener);
         const archive = storageService.archiveKey(); // reading fails if another one is opened meanwhile
         const [photoResult, treeResult, suggestionResult, aiSettingsResult] = await Promise.allSettled([
           storageService.loadPhotos(), storageService.loadFamilyTree(), edit ? storageService.loadTreeSuggestions() : null, edit ? storageService.loadSharedAiSettings() : null,
@@ -521,6 +527,17 @@ const App: React.FC = () => {
     setPhotoMutations(count => count - 1);
     return { saved, left };
   });
+  /** Saves what a relative suggested, the way an edit by hand is saved. Fails when it was not saved. */
+  const applySuggestion = async (suggestion: FamilySuggestion) => {
+    if (suggestion.kind === 'photo') {
+      // The person may have been renamed since, or be gone from the tree.
+      const person = familyTree?.people.find(item => item.id === suggestion.personId);
+      const current = { ...suggestion, personId: person?.id, value: person?.name ?? suggestion.value };
+      const { left } = await changePhotos([suggestion.targetId], stored => asManualEdit(stored, applyToPhoto(stored, current)), () => {});
+      if (left.length) throw new Error('The photo is not saved.');
+    } else if (suggestion.kind === 'document') await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion));
+    else await tree.save(applyToPerson(tree.shown!, suggestion), tree.shown!);
+  };
   const openBulkEdit = () => {
     if (!selectedPhotos.length) return;
     bulkChanges.current = [];
@@ -744,12 +761,20 @@ const App: React.FC = () => {
   });
   const handleSortChange = (next: PhotoSort) => { setPhotoSort(next); savePhotoSort(next); galleryPlace.current.scroll = 0; window.scrollTo(0, 0); };
 
+  // What relatives suggest about photos; undefined where nobody can.
+  const suggested = useMemo(() => {
+    if (!relatives.canDecide) return undefined;
+    const byPhoto = new Map<string, FamilySuggestion[]>();
+    for (const item of relatives.waiting('photo')) byPhoto.set(item.targetId, [...byPhoto.get(item.targetId) ?? [], item]);
+    return (photo: Photo) => byPhoto.get(photo.id) ?? [];
+  }, [relatives.canDecide, relatives.suggestions]);
+
   const photosById = useMemo(() => new Map(photos.map(photo => [photo.id, photo])), [photos]);
   const navigationPhotos = photoSequence
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
@@ -759,7 +784,11 @@ const App: React.FC = () => {
   const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
   useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
   useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
-  const reviewQueue = useMemo(() => shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized)), [shownPhotos, directory, reviewTypes, recognized]);
+  const reviewQueue = useMemo(() => {
+    const waiting = shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized, suggested));
+    const first = (photo: Photo) => Number(reviewTypes.includes('relative:suggestion') && Boolean(suggested?.(photo).length));
+    return waiting.sort((a, b) => first(b) - first(a)); // relatives wait for an answer
+  }, [shownPhotos, directory, reviewTypes, recognized, suggested]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startSlideshow = () => {
     if (!shownPhotos.length) return;
@@ -827,6 +856,12 @@ const App: React.FC = () => {
   const treeDirectory = useMemo(() => tree.shown && familyTree && tree.shown !== familyTree
     ? createPeopleDirectory(viewedFrom(tree.shown, viewer), photos.map(relinker(familyTree.people, tree.shown.people)), language, documents.people.map(entry => resolveCorrespondent(entry, directory.index))) : directory,
   [tree.shown, familyTree, viewer, photos, language, documents.people, directory]);
+
+  const family = useMemo<FamilySuggestionsApi | undefined>(() => relatives.canSuggest || relatives.canDecide ? { ...relatives, targets: {
+    photos: isLoading || photoLoadError ? undefined : photos, documents: documents.loading || documents.loadError ? undefined : documents.documents, people: tree.shown?.people, directory: treeDirectory,
+  } } : undefined, [relatives.suggestions, relatives.canSuggest, relatives.canDecide, isLoading, photoLoadError, photos, documents.loading, documents.loadError, documents.documents, tree.shown, treeDirectory]);
+  // The review only gets to photos that exist.
+  const orphaned = family?.canDecide && family.targets.photos ? family.waiting('photo').filter(item => !photosById.has(item.targetId)) : [];
 
   const photoLocations = useMemo(() => collectArchiveLocations(photos), [photos]);
   const allLocations = useMemo(() => collectArchiveLocations([...photos, ...documents.documents]), [photos, documents.documents]);
@@ -1055,10 +1090,10 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
-            <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
+            <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
-          !archiveBlocked && <DocumentsView api={documents} can={can} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
+          !archiveBlocked && <DocumentsView api={documents} can={can} family={family} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
             filters={documentFilters} onFiltersChange={setDocumentFilters} isEditing={isEditing} onEditingChange={setIsEditing} navigationEdge={navigationEdge} language={language} />
         ) : viewMode === 'upload' && can.edit ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -1093,7 +1128,8 @@ const App: React.FC = () => {
                   <Pencil size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden lg:inline">{t.seriesEdit}</span>
                 </button>}
                 <div className="hidden sm:block">{selectButton}</div>
-                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {!archiveBlocked && <FamilySuggestionsButton family={family} suggestions={orphaned} language={language} />}
+                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
@@ -1215,6 +1251,8 @@ const App: React.FC = () => {
             {editorOpen ? (
                 <PhotoEditor
                     can={can}
+                    family={family}
+                    suggested={suggested}
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
                     language={language}
@@ -1254,6 +1292,7 @@ const App: React.FC = () => {
                     language={language}
                     onClose={() => setSelectedPhoto(null)}
                     onEdit={can.edit ? () => { setPresenting(false); setIsEditing(true); } : undefined}
+                    action={family?.canSuggest ? (photo, onOpen) => <SuggestButton key={photo.id} family={family} kind="photo" targetId={photo.id} language={language} onOpen={onOpen} className="hover:text-on-plate" /> : undefined}
                 />
             )}
           </>

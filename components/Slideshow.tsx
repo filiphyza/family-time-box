@@ -7,6 +7,7 @@ import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { PhotoStage, UNZOOMED } from './PhotoStage';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
+import { modalDialogOpen } from '../hooks/useOverlay';
 import { UnconfirmedBadge } from './Unconfirmed';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 
@@ -34,6 +35,8 @@ interface SlideshowProps {
   onPhotoChange: (photo: Photo) => void;
   autoPlay: boolean; // Play starts it running; a photo opened for viewing is the same screen, standing still
   onEdit?: () => void;
+  /** Something to do with the photo, below its caption. `onOpen` stops the show. */
+  action?: (photo: Photo, onOpen: () => void) => React.ReactNode;
   language: Language;
   seconds?: number; // time on each photo (Settings › Slideshow)
   onClose: () => void;
@@ -50,7 +53,7 @@ const shuffledFrom = (ids: string[], first: string) => {
 };
 
 /** Full-screen photos of the filtered gallery (Rieky Plate): for viewing at one's own pace, or playing on by themselves. */
-export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoChange, autoPlay, onEdit, directory, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
+export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoChange, autoPlay, onEdit, action, directory, language, seconds = DEFAULT_SLIDE_SECONDS, onClose }) => {
   const t = translations[language];
   const [shuffled, setShuffled] = useState<string[] | null>(null); // photo ids; null keeps the gallery's order
   const byId = new Map<string, Photo>(photos.map(item => [item.id, item]));
@@ -189,6 +192,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
   const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
   onKey.current = event => {
     wake();
+    if (modalDialogOpen()) return;
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const media = MEDIA_KEYS[event.key] || MEDIA_CODES[event.keyCode];
     const onButton = event.target instanceof HTMLButtonElement;
@@ -322,6 +326,8 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
           </p>
         )}
       </div>
+
+      {action && <div className={`flex shrink-0 justify-center pt-1 text-on-plate/80 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>{action(photo, () => setPlaying(false))}</div>}
 
       {/* Player bar: people and full screen on the outside, the transport in the middle, then the time on this photo as a progress bar */}
       <div className={`mx-auto w-full max-w-xl shrink-0 px-4 sm:px-6 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>

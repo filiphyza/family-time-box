@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
+import { decideFamilySuggestion, readFamilySuggestion, readFamilySuggestions, sendFamilySuggestion, withdrawFamilySuggestion, type FamilySuggestionStore } from './familySuggestionStorage';
 import type { Member } from '../utils/roles';
 import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, indexesOf, withIndexes, withoutIndexes, type PhotoIndexes } from '../utils/photoIndexes';
@@ -51,6 +52,7 @@ interface StorageAdapter {
   /** Who is signed in and what they may do (cloud only), null for someone who was not invited. */
   loadMember?(): Promise<Member | null>;
   listMembers?(): Promise<Member[]>;
+  familySuggestions?: FamilySuggestionStore;
   loadPhotos(): Promise<Photo[]>;
   /**
    * Search data kept apart from the photo records (cloud only): photo id to its indexes, for every
@@ -596,6 +598,10 @@ class CloudStorageAdapter implements StorageAdapter {
   documentBackend(): DocumentBackend { return reportRefused(new CloudDocumentBackend(this.db, this.storage), ['createRecord', 'editRecord', 'changeRecord', 'deleteRecord', 'putImage']); }
   loadMember(): Promise<Member | null> { return readOwnMember(this.db); }
   listMembers(): Promise<Member[]> { return readMembers(this.db); }
+  familySuggestions: FamilySuggestionStore = {
+    read: by => readFamilySuggestions(this.db, by), get: id => readFamilySuggestion(this.db, id), send: suggestion => sendFamilySuggestion(this.db, suggestion),
+    withdraw: id => withdrawFamilySuggestion(this.db, id), decide: (id, status, by) => decideFamilySuggestion(this.db, id, status, by),
+  };
   private db: any;
   private storage: any;
   private initialized = false;
@@ -1155,6 +1161,8 @@ class StorageService {
     const adapter = this.adapter;
     return adapter.loadMember ? adapter.loadMember() : LOCAL_OWNER;
   }
+  /** What relatives suggested; null outside the cloud, where there are none. */
+  public familySuggestions(): FamilySuggestionStore | null { return this.adapter.familySuggestions ?? null; }
   /** Everyone who may open the archive; nobody but the owner outside the cloud. */
   public async listMembers(): Promise<Member[]> { return await this.adapter.listMembers?.() ?? []; }
 

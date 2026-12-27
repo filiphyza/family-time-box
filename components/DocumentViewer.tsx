@@ -6,6 +6,8 @@ import { documentTranslations } from '../utils/documentTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import { useEscapeKey } from '../hooks/useOverlay';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { SuggestButton } from './FamilySuggestions';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { DocumentPages } from './DocumentPages';
 import { UnconfirmedBadge } from './Unconfirmed';
@@ -18,11 +20,13 @@ interface DocumentViewerProps {
   onPageChange: (pageId: string) => void;
   onClose: () => void;
   onEdit?: () => void;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
   navigation: PhotoNavigationProps;
   restoringIds: ReadonlySet<string>;
 }
 
-export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, directory, language, pageId, onPageChange, onClose, onEdit, navigation, restoringIds }) => {
+export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, directory, language, pageId, onPageChange, onClose, onEdit, family, navigation, restoringIds }) => {
   const t = translations[language];
   const d = documentTranslations[language];
   const name = document.name?.trim();
@@ -69,6 +73,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ document, direct
               {people(d.from(document.senders.length), document.senders)}{people(d.to, document.recipients)}
             </div>}
             <p className={`border-t border-hairline pt-4 ${document.description ? 'whitespace-pre-line font-serif text-lg leading-relaxed text-ink' : 'text-sm italic text-ink-soft'}`}>{document.description || d.noDescription}</p>
+            <SuggestButton family={family} kind="document" targetId={document.id} language={language} className="-ml-3 text-ink-soft" />
           </aside>
         </div>
       </div>

@@ -17,6 +17,8 @@ import { DocumentEditor } from './DocumentEditor';
 import { LostEdits } from './LostEdits';
 import { DocumentViewer } from './DocumentViewer';
 import { PhotoGallerySkeleton } from './PhotoGallerySkeleton';
+import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { FamilySuggestionsButton } from './FamilySuggestions';
 import type { Permissions } from '../utils/roles';
 import type { PhotoNavigationProps } from './PhotoNavigation';
 import { UploadZone } from './UploadZone';
@@ -35,6 +37,8 @@ interface DocumentsViewProps {
   navigationEdge: PhotoNavigationProps['activeEdge'];
   language: Language;
   can: Permissions;
+  /** Relatives' suggestions; only in the hosted archive. */
+  family?: FamilySuggestionsApi;
 }
 
 const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string; language: Language; onOpen: () => void }> = ({ document, correspondence, language, onOpen }) => {
@@ -65,7 +69,7 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
 };
 
 /** The Documents page: like the photo gallery, for things with several pages. */
-export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language, can }) => {
+export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language, can, family }) => {
   const d = documentTranslations[language];
   const [adding, setAdding] = useState(false);
   const [failures, setFailures] = useState<ImportFailure[]>([]);
@@ -163,6 +167,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
           {!api.loading && !api.loadError && <span className="rk-title-meta">{meta}</span>}
         </div></div>
         {api.progress && <Loader2 size={18} className="animate-spin text-ink-soft" aria-hidden="true" />}
+        {family && <div className="ml-auto"><FamilySuggestionsButton family={family} suggestions={family.waiting('document')} language={language} /></div>}
       </div>
       {api.loadError ? (
         <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">
@@ -191,8 +196,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
         </div>
       </>}
       {current && (isEditing
-        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} can={can} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => restore(current, page, options)} />
-        : <DocumentViewer key={current.id} {...pageProps} document={current} onEdit={can.edit ? () => onEditingChange(true) : undefined} />)}
+        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} can={can} family={family} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => restore(current, page, options)} />
+        : <DocumentViewer key={current.id} {...pageProps} document={current} family={family} onEdit={can.edit ? () => onEditingChange(true) : undefined} />)}
     </div>
   );
 };

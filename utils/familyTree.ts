@@ -2,7 +2,7 @@ import type { FamilyTreeArchive, FamilyTreeData, FamilyTreeFamily } from '../typ
 import { normalizePersonName, personNameKey, composePersonName, getPersonNameParts, getFamilyMaidenNames } from './people';
 import { isPartialDate, datesInOrder } from './partialDates';
 
-export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'parentHasPartner' | 'sharedChildren' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'notLoaded' | 'documentsUnread' | 'namesNotRestored'
+export type FamilyTreeErrorCode = 'invalidName' | 'invalidTarget' | 'duplicateRelation' | 'parentLimit' | 'spouseLimit' | 'parentHasPartner' | 'sharedChildren' | 'cycle' | 'parentConflict' | 'generationConflict' | 'invalidTree' | 'duplicateName' | 'ambiguousName' | 'invalidDate' | 'dateOrder' | 'hasChildren' | 'hasAccess' | 'notLoaded' | 'documentsUnread' | 'namesNotRestored'
   | 'changedElsewhere' | 'goneElsewhere' | 'startedElsewhere' | 'suggestionHandled';
 
 const messages: Record<FamilyTreeErrorCode, string> = {

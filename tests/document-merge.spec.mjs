@@ -406,7 +406,7 @@ test.describe('in the app, in the cloud', () => {
     dialogs.length = 0;
     refuseDialogs();
     await leave();
-    await expect.poll(() => dialogs).toEqual([expect.stringContaining('Not everything is saved yet')]);
+    await expect.poll(() => dialogs, { timeout: 15_000 }).toEqual([expect.stringContaining('Not everything is saved yet')]); // asked after more than 4 s
     expect(await one.evaluate(async () => (await import('/services/storageService.ts')).storageService.archiveKey())).toBe(`cloud ${PROJECT}`);
     acceptDialogs();
     const loaded = one.waitForEvent('load');
