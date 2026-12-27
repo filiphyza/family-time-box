@@ -144,7 +144,7 @@ test('captions and restoration reach Gemini, Claude and fal.ai', async ({ page, 
     await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
     await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(text);
     const answered = outside.requests.length;
-    await editor.getByRole('button', { name: /Restore/ }).filter({ hasText: /Restore & Colorize|Re-Restore/ }).click();
+    await editor.getByRole('button', { name: /Restore/ }).filter({ hasText: /^(Restore|Re-Restore)$/ }).click();
     await expect.poll(() => outside.requests.length).toBeGreaterThan(answered);
     await expect(editor.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled();
     await expect(editor.getByRole('alert')).toHaveCount(0);

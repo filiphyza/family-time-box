@@ -27,7 +27,7 @@ test('the photo form has clear sections, and deleting is last and apart from eve
   const top = async locator => (await locator.boundingBox()).y;
   const remove = editor.getByRole('button', { name: 'Delete photo', exact: true });
   const replace = editor.getByRole('button', { name: 'Replace original', exact: true });
-  for (const name of ['Add person', 'Describe with AI', 'AI suggestions', 'Restore & Colorize', 'Replace original']) {
+  for (const name of ['Add person', 'Describe with AI', 'AI suggestions', 'Restore', 'Replace original']) {
     expect(await top(remove), name).toBeGreaterThan(await top(editor.getByRole('button', { name: new RegExp(`^${name}`) }).first()) + 60);
   }
   const styles = await Promise.all([remove, replace].map(button => button.evaluate(node => getComputedStyle(node).color)));

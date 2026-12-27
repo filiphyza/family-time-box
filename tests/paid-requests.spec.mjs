@@ -25,11 +25,11 @@ test('a lost connection to fal.ai is not tried again, and the message says that 
   const paid = await open(page, context, () => undefined);
   const editor = await openPhoto(page);
   const dialog = page.waitForEvent('dialog');
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   const message = await dialog;
   expect(message.message()).toContain('may still have been accepted and charged');
   await message.accept();
-  await expect(editor.getByRole('button', { name: 'Restore & Colorize', exact: true })).toBeEnabled();
+  await expect(editor.getByRole('button', { name: 'Restore', exact: true })).toBeEnabled();
   expect(paid).toEqual(['queue.fal.run']);
 });
 
@@ -51,7 +51,7 @@ const startJob = async (page, context, openEditor, name) => {
 
 test('a restoration that finished while the laptop slept is delivered', async ({ page, context }) => {
   await page.clock.install();
-  const job = await startJob(page, context, openPhoto, 'Restore & Colorize');
+  const job = await startJob(page, context, openPhoto, 'Restore');
   await page.clock.fastForward(20 * 60_000); // still running after the first sleep
   const reads = job.reads;
   await expect.poll(() => job.reads).toBeGreaterThan(reads + 1);
@@ -62,7 +62,7 @@ test('a restoration that finished while the laptop slept is delivered', async ({
   expect(job.paid).toEqual(['queue.fal.run']);
 });
 
-for (const [kind, openEditor, name] of [['photo', openPhoto, 'Restore & Colorize'], ['document', openDocument, 'Restore page']]) {
+for (const [kind, openEditor, name] of [['photo', openPhoto, 'Restore'], ['document', openDocument, 'Restore page']]) {
   test(`the warning is about the model that ran, not the one chosen meanwhile: ${kind}`, async ({ page, context }) => {
     const job = await startJob(page, context, openEditor, name);
     await page.evaluate(() => localStorage.setItem('ancestry-lens-restoration-provider', 'gemini')); // as Settings does

@@ -47,7 +47,7 @@ test('restoration instructions reach the model fenced, and rotation happens befo
     const restored = body.contents[0].parts[0].inlineData.data;
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: restored } }] } }] }) });
   });
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(editor.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled();
 
   const prompt = body.contents[0].parts[1].text;
@@ -78,7 +78,7 @@ test('notes do not carry over to the next photo, and no notes sends the default 
     body = route.request().postDataJSON();
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: body.contents[0].parts[0].inlineData.data } }] } }] }) });
   });
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(editor.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled();
   expect(body.contents[0].parts[1].text).not.toContain('family_notes');
 });
@@ -92,7 +92,7 @@ test('all presets are on for each photo, and only the chosen ones reach the mode
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: body.contents[0].parts[0].inlineData.data } }] } }] }) });
   });
   // On without opening the instructions.
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(editor.getByRole('button', { name: 'Re-Restore', exact: true })).toBeEnabled();
   for (const wish of ['Remove defects', 'Sharpen gently.', 'Remove scan borders.', 'Boost faded contrast.', 'natural skin tones']) expect(prompts[0]).toContain(wish);
   expect(prompts[0]).toContain('If the photo is black and white (or sepia), keep it black and white');
