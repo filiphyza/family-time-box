@@ -122,6 +122,8 @@ test('a local archive works: upload, on-device analysis, tree, documents', async
 
 test('captions and restoration reach Gemini, Claude and fal.ai', async ({ page, outside }) => {
   let restored;
+  const unchecked = [];
+  page.on('console', message => { if (message.text().includes('proportions')) unchecked.push(message.text()); });
   await outside.mock('https://generativelanguage.googleapis.com/**', request => ({ json: { candidates: [{ content: { parts: [
     request.postData().includes('imageConfig') ? { inlineData: { mimeType: 'image/png', data: restored } } : { text: JSON.stringify({ description: 'Seen by Gemini.', location: '', people_count: 0 }) },
   ] } }] } }));
@@ -150,6 +152,7 @@ test('captions and restoration reach Gemini, Claude and fal.ai', async ({ page, 
     await expect(editor.getByRole('alert')).toHaveCount(0);
   }
   expect(outside.requests.some(url => url.startsWith('https://v3.fal.media/'))).toBe(true);
+  expect(unchecked).toEqual([]); // the worker that compares the result with the scan runs in the built site
 });
 
 test('photos kept in Firebase Storage are shown, scaled and analysed', async ({ page, outside }) => {

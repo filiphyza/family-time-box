@@ -1,13 +1,13 @@
 import React, { useId, useRef, useState } from 'react';
 import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
-import type { ArchiveDocument, Correspondent, DocumentPage, Language } from '../types';
+import type { ArchiveDocument, Correspondent, DocumentPage, Language, QuarterTurns } from '../types';
 import { translations } from '../utils/translations';
 import { documentTranslations } from '../utils/documentTranslations';
 import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
 import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
-import { storageService } from '../services/storageService';
+import { rotatePicture, storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
@@ -17,6 +17,7 @@ import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
 import { UnconfirmedCheckbox } from './Unconfirmed';
 import { RestoreInstructions } from './RestoreInstructions';
+import { RotateButtons } from './RotateButtons';
 import { CorrespondentField } from './CorrespondentField';
 import { LostEdits } from './LostEdits';
 import { DocumentPages } from './DocumentPages';
@@ -49,16 +50,18 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
   const [error, setError] = useState<string[] | null>(null);
   const [restoreOptionsOpen, setRestoreOptionsOpen] = useState(false);
   // Instructions belong to one page; they never carry over to the next one.
-  const [instructions, setInstructions] = useState<{ pageId: string; notes: string; presets: AiService.RestorationPreset[]; rotation: AiService.QuarterTurns }>({ pageId, notes: '', presets: [], rotation: 0 });
-  const pageInstructions = instructions.pageId === pageId ? instructions : { pageId, notes: '', presets: [], rotation: 0 as const };
-  const { notes: restoreNotes, presets: restorePresets, rotation: restoreRotation } = pageInstructions;
-  useUnsavedInput(Boolean(instructions.notes.trim() || instructions.rotation));
+  const [instructions, setInstructions] = useState<{ pageId: string; notes: string; presets: AiService.RestorationPreset[] }>({ pageId, notes: '', presets: [] });
+  const pageInstructions = instructions.pageId === pageId ? instructions : { pageId, notes: '', presets: [] };
+  const { notes: restoreNotes, presets: restorePresets } = pageInstructions;
+  useUnsavedInput(Boolean(instructions.notes.trim()));
   const page = document.pages.find(item => item.id === pageId) || document.pages[0];
   const pageRestoring = restoringIds.has(page.id);
   const [removingRestored, setRemovingRestored] = useState(false);
   const removingRef = useRef(false);
   const [removal, setRemoval] = useState<{ pageId: string; done: boolean } | null>(null); // how the last one ended
-  const working = isAnalyzing || removingRestored || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
+  const [rotation, setRotation] = useState<{ pageId: string; state: 'running' | 'failed' } | null>(null);
+  const rotating = rotation?.state === 'running';
+  const working = isAnalyzing || removingRestored || rotating || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
   useEscapeKey(onClose, !isDeleting);
 
   const update = (change: Partial<ArchiveDocument> | ((current: ArchiveDocument) => ArchiveDocument)) =>
@@ -143,6 +146,27 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
     }
   });
 
+  const rotate = (turns: QuarterTurns) => trackWork(async () => {
+    const archive = storageService.archiveKey();
+    if (!archive || removingRef.current || deletingRef.current || working) return;
+    removingRef.current = true;
+    setRotation({ pageId: page.id, state: 'running' });
+    setRemoval(null);
+    try {
+      const [original, restored] = await Promise.all([rotatePicture(page.originalUrl, turns), page.restoredUrl ? rotatePicture(page.restoredUrl, turns) : null]);
+      await api.saveResult(archive, document.id, restored, (stored, reference) => {
+        const current = stored.pages.find(item => item.id === page.id);
+        if (!current) throw new AiResultUnused('gone');
+        // Turn only what is shown here, not what another device made meanwhile.
+        if (current.originalUrl !== reference(page.originalUrl) || current.restoredUrl !== reference(page.restoredUrl)) throw new AiResultUnused('newer');
+      }, (target, images) => ({ ...target, pages: target.pages.map(item => item.id === page.id ? { ...item, ...images } : item) }), restored || original, original);
+      setRotation(null);
+    } catch (reason) {
+      console.error('Could not rotate the page', reason);
+      setRotation({ pageId: page.id, state: 'failed' });
+    } finally { removingRef.current = false; }
+  });
+
   const remove = async () => {
     if (deletingRef.current || working || !window.confirm(d.deleteConfirm)) return;
     deletingRef.current = true;
@@ -189,7 +213,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
 
             <EditorSection title={d.pages}>
               <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}
-                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored} language={language} />
+                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored || rotating} language={language} />
             </EditorSection>
 
             <EditorSection title={d.sectionPeople}>
@@ -235,7 +259,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </EditorSection>
 
             <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
-              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets, rotation: restoreRotation })} disabled={pageRestoring || removingRestored}
+              <RotateButtons language={language} onRotate={turns => { void rotate(turns); }} busy={rotating && rotation.pageId === page.id} failed={rotation?.state === 'failed' && rotation.pageId === page.id} disabled={working || isDeleting} />
+              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets })} disabled={pageRestoring || removingRestored || rotating}
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
               </button>
@@ -244,9 +269,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
               <RestoreInstructions language={language} open={restoreOptionsOpen} onToggle={() => setRestoreOptionsOpen(value => !value)}
                 notes={restoreNotes} onNotesChange={notes => setInstructions({ ...pageInstructions, notes })}
                 presets={restorePresets} onPresetsChange={presets => setInstructions({ ...pageInstructions, presets })}
-                rotation={restoreRotation} onRotationChange={rotation => setInstructions(current => ({ ...(current.pageId === pageId ? current : pageInstructions), rotation }))} disabled={pageRestoring} />
+                disabled={pageRestoring} />
               {page.restoredUrl && <div className="space-y-2">
-                <button type="button" onClick={() => { void removeRestored(); }} disabled={pageRestoring || removingRestored}
+                <button type="button" onClick={() => { void removeRestored(); }} disabled={pageRestoring || removingRestored || rotating}
                   className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-not-allowed disabled:opacity-60">
                   {removingRestored ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Undo2 size={16} aria-hidden="true" />}{removingRestored ? d.removingRestored : d.removeRestored}
                 </button>

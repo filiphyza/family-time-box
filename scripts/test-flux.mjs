@@ -46,7 +46,7 @@ try {
   output = { images: [{ url: 'data:image/jpeg;base64,cmVzdG9yZWQ=', content_type: 'image/jpeg' }], has_nsfw_concepts: [false], seed: 1, prompt: '', timings: {} };
   assert.equal(provider.getRestorationProvider(), 'gemini');
   provider.setRestorationProvider('flux');
-  assert.equal(await provider.restorePhoto(input), 'data:image/jpeg;base64,cmVzdG9yZWQ=');
+  assert.deepEqual(await provider.restorePhoto(input), { image: 'data:image/jpeg;base64,cmVzdG9yZWQ=' });
   const submit = requests.find(entry => entry.method === 'POST');
   assert.ok(submit.url.includes('fal-ai/flux-pro/kontext'), submit.url);
   assert.equal(submit.auth, 'Key test-key');
@@ -57,7 +57,7 @@ try {
   console.log('PASS: the restoration switch routes to FLUX Kontext with the shared brief, inline image and sync mode.');
 
   requests.length = 0;
-  assert.equal(await provider.restorePhoto(input, { notes: 'The coat: #2b3a67' }), 'data:image/jpeg;base64,cmVzdG9yZWQ=');
+  assert.deepEqual(await provider.restorePhoto(input, { notes: 'The coat: #2b3a67' }), { image: 'data:image/jpeg;base64,cmVzdG9yZWQ=' });
   const withNotes = requests.find(entry => entry.method === 'POST');
   assert.ok(withNotes.body.prompt.endsWith('<family_notes>\nThe coat: #2b3a67\n</family_notes>'), withNotes.body.prompt);
   console.log('PASS: FLUX Kontext gets the family notes inside the shared fence.');

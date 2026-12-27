@@ -28,7 +28,7 @@ const PRESETS: Record<RestorationPreset, string> = {
   defects: 'Remove defects: scratches, stains, spots, creases and tears.',
   sharpen: 'Sharpen gently.',
   keepBw: 'If the photo is black and white (or sepia), keep it black and white and do not colorize it, unless the family notes ask for color. An overall yellow, brown or faded tint is aging, not color: a photo in shades of one tint is black and white. If it is a color photo, ignore this point and keep its colors.',
-  borders: 'Remove scan borders.',
+  borders: 'Remove scan borders, without stretching the picture.',
   contrast: 'Boost faded contrast.',
   skin: 'In color, use natural skin tones.',
 };
