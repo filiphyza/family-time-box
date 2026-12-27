@@ -64,7 +64,7 @@ const useFolder = (page, name, changes = {}) => page.evaluate(async ({ name, cha
 
 // How a view is left and opened again while its request runs.
 const editors = { photo: openPhoto, document: openDocument };
-const restoreButton = { photo: ['Restore & Colorize', 'Restore & Colorize', 'Re-Restore'], document: ['Restore page', 'Restoring...', 'Restore page again'] };
+const restoreButton = { photo: ['Restore', 'Restore', 'Re-Restore'], document: ['Restore page', 'Restoring...', 'Restore page again'] };
 
 for (const kind of ['photo', 'document']) {
   test(`a description goes on while its ${kind} is closed, and is not ordered twice`, async ({ page, context }) => {
@@ -215,19 +215,19 @@ test('the shared layer refuses a second request for the same target', async ({ p
 test('a restoration that was running when the tab was closed does not block the photo for good', async ({ page, context }) => {
   const { calls } = await start(page, context);
   let editor = await openPhoto(page);
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => calls.length).toBe(1);
   await page.waitForTimeout(500); // until everything is stored
   await page.reload();
   editor = await openPhoto(page);
-  await expect(editor.getByRole('button', { name: 'Restore & Colorize', exact: true })).toBeEnabled();
+  await expect(editor.getByRole('button', { name: 'Restore', exact: true })).toBeEnabled();
   await expect(editor.getByRole('button', { name: 'Delete photo', exact: true })).toBeEnabled();
 });
 
 test('a result for a photo that was deleted meanwhile does not bring it back', async ({ page, context }) => {
   const { calls, dialogs } = await start(page, context, { photos: ['first', 'second'] });
   const editor = await openPhoto(page);
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => calls.length).toBe(1);
   await close(page, editor);
   await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.deletePhoto('first')); // as another device would
@@ -404,7 +404,7 @@ for (const storage of ['browser', 'folder']) {
   test(`${storage}: a restoration of an original that was replaced elsewhere is not saved`, async ({ page, context }) => {
     const { calls, dialogs, read, elsewhere } = await setUp(page, context);
     const editor = await openPhoto(page);
-    await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+    await editor.getByRole('button', { name: 'Restore', exact: true }).click();
     await expect.poll(() => calls.length).toBe(1);
     await close(page, editor);
     await elsewhere('photo', { originalRevision: 'newer' });
@@ -514,7 +514,7 @@ test('in a folder archive a result finds its photo after the folder is read agai
   });
   await reloadArchive(page);
   let editor = await openPhoto(page);
-  await editor.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => calls.length).toBe(1); // the first click's request, before the second
   await describeButton(editor).click();
   await expect.poll(() => calls.length).toBe(2);

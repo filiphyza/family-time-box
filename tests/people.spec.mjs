@@ -153,7 +153,7 @@ test('AI restoration cannot erase people added while it is running', async ({ pa
   let request;
   await page.route('https://generativelanguage.googleapis.com/**', route => { request = route; });
   const dialog = await edit(page, 1);
-  await dialog.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => Boolean(request)).toBe(true);
   await dialog.getByRole('combobox', { name: 'Person name', exact: true }).fill('Anna');
   await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
@@ -173,7 +173,7 @@ test('AI restoration retains edits after navigating away and returning', async (
   let request;
   await page.route('https://generativelanguage.googleapis.com/**', route => { request = route; });
   const dialog = await edit(page, 2);
-  await dialog.getByRole('button', { name: 'Restore & Colorize', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => Boolean(request)).toBe(true);
 
   await page.mouse.move(page.viewportSize().width - 5, page.viewportSize().height / 2);

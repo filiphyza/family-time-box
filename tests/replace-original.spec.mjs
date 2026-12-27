@@ -79,7 +79,7 @@ for (const folder of [false, true]) {
     await replace(page, editor, payload(replacement));
     await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
     await expect(editor.getByRole('img', { name: 'Main view' })).toHaveAttribute('src', replacement);
-    await expect(editor.getByRole('button', { name: 'Restore & Colorize', exact: true })).toBeEnabled();
+    await expect(editor.getByRole('button', { name: 'Restore', exact: true })).toBeEnabled();
     await expect(editor.getByTitle('Toggle Original/Restored')).toHaveCount(0);
     await page.reload();
     const saved = await stored(page);

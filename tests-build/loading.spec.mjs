@@ -265,7 +265,7 @@ for (const kind of ['photo', 'document']) for (const action of ['describe', 'res
     await page.route(TREE, missing);
     const dialogs = answerDialogs(page);
     const editor = kind === 'photo' ? await openEditor(page) : await addDocument(page);
-    await editor.getByRole('button', { name: action === 'describe' ? 'Describe with AI' : kind === 'photo' ? 'Restore & Colorize' : 'Restore page', exact: true }).click();
+    await editor.getByRole('button', { name: action === 'describe' ? 'Describe with AI' : kind === 'photo' ? 'Restore' : 'Restore page', exact: true }).click();
     await expect.poll(() => outside.requests.length).toBe(1);
     await page.keyboard.press('Escape');
     await expect(editor).toHaveCount(0);
