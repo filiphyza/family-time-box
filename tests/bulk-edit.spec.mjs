@@ -98,7 +98,7 @@ test('undo leaves alone what was changed again since', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Save (5)', exact: true }).click();
   await expect(page.getByText('Photos changed: 5')).toBeVisible();
   await tile(page, 'three').click();
-  await page.getByRole('combobox', { name: 'Location', exact: true }).fill('Praha');
+  await page.getByRole('combobox', { name: 'Location', exact: true }).fill('Praha'); await page.getByRole('combobox', { name: 'Location', exact: true }).blur();
   await expect.poll(async () => (await stored(page)).three.place).toBe('Praha');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();

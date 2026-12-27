@@ -395,7 +395,7 @@ for (const storage of ['browser', 'folder']) {
       expect((kind === 'photo' ? record : record.pages[0]).restoredUrl).toMatch(storage === 'folder' ? /^images\// : kind === 'photo' ? /^data:/ : /^letter\/restored_/);
       expect(dialogs).toEqual([]);
       // Typing afterwards goes on from there.
-      await description(editor).fill('Typed.');
+      await description(editor).fill('Typed.'); await description(editor).blur();
       await expect.poll(async () => (await read(kind)).description).toBe('Typed.');
       expect(await read(kind)).toEqual({ ...record, description: 'Typed.' });
     });

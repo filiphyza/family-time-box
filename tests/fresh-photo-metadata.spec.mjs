@@ -54,7 +54,7 @@ test('editing an outdated photo keeps the fields and people saved elsewhere', as
   const other = await context.newPage(); await other.goto('/');
   // The photo is already open, so this tab does not know about these.
   await saveElsewhere(other, 'fresh-1', { location: 'Trnava', people: ['Anna', 'Peter'] });
-  await caption(page).fill('Typed here');
+  await caption(page).fill('Typed here'); await caption(page).blur();
   await expect.poll(async () => (await stored(other, 'fresh-1')).description).toBe('Typed here');
   expect(await stored(other, 'fresh-1')).toMatchObject({ location: 'Trnava', people: ['Anna', 'Peter'] });
 });
@@ -74,7 +74,7 @@ test('typing during the refresh is kept, and the rest is updated', async ({ page
   });
   await open(page, 1);
   await expect.poll(() => page.evaluate(() => Boolean(window.finishRefresh))).toBe(true);
-  await caption(page).fill('Typed here');
+  await caption(page).fill('Typed here'); await caption(page).blur();
   await expect.poll(async () => (await stored(other, 'fresh-1')).description).toBe('Typed here');
   await page.evaluate(() => window.finishRefresh());
   await expect(place(page)).toHaveValue('Trnava');
@@ -89,11 +89,11 @@ test('a photo deleted elsewhere is not brought back by an edit, and a failed ref
     storageService.adapter.loadPhoto = async () => { throw new Error('offline'); };
   });
   await open(page, 1);
-  await caption(page).fill('Still editable');
+  await caption(page).fill('Still editable'); await caption(page).blur();
   const other = await context.newPage(); await other.goto('/');
   await expect.poll(async () => (await stored(other, 'fresh-1')).description).toBe('Still editable');
   await other.evaluate(async () => (await import('/services/storageService.ts')).storageService.deletePhoto('fresh-1'));
-  await caption(page).fill('Too late');
+  await caption(page).fill('Too late'); await caption(page).blur();
   await expect(editor(page).getByText(/Changes could not be saved/)).toBeVisible();
   expect(await stored(other, 'fresh-1')).toBeUndefined();
 });

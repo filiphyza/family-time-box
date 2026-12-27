@@ -210,7 +210,7 @@ test('a delayed save failure belongs to the edited photo when navigating away an
       ? new Promise((resolve, reject) => { window.rejectNavigationSave = () => reject(new DOMException('Test save failure', 'QuotaExceededError')); })
       : savePhoto(photo);
   });
-  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Unsaved change on photo 3');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Unsaved change on photo 3'); await editor(page).getByRole('textbox', { name: 'Description', exact: true }).blur();
   await page.waitForFunction(() => Boolean(window.rejectNavigationSave));
   await navigate(page, 'next');
   await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Navigation memory 2');

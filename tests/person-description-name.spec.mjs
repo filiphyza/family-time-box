@@ -208,7 +208,7 @@ test('Describe with AI preserves a description edited while the request is pendi
   await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect.poll(() => Boolean(pending)).toBe(true);
   expect(requestContext(pending.request().postDataJSON()).namedPeople[0].name).toBe('Grandma Anna');
-  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('My manually edited caption.');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('My manually edited caption.'); await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect.poll(async () => (await stored(page)).photos[0].description).toBe('My manually edited caption.');
   await pending.fulfill({ contentType: 'application/json', body: JSON.stringify(geminiReply('Grandma Anna is in the garden.')) });
   await expect(editor.getByRole('button', { name: 'Describe with AI', exact: true })).toBeEnabled();

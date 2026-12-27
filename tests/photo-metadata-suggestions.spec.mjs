@@ -103,7 +103,7 @@ test('manual place edits remain intact until refreshed suggestions are explicitl
   const editor = await seed(page);
   const region = editor.getByRole('region', { name: 'Date and place suggestions', exact: true });
   await expect(region.getByRole('button', { name: 'Use place: Grandma’s garden', exact: true })).toBeVisible();
-  await editor.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('My manually entered place');
+  await editor.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('My manually entered place'); await editor.getByPlaceholder("e.g. Grandma's Garden, Paris").blur();
   await expect.poll(async () => (await stored(page)).location).toBe('My manually entered place');
   await region.getByRole('button', { name: 'Replace place: Grandma’s garden', exact: true }).click();
   await expect(region.getByRole('alert')).toContainText('Refresh suggestions');

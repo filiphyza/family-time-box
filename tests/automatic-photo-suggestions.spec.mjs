@@ -189,7 +189,7 @@ test('confirming or editing AI values clears their tentative markers permanently
   const details = await openUploaded(page);
   await details.getByRole('button', { name: 'Confirm date', exact: true }).click();
   await details.getByRole('button', { name: 'Confirm name: Anna (? - ?)', exact: true }).click();
-  await details.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('Prague');
+  await details.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('Prague'); await details.getByPlaceholder("e.g. Grandma's Garden, Paris").blur();
   await expect.poll(async () => {
     const photo = (await stored(page)).find(item => item.fileName === 'new-upload.png');
     return { date: photo.dateOfPhoto, location: photo.location, dateAI: Boolean(photo.aiMetadata?.dateOfPhoto), placeAI: Boolean(photo.aiMetadata?.location), faceAI: Boolean(photo.faceTags[0]?.aiSuggested) };
@@ -326,10 +326,10 @@ for (const held of [false, true]) {
       };
     }, held);
     const details = editor(page);
-    await details.getByPlaceholder("Grandma's 60th birthday at the lake house...").fill('Recovered caption');
+    await details.getByPlaceholder("Grandma's 60th birthday at the lake house...").fill('Recovered caption'); await details.getByPlaceholder("Grandma's 60th birthday at the lake house...").blur();
     await expect.poll(() => page.evaluate(() => window.firstEditorSaveStarted)).toBe(true);
     if (!held) await expect(details.getByRole('alert')).toContainText('Changes could not be saved');
-    await details.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('Prague');
+    await details.getByPlaceholder("e.g. Grandma's Garden, Paris").fill('Prague'); await details.getByPlaceholder("e.g. Grandma's Garden, Paris").blur();
     await expect.poll(() => page.evaluate(() => window.editorSaveCalls)).toBe(2);
     if (held) await page.evaluate(() => window.rejectFirstEditorSave());
     await expect.poll(async () => {
@@ -376,9 +376,9 @@ test('an explicit revert is retained when an earlier successful save is still qu
   });
   const location = editor(page).getByPlaceholder("e.g. Grandma's Garden, Paris");
   await expect(location).toHaveValue('Prague');
-  await location.fill('Vienna');
+  await location.fill('Vienna'); await location.blur();
   await expect.poll(() => page.evaluate(() => window.firstEditorSaveStarted)).toBe(true);
-  await location.fill('Prague');
+  await location.fill('Prague'); await location.blur();
   await expect.poll(() => page.evaluate(() => window.editorSaveCalls)).toBe(2);
   await page.evaluate(() => window.releaseFirstEditorSave());
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'existing-blank').location).toBe('Prague');

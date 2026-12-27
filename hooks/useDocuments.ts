@@ -8,6 +8,7 @@ import { prepareDocumentPages } from '../utils/imageUpload';
 import { applyDocumentEdit, documentEdit, lostChange, withListsOf, type LostChange } from '../utils/documentChanges';
 import { documentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
+import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 import { holdUnsent, trackWork } from '../utils/unsavedWork';
 import { EditRefusedError, NotSentError, type ResultChange } from '../services/documentStorage';
 import { SLOW_MS, useRetry } from './useRetry';
@@ -30,9 +31,10 @@ const rebase = (from: ArchiveDocument, mine: ArchiveDocument, onto: ArchiveDocum
   return edit ? applyDocumentEdit(onto, edit) : onto;
 };
 
+const typedKey = (id: string) => `document:${id}`;
 const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-/** The archive's documents: loading, saving edits as they are typed, and storing their pages. */
+/** The archive's documents: loading, saving edits, and storing their pages. */
 export const useDocuments = () => {
   const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
   const [loading, setLoading] = useState(true);
@@ -174,14 +176,15 @@ export const useDocuments = () => {
     if (saving.current.has(id)) return;
     const run = async () => {
       await first?.();
-      while (dirty.current.has(id)) {
+      const due = () => dirty.current.has(id) && !isTyping(typedKey(id)); // what is being typed waits until the field is left
+      while (due()) {
         const { document, archive } = dirty.current.get(id)!;
         dirty.current.delete(id);
         const { mine, problems } = await saveEdits(id, document, archive);
         mark(id, problems); // also while the user goes on typing
         if (problems.waiting) unsent.current.set(id, { document: mine, archive });
         else unsent.current.delete(id);
-        if (dirty.current.has(id)) continue;
+        if (due()) continue;
         if (problems.waiting) retry.later();
         else if (!problems.failed) { release(id); retry.reset(); }
       }
@@ -196,19 +199,26 @@ export const useDocuments = () => {
     if (busyLoading.current) { retry.later(); return; }
     for (const [id, { document, archive }] of unsent.current) {
       if (!dirty.current.has(id)) dirty.current.set(id, { document: get(id) ?? document, archive });
-      flush(id);
+      if (isTyping(typedKey(id))) saveTyped(); // what waited is not held up by a field somebody is still in
+      else flush(id);
     }
   });
 
-  const update = useCallback((id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
+  /** `typing`: the page shows it at once, but it is saved when the field is left. */
+  const update = useCallback((id: string, change: (document: ArchiveDocument) => ArchiveDocument, typing = false) => {
+    if (!typing) saveTyped();
     const current = get(id);
     if (!current) return;
     const next = change(current);
     if (next === current) return;
     show(latest.current.map(document => document.id === id ? next : document));
     dirty.current.set(id, { document: next, archive: loadedArchive.current });
-    if (!holds.current.has(id)) holds.current.set(id, holdUnsent());
-    flush(id);
+    const save = () => {
+      if (!dirty.current.has(id)) return;
+      if (!holds.current.has(id)) holds.current.set(id, holdUnsent());
+      flush(id);
+    };
+    if (typing) saveWhenLeft(typedKey(id), save); else save();
   }, [get]);
 
   /** Like `update`, for changes that are not typed: done when the archive has it, and fails while it does not. */

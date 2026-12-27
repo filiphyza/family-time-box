@@ -255,7 +255,7 @@ test.describe('in the app', () => {
     await one.evaluate(() => window.release());
     await expect(pages).toHaveCount(3);
     await one.keyboard.type('while ');
-    await expect(description).toHaveValue('Typed while saving');
+    await expect(description).toHaveValue('Typed while saving'); await description.blur();
     await expect.poll(async () => (await stored()).records[0].description).toBe('Typed while saving');
     expect((await stored()).records.map(show)).toEqual(['2 1 B']);
     await move();
@@ -361,10 +361,10 @@ test.describe('in the app, in the cloud', () => {
   for (const first of ['text', 'pages']) test(`left offline all the same, ${first} first: what was typed is kept, moved pages are as stored, and nothing else is sent later`, async () => {
     const { one, server, names, move, description, waiting, letter, pages } = archive;
     server.online = false;
-    if (first === 'text') await description.fill('Typed offline');
+    if (first === 'text') await description.fill('Typed offline'); await description.blur();
     await move(1);
     await expect(waiting).toBeVisible();
-    if (first === 'pages') await description.fill('Typed offline');
+    if (first === 'pages') await description.fill('Typed offline'); await description.blur();
     await one.waitForTimeout(500);
     await one.reload();
     await openLetter(one);
@@ -551,7 +551,7 @@ test.describe('in the app, in the cloud', () => {
     await add('A.png', 'B.png', 'C.png', 'D.png', 'E.png');
     await expect.poll(pages, { timeout: 40_000 }).toBe('1 2 3 A.png B.png D.png E.png');
     await expect(refused.getByRole('listitem')).toHaveText(['Added pages: C.png']);
-    await description.fill('Typed');
+    await description.fill('Typed'); await description.blur();
     await expect.poll(() => letter().description).toBe('Typed');
     await one.keyboard.press('Escape');
     await one.locator('.doc-tile').click();
@@ -599,13 +599,13 @@ test.describe('in the app, in the cloud', () => {
     });
     server.delay = 300;
     const text = 'Forty letters typed at a steady speed...';
-    await description.pressSequentially(text, { delay: 160 });
+    await description.pressSequentially(text, { delay: 160 }); await description.blur();
     await expect.poll(() => letter().description, { timeout: 20_000 }).toBe(text);
     await settled(one);
     expect(await one.evaluate(() => window.warned)).toBe(0);
     server.delay = 7000;
     await description.press('End');
-    await description.pressSequentially('!');
+    await description.pressSequentially('!'); await description.blur();
     await expect(waiting).toBeVisible({ timeout: 6000 });
     server.delay = 0;
     await expect(waiting).toHaveCount(0, { timeout: 20_000 });

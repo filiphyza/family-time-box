@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import type { ArchiveDocument, Correspondent, DocumentPage, Language, QuarterTurns } from '../types';
 import { translations } from '../utils/translations';
@@ -11,6 +11,7 @@ import { rotatePicture, storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
+import { saveTyped } from '../utils/typedText';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import type { Permissions } from '../utils/roles';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
@@ -70,12 +71,13 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
   const rotating = rotation?.state === 'running';
   const working = isAnalyzing || removingRestored || rotating || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
   useEscapeKey(onClose, !isDeleting);
+  useEffect(() => saveTyped, []); // a field that disappears is not left
 
-  const update = (change: Partial<ArchiveDocument> | ((current: ArchiveDocument) => ArchiveDocument)) =>
-    api.update(document.id, current => typeof change === 'function' ? change(current) : { ...current, ...change });
+  const update = (change: Partial<ArchiveDocument> | ((current: ArchiveDocument) => ArchiveDocument), typing = false) =>
+    api.update(document.id, current => typeof change === 'function' ? change(current) : { ...current, ...change }, typing);
   const setPlainField = (field: 'date' | 'location', value: string) => update(current => ({ ...current, [field]: value,
     // Nothing left to be unsure about.
-    ...(!value.trim() && current.unconfirmed ? { unconfirmed: { ...current.unconfirmed, [field]: false } } : {}) }));
+    ...(!value.trim() && current.unconfirmed ? { unconfirmed: { ...current.unconfirmed, [field]: false } } : {}) }), true);
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => update(current => ({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } }));
 
   const addPages = async (files: File[]) => {
@@ -217,7 +219,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
 
             <div className="space-y-2">
               <label htmlFor={`${id}-name`} className={labelClass}>{d.name}</label>
-              <input id={`${id}-name`} type="text" value={document.name || ''} onChange={event => update({ name: event.target.value })} placeholder={d.namePlaceholder} autoComplete="off" className={`${inputClass} px-3 py-2`} />
+              <input id={`${id}-name`} type="text" value={document.name || ''} onChange={event => update({ name: event.target.value }, true)} placeholder={d.namePlaceholder} autoComplete="off" className={`${inputClass} px-3 py-2`} />
             </div>
 
             <EditorSection title={d.pages}>
@@ -252,7 +254,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
             <EditorSection title={t.sectionDescription}>
               <div className="space-y-2">
                 <label htmlFor={`${id}-description`} className={labelClass}>{t.description}</label>
-                <textarea id={`${id}-description`} value={document.description} onChange={event => update({ description: event.target.value })} className={`${inputClass} min-h-[120px] resize-y p-3`} />
+                <textarea id={`${id}-description`} value={document.description} onChange={event => update({ description: event.target.value }, true)} className={`${inputClass} min-h-[120px] resize-y p-3`} />
                 <button type="button" onClick={describe} disabled={isAnalyzing}
                   className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-wait disabled:opacity-60">
                   {isAnalyzing ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}{isAnalyzing ? t.analyzing : d.describe}
@@ -262,7 +264,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
               </div>
               <div className="space-y-2">
                 <label htmlFor={`${id}-notes`} className={labelClass}>{t.internalNotes}</label>
-                <textarea id={`${id}-notes`} aria-describedby={`${id}-notes-help`} value={document.notes} onChange={event => update({ notes: event.target.value })} className={`${inputClass} min-h-[80px] resize-y p-3`} />
+                <textarea id={`${id}-notes`} aria-describedby={`${id}-notes-help`} value={document.notes} onChange={event => update({ notes: event.target.value }, true)} className={`${inputClass} min-h-[80px] resize-y p-3`} />
                 <p id={`${id}-notes-help`} className="text-xs text-ink-soft">{d.notesHelp}</p>
               </div>
             </EditorSection>
