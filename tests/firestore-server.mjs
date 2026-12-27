@@ -5,7 +5,7 @@ const encode = value => value === null ? { nullValue: null } : Array.isArray(val
   : typeof value === 'boolean' ? { booleanValue: value } : { stringValue: value };
 const encodeFields = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [key, encode(value)]));
 const decode = value => value.mapValue ? decodeFields(value.mapValue.fields) : value.arrayValue ? (value.arrayValue.values || []).map(decode)
-  : 'integerValue' in value ? Number(value.integerValue) : Object.values(value)[0];
+  : 'nullValue' in value ? null : 'integerValue' in value ? Number(value.integerValue) : Object.values(value)[0];
 const decodeFields = (fields = {}) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
 const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const idToken = user => `${part({ alg: 'none' })}.${part({ user_id: user, sub: user, email: `${user}@example.invalid`, exp: 4e9, iat: 1 })}.x`;
