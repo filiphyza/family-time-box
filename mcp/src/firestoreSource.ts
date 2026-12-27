@@ -6,6 +6,7 @@ import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, ty
 import { toArchiveDocument } from './documents';
 import { writeCredentials, type StoredCredentials } from './credentials';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
+import { DOCUMENT_NOTES, PHOTO_NOTES, withNotes } from '../../utils/privateNotes';
 
 /**
  * Reads the hosted archive through the Firestore REST API with the user's own Firebase ID token,
@@ -141,14 +142,27 @@ export class FirestoreSource implements ArchiveSource {
 
   private get(url: string) { return this.request(url); }
 
-  /** Read → plan → back up → PATCH only the planned fields, on condition the document is unchanged. */
-  private async patchDocument<T>(path: string, mask: string[] | null, plan: (document: Record<string, any> | undefined) => { patch: FieldPatch; result: T; before: unknown }, mustExist: boolean): Promise<T> {
+  /** Several records at once or none, each on condition that it is as it was read (undefined: not there). */
+  private async commit(writes: { path: string; fields: Record<string, unknown>; read?: { updateTime: string } }[]) {
+    const signature = signedBy(this.tokens.email), root = new URL(this.base).pathname.replace('/v1/', '');
+    await this.request(`${this.base}:commit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ writes: writes.map(({ path, fields, read }) => ({
+      update: { name: `${decodeURIComponent(root)}/${path}`, fields: encodeFirestoreFields({ ...patchBody(fields), ...signature }) },
+      updateMask: { fieldPaths: [...Object.keys(fields), ...Object.keys(signature)] }, currentDocument: read ? { updateTime: read.updateTime } : { exists: false },
+    })) }) });
+  }
+
+  /**
+   * Read → plan → back up → PATCH only the planned fields, on condition the document is unchanged.
+   * `notesPath`: where its internal notes are; `plan` gets them, and changed ones are saved there.
+   */
+  private async patchDocument<T>(path: string, mask: string[] | null, plan: (document: Record<string, any> | undefined) => { patch: FieldPatch; result: T; before: unknown }, mustExist: boolean, notesPath?: string): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       const query = new URLSearchParams();
       mask?.forEach(field => query.append('mask.fieldPaths', field));
       const document = await this.get(`${this.base}/${path}${query.size ? `?${query}` : ''}`);
       if (!document && mustExist) throw new Error(`${path} does not exist.`);
-      const { patch, result, before } = plan(document);
+      const notes = notesPath ? await this.get(`${this.base}/${notesPath}`) as { fields: Record<string, FirestoreValue>; updateTime: string } | undefined : undefined;
+      const { patch, result, before } = plan(document && notes?.fields.notes ? { ...document, fields: { ...document.fields, notes: notes.fields.notes } } : document);
       const fields = Object.keys(patch);
       const write = new URLSearchParams();
       const signature = signedBy(this.tokens.email);
@@ -158,6 +172,10 @@ export class FirestoreSource implements ArchiveSource {
       const entry: BackupEntry = { target: path, fields, before, after: patch };
       await appendBackup(entry);
       try {
+        if (notesPath && 'notes' in patch) {
+          await this.commit([{ path: decodeURIComponent(path), fields: { ...patch, notes: undefined }, read: document as { updateTime: string } }, { path: decodeURIComponent(notesPath), fields: { notes: patch.notes ?? '' }, read: notes }]);
+          return result;
+        }
         await this.request(`${this.base}/${path}?${write}`, {
           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fields: encodeFirestoreFields({ ...patchBody(patch), ...signature }) }),
@@ -187,14 +205,14 @@ export class FirestoreSource implements ArchiveSource {
         const patch = plan(photo);
         const { detectedFaces, detectedFaceCount, ...before } = photo;
         return { patch, before, result: { before: photo, patch } };
-      }, true);
+      }, true, `${PHOTO_NOTES}/${encodeURIComponent(id)}`);
     },
     updateDocument: async (id, plan) => {
       if (!await this.get(`${this.base}/documents/${encodeURIComponent(id)}?mask.fieldPaths=id`)) throw new Error(`No document with id "${id}".`);
       return this.patchDocument(`documents/${encodeURIComponent(id)}`, null, document => {
         const before = toArchiveDocument({ id, ...decodeFirestoreFields(document!.fields) });
         return { patch: plan(before), before, result: undefined };
-      }, true);
+      }, true, `${DOCUMENT_NOTES}/${encodeURIComponent(id)}`);
     },
     loadTreeSuggestions: async () => {
       const document = await this.get(`${this.base}/archive/treeSuggestions`);
@@ -222,13 +240,17 @@ export class FirestoreSource implements ArchiveSource {
       if (!token) throw new Error('Firebase Storage returned no download token.');
       return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
     },
-    createPhoto: record => this.createRecord('photos', record),
-    createDocument: record => this.createRecord('documents', { ...record }),
+    createPhoto: record => this.createRecord('photos', PHOTO_NOTES, record),
+    createDocument: record => this.createRecord('documents', DOCUMENT_NOTES, { ...record }),
   };
 
-  private async createRecord(collection: string, record: Record<string, unknown>) {
+  private async createRecord(collection: string, notesCollection: string, record: Record<string, unknown>) {
     const id = String(record.id);
     await appendBackup({ target: `${collection}/${id}`, fields: Object.keys(record), before: null, after: record });
+    if (record.notes) {
+      const { notes, ...rest } = record;
+      return this.commit([{ path: `${collection}/${id}`, fields: rest }, { path: `${notesCollection}/${id}`, fields: { notes } }]);
+    }
     await this.request(`${this.base}/${collection}/${encodeURIComponent(id)}?currentDocument.exists=false`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: encodeFirestoreFields({ ...record, ...signedBy(this.tokens.email) }) }),
     });
@@ -250,17 +272,18 @@ export class FirestoreSource implements ArchiveSource {
   }
 
   async loadPhotos(): Promise<ArchivePhoto[]> {
-    const [records, indexes] = await Promise.all([
-      this.listCollection('photos', PHOTO_FIELDS), this.listCollection(PHOTO_INDEX_COLLECTION, PHOTO_INDEX_FIELDS),
+    const [records, indexes, notes] = await Promise.all([
+      this.listCollection('photos', PHOTO_FIELDS), this.listCollection(PHOTO_INDEX_COLLECTION, PHOTO_INDEX_FIELDS), this.listCollection(PHOTO_NOTES, ['notes']),
     ]);
     return [...records].map(([id, fields]) => {
       fields.id ||= id;
-      return toArchivePhoto(withIndexes(fields, indexes.get(id)));
+      return toArchivePhoto(withNotes(withIndexes(fields, indexes.get(id)), notes.get(id)));
     });
   }
 
   async loadDocuments(): Promise<ArchiveDocument[]> {
-    return [...await this.listCollection('documents', [])].map(([id, fields]) => toArchiveDocument({ id, ...fields }));
+    const [records, notes] = await Promise.all([this.listCollection('documents', []), this.listCollection(DOCUMENT_NOTES, ['notes'])]);
+    return [...records].map(([id, fields]) => toArchiveDocument(withNotes({ id, ...fields }, notes.get(id))));
   }
 
   async loadFamilyTree(): Promise<FamilyTreeData> {

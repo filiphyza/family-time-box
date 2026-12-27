@@ -7,7 +7,7 @@ import { historyActor, historyEntries, historyEntry, historyFingerprint, history
 export const HISTORY = 'history';
 /** For each thing its newest entry, to notice missed changes without reading the whole history. */
 export const HISTORY_HEADS = 'historyHeads';
-export const HISTORY_COLLECTIONS = ['photos', 'documents', 'archive', 'members', 'suggestions'] as const;
+export const HISTORY_COLLECTIONS = ['photos', 'documents', 'photoNotes', 'documentNotes', 'archive', 'members', 'suggestions'] as const;
 /** Its record says that the first entries were written; until then the nightly run would call everything new. */
 const STARTED = 'started';
 interface Head { path: string; key: string; entryId: string; at: number; fingerprint: string | null } // null: deleted
@@ -56,7 +56,7 @@ const readAll = async (db: Firestore) => {
 const SETTLE_MS = 3600_000;
 /** Adds changes and deletions that no trigger recorded. What was saved in the last hour is left to its trigger. */
 export const catchUp = async (db: Firestore, now = Date.now()): Promise<number> => {
-  const { heads, started, records } = await readAll(db), additions: Addition[] = [];
+  const { heads, started, records } = await readAll(db), additions: Addition[] = [], same: Head[] = [];
   if (!started) { console.warn('The change history was not started yet: run scripts/start-history.mjs.'); return 0; }
   const recent = new Set<string>(), present = new Set<string>();
   /** The object as its newest entry has it. */
@@ -69,6 +69,7 @@ export const catchUp = async (db: Firestore, now = Date.now()): Promise<number> 
       if (head?.fingerprint === hash(historyFingerprint(object))) continue;
       const entry = historyEntry(head && head.fingerprint !== null ? await last(head) : undefined, object, historyActor(path, undefined, data));
       if (entry) additions.push({ id: entryId(path, object, time), path, entry, at: time.toMillis(), late: true });
+      else if (head) same.push({ ...head, fingerprint: hash(historyFingerprint(object)) });
     }
   }
   for (const [key, head] of heads) {
@@ -76,6 +77,11 @@ export const catchUp = async (db: Firestore, now = Date.now()): Promise<number> 
     const before = await last(head), entry = before && historyEntry(before, undefined, NOBODY);
     if (entry) additions.push({ id: hash(head.entryId, 'gone'), path: head.path, entry, at: now, late: true });
   }
+  // What differs without being a change, as moved notes do, is compared like this from now on.
+  for (let start = 0; start < same.length; start += CHUNK) await db.runTransaction(async transaction => {
+    const chunk = same.slice(start, start + CHUNK), refs = chunk.map(head => db.collection(HISTORY_HEADS).doc(hash(head.key)));
+    (await transaction.getAll(...refs)).forEach((stored, index) => { if (stored.data()?.entryId === chunk[index].entryId) transaction.set(refs[index], chunk[index]); });
+  });
   return write(db, additions);
 };
 
@@ -83,7 +89,7 @@ export const catchUp = async (db: Firestore, now = Date.now()): Promise<number> 
 export const startHistory = async (db: Firestore, { apply }: { apply: boolean }): Promise<{ missing: number; written: number; treeBytes: number }> => {
   const { heads, records } = await readAll(db), at = Date.now();
   const additions = records.flatMap(({ path, data }) => historyObjects(path, data).filter(object => !heads.has(keyOf(object))).map((object): Addition => (
-    { id: hash(path, keyOf(object), 'start'), path, at, entry: { ...historyEntry(undefined, object, { by: null, via: 'script' })!, action: 'start' } })));
+    { id: hash(path, keyOf(object), 'start'), path, at, entry: { ...historyEntry(undefined, object, NOBODY)!, via: 'script', action: 'start' } })));
   const tree = records.find(({ path }) => path === 'archive/familyTree');
   const written = apply ? await write(db, additions) : 0;
   if (apply) await db.collection(HISTORY_HEADS).doc(STARTED).set({ at });

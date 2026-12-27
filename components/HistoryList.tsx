@@ -87,7 +87,7 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
     : changes.flatMap((change, index) => { const shown = line(change); return shown && !changes.slice(0, index).some(other => line(other)?.label === shown.label) ? [shown] : []; });
   return <li className="space-y-1 py-3 text-sm text-ink">
     <p className="text-xs text-ink-soft"><time dateTime={new Date(at).toISOString()}>{time}</time>{!suggestion && <> · <span className="font-semibold text-ink">{who}</span></>}{via === 'claude' && ` · ${h.withClaude}`}{late && ` · ${h.late}`}</p>
-    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
+    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion || kind === 'notes' ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
     {(suggestion || action !== 'changed') && <p>{title}</p>}
     {lines.map(item => <Line key={item.label} {...item} showAll={h.showAll} />)}
     {!suggestion && (action === 'deleted' || action === 'start' || action === 'created') && <Record_ record={record} words={words} />}

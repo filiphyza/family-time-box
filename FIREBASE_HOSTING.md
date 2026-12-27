@@ -12,6 +12,7 @@ to their email address. Everyone else sees a sign-in screen, and after signing i
 | Search data (face signatures, scene fingerprints) | Firestore `photoIndexes/*`, one per photo | Editors and the owner (`firebase/firestore.rules`) |
 | Documents (letters, IDs, magazines…) | Firestore `documents/*` | People with access (`firebase/firestore.rules`) |
 | Image files | Cloud Storage `photos/<id>/…`, `documents/<id>/…` | People with access (`firebase/storage.rules`) |
+| Internal notes | Firestore `photoNotes/*` and `documentNotes/*`, under the id of the photo or document | Editors and the owner |
 | People with access | Firestore `members/<email>` | The owner; everyone else only their own record |
 | Corrections suggested by relatives | Firestore `suggestions/*` | Editors and the owner; relatives only their own |
 | Change history | Firestore `history/*`, written only by the server | The owner; editors without changes to people and settings |
@@ -184,6 +185,19 @@ To move an archive created before this change, do these steps once, in this orde
 
 The app, the analysis function and the connector all read search data still inside a photo record while that photo
 has no `photoIndexes` record, so nothing breaks before or during the move.
+
+## Internal notes in their own records (December 2026)
+
+Relatives can read every photo and document record, and a rule cannot hide one field of it. So the internal notes are
+in records of their own, which only editors may read. An archive from before still has them in the photos and documents.
+Do these steps once, in this order:
+
+1. Deploy the rules: `npx firebase deploy --only firestore:rules --project <projectId>`. The new app cannot open the
+   archive without them. An older app that is still open can no longer save notes until it is reloaded.
+2. Deploy the functions, or the history will call every move a change and the connector will miss the moved notes.
+3. Publish the app. It reads notes in both places.
+4. Move the notes: `node scripts/move-notes.mjs --key <service-account.json>` counts them, with `--apply` it moves them.
+   It first saves a copy of all of them next to the key. Until this is done, relatives still receive the old ones.
 
 ## Documents section
 

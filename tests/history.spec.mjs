@@ -151,6 +151,16 @@ test('something without changes says so; an archive in the browser has no histor
   await expect(page.getByRole('button', { name: 'Change history', exact: true })).toHaveCount(0);
 });
 
+test('changed internal notes are listed with their photo, for the whole archive and at the photo', async ({ page }) => {
+  const change = { kind: 'notes', targetId: 'photo:one', targets: ['photo:one'], label: 'Album 4', action: 'changed', at: 1_760_000_000_000, by: null, via: 'app', changes: [{ field: 'notes', before: 'Album 3', after: 'Album 4' }], record: { notes: 'Album 4', kind: 'photo', targetId: 'one' } };
+  await openCloudApp(page, { data: archive({ photos: { one: photo('one', { description: 'Garden' }) }, history: { change } }) });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Change history', exact: true }).click();
+  const entry = page.getByRole('list', { name: 'Changes', exact: true }).locator(':scope > li');
+  await expect(entry).toContainText('Internal notes · Photo: Garden');
+  await expect(entry).toContainText('Internal notes: Album 3 → Album 4');
+});
+
 for (const width of [1280, 375]) test(`fits ${width} px in Slovak`, async ({ page }) => {
   await page.setViewportSize({ width, height: 800 });
   await openCloudApp(page, { data: data(), language: 'sk' });

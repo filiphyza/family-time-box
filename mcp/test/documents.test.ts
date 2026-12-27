@@ -161,8 +161,16 @@ describe('tools on the hosted archive', () => {
       if (url.host === 'firebasestorage.googleapis.com') { objects.push(url.searchParams.get('name')!); return reply(200, { downloadTokens: 'tok' }); }
       const key = decodeURIComponent(url.pathname.split('(default)/documents/')[1]);
       if (!init.method) {
-        if (key === 'documents') return reply(200, { documents: [...docs].filter(([name]) => name.startsWith('documents/')).map(([name, doc]) => ({ name: `x/${name}`, ...doc })) });
+        if (!key.includes('/')) return reply(200, { documents: [...docs].filter(([name]) => name.startsWith(`${key}/`)).map(([name, doc]) => ({ name: `x/${name}`, ...doc })) });
         return docs.has(key) ? reply(200, { name: `x/${key}`, ...docs.get(key) }) : reply(404, {});
+      }
+      if (url.pathname.endsWith('/documents:commit')) {
+        for (const { update, updateMask } of JSON.parse(String(init.body)).writes) {
+          const name = update.name.split('(default)/documents/')[1], fields = { ...docs.get(name)?.fields };
+          for (const field of updateMask.fieldPaths) if (update.fields[field]) fields[field] = update.fields[field]; else delete fields[field];
+          docs.set(name, { fields, updateTime: `t${++clock}` });
+        }
+        return reply(200, {});
       }
       beforePatch?.(); beforePatch = undefined;
       const current = docs.get(key), expected = url.searchParams.get('currentDocument.updateTime');
@@ -206,6 +214,19 @@ describe('tools on the hosted archive', () => {
 
     expect((await call('add_document_pages', { documentId, paths: [scan] })).data).toMatchObject({ added: 1, pageCount: 3 });
     expect(get(`documents/${documentId}`).pages.slice(0, 2)).toEqual(saved.pages);
+  });
+
+  it('keeps notes apart from the document, for a new and for an existing one', async () => {
+    const scan = path.join(dir, 'scan.jpg');
+    await writeFile(scan, solid(30, 40));
+    const { documentId } = (await call('create_document', { paths: [scan], notes: 'Transcript' })).data;
+    expect(get(`documents/${documentId}`).notes || '').toBe('');
+    expect(get(`documentNotes/${documentId}`)).toMatchObject({ notes: 'Transcript', changedBy: 'someone@example.com' });
+    await call('update_document', { documentId: 'd2', name: 'Preukaz', notes: 'Found' });
+    expect(get('documents/d2')).toMatchObject({ name: 'Preukaz' });
+    expect(get('documents/d2').notes || '').toBe('');
+    expect(get('documentNotes/d2').notes).toBe('Found');
+    expect((await call('get_document', { documentId: 'd2' })).data.notes).toBe('Found');
   });
 
   it('stores nothing when a detail or file is wrong', async () => {

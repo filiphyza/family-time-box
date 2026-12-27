@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where, type Firestore } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, query, setDoc, updateDoc, where, type Firestore } from 'firebase/firestore';
 import { deleteObject, getBytes, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 
 const emulated = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -21,6 +21,7 @@ const seedRecords = (me: string): Record<string, object> => {
     'members/other@example.com': member('relative', old), 'members/leaving@example.com': member('editor', marked),
     'members/owner2@example.com': member('owner', marked),
     'photos/p': { id: 'p', date: '1950', originalUrl: 'one', ...old }, 'photos/marked': { id: 'marked', originalUrl: 'one', ...marked },
+    'photoNotes/p': { notes: 'Album', ...old }, 'photoNotes/marked': { notes: 'Album', ...marked }, 'documentNotes/d': { notes: 'Attic', ...old }, 'photos/unmoved': { id: 'unmoved', originalUrl: 'one', notes: 'Album', ...old },
     'photoIndexes/p': { a: 1 }, 'documents/d': { id: 'd', name: 'Letter', pages: [{ id: '1' }, { id: '2' }], ...old }, 'documents/marked': { id: 'marked', pages: [], ...marked },
     'archive/familyTree': { rootId: 'a', people: [{ id: 'a' }, { id: 'b' }], families: [], ...old },
     'archive/treeSuggestions': { suggestions: [], ...old }, 'archive/settings': { ai: { keys: { gemini: 'k' } }, ...old },
@@ -93,6 +94,23 @@ describe.skipIf(!emulated)('security rules', () => {
     row('delete a document nobody marked', nobody, db => deleteDoc(doc(db, 'documents/d')));
     row('delete search data', ownerOnly, db => deleteDoc(doc(db, 'photoIndexes/p')));
     row('delete the tree', ownerOnly, db => deleteDoc(doc(db, 'archive/familyTree')));
+  });
+
+  describe('internal notes', () => {
+    row('read the notes of a photo', editors, db => getDoc(doc(db, 'photoNotes/p')));
+    row('list the notes of the photos', editors, db => getDocs(collection(db, 'photoNotes')));
+    row('list the notes of the documents', editors, db => getDocs(collection(db, 'documentNotes')));
+    row('add notes', editors, (db, me) => setDoc(doc(db, 'photoNotes/new'), { notes: 'x', ...signed(me) }));
+    row('change notes', editors, (db, me) => setDoc(doc(db, 'documentNotes/d'), { notes: 'x', ...signed(me) }));
+    row('change notes without a signature', nobody, db => setDoc(doc(db, 'documentNotes/d'), { notes: 'x' }));
+    row('delete notes', ownerOnly, db => deleteDoc(doc(db, 'photoNotes/marked')));
+    row('delete notes nobody marked', nobody, db => deleteDoc(doc(db, 'photoNotes/p')));
+    row('delete notes that are not there', ownerOnly, db => deleteDoc(doc(db, 'photoNotes/none')));
+    row('put notes into a photo', nobody, (db, me) => updateDoc(doc(db, 'photos/p'), { notes: 'x', ...signed(me) }));
+    row('put notes into a new document', nobody, (db, me) => setDoc(doc(db, 'documents/new'), { id: 'new', pages: [], notes: 'x', ...signed(me) }));
+    row('change a photo that still carries notes', editors, (db, me) => updateDoc(doc(db, 'photos/unmoved'), { date: '1951', ...signed(me) }));
+    row('move the notes out of a photo', editors, (db, me) => updateDoc(doc(db, 'photos/unmoved'), { notes: deleteField(), ...signed(me) }));
+    row('read another collection', nobody, db => getDocs(collection(db, 'mcpBackups')));
   });
 
   describe('what only editors need', () => {

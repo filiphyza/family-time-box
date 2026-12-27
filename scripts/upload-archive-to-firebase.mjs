@@ -115,12 +115,13 @@ const worker = async () => {
   for (let photo = queue.shift(); photo; photo = queue.shift()) {
     try {
       // Search data (face signatures, scene fingerprint) goes to its own record, as the app stores it.
-      const { faceRecognition, similarityIndex, ...record } = { ...photo, isRestoring: false };
+      const { faceRecognition, similarityIndex, notes, ...record } = { ...photo, isRestoring: false };
       for (const [field, kind] of kinds) {
         if (photo[field]) record[field] = await uploadFile(path.join(archive, photo[field]), `photos/${photo.id}/${kind}`);
       }
       const batch = db.batch();
       batch.set(db.doc(`photos/${photo.id}`), { ...record, ...signature });
+      if (notes) batch.set(db.doc(`photoNotes/${photo.id}`), { notes, ...signature }); // for editors only
       batch.set(db.doc(`photoIndexes/${photo.id}`), {
         ...(faceRecognition ? { faceRecognition } : {}), ...(similarityIndex ? { similarityIndex } : {}), updatedAt: FieldValue.serverTimestamp(),
       });

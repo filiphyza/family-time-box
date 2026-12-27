@@ -70,6 +70,14 @@ describe('what goes into the history', () => {
     expect(historyEntries('suggestions/s1', sent, undefined)[0]).toMatchObject({ by: 'jan@example.com', action: 'deleted' });
   });
 
+  it('internal notes, shown at their photo; moving them out of it is no change', () => {
+    expect(historyEntries('photoNotes/p1', { notes: 'Album 3' }, { notes: 'Album 4', ...EVA })).toEqual([{ kind: 'notes', targetId: 'photo:p1', label: 'Album 4', targets: ['photo:p1'], action: 'changed', by: 'eva@example.com', via: 'app',
+      changes: [{ field: 'notes', before: 'Album 3', after: 'Album 4' }], record: { notes: 'Album 4', kind: 'photo', targetId: 'p1' } }]);
+    expect(historyEntries('documentNotes/d1', undefined, { notes: 'Attic', ...EVA })).toMatchObject([{ kind: 'notes', targets: ['document:d1'], action: 'created' }]);
+    expect(historyEntries('photos/p1', { ...photo, notes: 'Album 3' }, { ...photo, changedVia: 'script' })).toEqual([]);
+    expect(historyEntries('photoNotes/p1', undefined, { notes: 'Album 3', changedVia: 'script' })).toEqual([]);
+  });
+
   it('suggestions of the AI for the tree, and people with access', () => {
     const suggestion = { id: 't1', kind: 'relative', personId: 'a', name: 'New Person' };
     expect(historyEntries('archive/treeSuggestions', { suggestions: [] }, { suggestions: [suggestion], ...CLAUDE })).toEqual([expect.objectContaining({ kind: 'treeSuggestion', targetId: 't1', action: 'created', label: 'New Person', targets: ['treeSuggestion:t1', 'person:a'], via: 'claude' })]);
@@ -98,7 +106,7 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
     if (!emulated) { db = memory(); return; }
     const [{ initializeApp, getApps }, { getFirestore }] = await Promise.all([import('firebase-admin/app'), import('firebase-admin/firestore')]);
     db = getFirestore(getApps()[0] ?? initializeApp({ projectId: 'demo-ftb' }));
-    for (const name of ['photos', 'documents', 'archive', 'members', 'suggestions', 'history', 'historyHeads']) await db.recursiveDelete(db.collection(name));
+    for (const name of ['photos', 'documents', 'photoNotes', 'documentNotes', 'archive', 'members', 'suggestions', 'history', 'historyHeads']) await db.recursiveDelete(db.collection(name));
   });
   const entries = async () => (await db.collection('history').get()).docs.map((item: any) => item.data()).sort((a: any, b: any) => a.at - b.at);
   /** Saves a record and returns what the trigger would get. */
@@ -139,6 +147,19 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
       expect.objectContaining({ targetId: 'p2', action: 'deleted', by: null, via: 'unknown', label: 'Wedding', record: expect.objectContaining({ dateOfPhoto: '1950' }) }),
       expect.objectContaining({ kind: 'person', targetId: 'a', action: 'created' })]));
     expect(await catchUp(db, LATER)).toBe(0);
+  });
+
+  it('notes that a script moved are not news for the nightly check, but a missed change of them is', async () => {
+    await save('photos/p1', { ...photo, notes: 'Album 3', ...EVA });
+    await startHistory(db, { apply: true });
+    await save('photos/p1', { ...photo, changedVia: 'script' });
+    await save('photoNotes/p1', { notes: 'Album 3', changedVia: 'script' });
+    const known = async () => (await db.collection('historyHeads').get()).docs.map((item: any) => item.data()).find((head: any) => head.key === 'photo:p1').fingerprint;
+    const before = await known();
+    expect(await catchUp(db, LATER)).toBe(0);
+    expect(await known()).not.toBe(before); // looked up once, not every night
+    await save('photoNotes/p1', { notes: 'Album 4', ...EVA });
+    expect(await catchUp(db, LATER)).toBe(1);
   });
 
   it('leaves alone what was saved just now: its own entry may still come', async () => {

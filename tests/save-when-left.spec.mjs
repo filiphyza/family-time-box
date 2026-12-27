@@ -87,7 +87,7 @@ test('a document field is saved once, when it is left', async ({ page }) => {
   const notes = page.getByRole('textbox', { name: 'Internal notes', exact: true });
   await notes.waitFor();
   server.written.length = 0;
-  const saves = () => savesOf(server, 'documents/d', 'notes');
+  const saves = () => savesOf(server, 'documentNotes/d', 'notes');
   await notes.pressSequentially('From the attic', { delay: 30 });
   await quiet(page);
   expect(saves()).toHaveLength(0);

@@ -33,6 +33,7 @@ describe('FirestoreSource', () => {
       if (url.includes('/documents/photoIndexes?')) return reply(200, {
         documents: [{ name: 'projects/demo/databases/(default)/documents/photoIndexes/b', fields: { faceRecognition: face(2) } }],
       });
+      if (url.includes('/documents/photoNotes?')) return reply(200, { documents: [{ name: 'projects/demo/databases/(default)/documents/photoNotes/b', fields: { notes: { stringValue: 'Album' } } }] });
       return reply(200, {
         documents: [{ name: `projects/demo/databases/(default)/documents/photos/${page2 ? 'b' : 'a'}`, fields: {
           description: { stringValue: 'x' },
@@ -44,7 +45,7 @@ describe('FirestoreSource', () => {
     const photos = await new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadPhotos();
     expect(photos.map(photo => photo.id)).toEqual(['a', 'b']);
     expect(photos[0]).toMatchObject({ detectedFaceCount: 1, people: [], faceTags: [] });
-    expect(photos[1]).toMatchObject({ detectedFaceCount: 2 });
+    expect(photos[1]).toMatchObject({ detectedFaceCount: 2, notes: 'Album' });
     expect(JSON.stringify(photos)).not.toContain('embedding');
 
     const firestoreCalls = requests.filter(request => request.url.startsWith('https://firestore'));
@@ -52,7 +53,7 @@ describe('FirestoreSource', () => {
     const indexCalls = firestoreCalls.filter(call => call.url.includes('/documents/photoIndexes?'));
     expect(photoCalls).toHaveLength(2);
     expect(indexCalls).toHaveLength(1);
-    expect(firestoreCalls).toHaveLength(3);
+    expect(firestoreCalls).toHaveLength(4); // and the notes
     expect(photoCalls[0].url).toContain('/projects/demo/databases/(default)/documents/photos?');
     expect(photoCalls[0].url).toContain('mask.fieldPaths=faceTags');
     for (const call of firestoreCalls) expect(call.url).not.toContain('similarityIndex');
