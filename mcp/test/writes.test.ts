@@ -34,11 +34,22 @@ class FakeFirestore {
     this.requests.push({ method, url: input, body });
     const docPath = decodeURIComponent(url.pathname.split('/documents/')[1]);
     if (method === 'GET') {
-      if (docPath === 'photos') {
-        return reply(200, { documents: [...this.docs].filter(([key]) => key.startsWith('photos/')).map(([key, doc]) => ({ name: `x/documents/${key}`, ...doc })) });
+      if (!docPath.includes('/')) {
+        return reply(200, { documents: [...this.docs].filter(([key]) => key.startsWith(`${docPath}/`)).map(([key, doc]) => ({ name: `x/documents/${key}`, ...doc })) });
       }
       const doc = this.docs.get(docPath);
       return doc ? reply(200, { name: `x/documents/${docPath}`, ...doc }) : reply(404, { error: { status: 'NOT_FOUND' } });
+    }
+    if (url.pathname.endsWith('/documents:commit')) {
+      const writes = (body.writes as any[]).map(write => ({ ...write, path: write.update.name.split('/documents/')[1] }));
+      writes.forEach(write => this.beforePatch?.(write.path));
+      if (writes.some(({ path, currentDocument: { exists, updateTime } }) => exists === false ? this.docs.has(path) : this.docs.get(path)?.updateTime !== updateTime)) return reply(400, { error: { status: 'FAILED_PRECONDITION' } });
+      for (const { path, update, updateMask } of writes) {
+        const fields = { ...this.docs.get(path)?.fields };
+        for (const field of updateMask.fieldPaths) if (update.fields[field]) fields[field] = update.fields[field]; else delete fields[field];
+        this.docs.set(path, { fields, updateTime: this.tick() });
+      }
+      return reply(200, {});
     }
     this.beforePatch?.(docPath);
     const current = this.docs.get(docPath);
@@ -165,18 +176,26 @@ describe('suggestion tools against Firestore', () => {
   it('adds to internal notes and never replaces them', async () => {
     const before = firestore.get('photos/p1')!;
     expect((await call('add_photo_notes', { photoId: 'p1', text: '  Album 3, strana 2 ' })).data).toEqual({ saved: true, photoId: 'p1', notes: 'Album 3, strana 2' });
-    const patch = firestore.requests.find(request => request.method === 'PATCH')!;
-    expect(new URL(patch.url).searchParams.getAll('updateMask.fieldPaths')).toEqual(['notes', 'changedBy', 'changedVia']);
+    // They are kept apart from the photo, which relatives can read.
+    expect(firestore.get('photos/p1')).toEqual({ ...before, ...SIGNED });
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3, strana 2', ...SIGNED });
     // Someone writes in the app between the connector's read and write: both texts are kept.
     let raced = false;
-    firestore.beforePatch = path => { if (!raced) { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: 'Album 3, strana 2\n\nPísala babka' }); } };
+    firestore.beforePatch = path => { if (!raced && path === 'photoNotes/p1') { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: 'Album 3, strana 2\n\nPísala babka' }); } };
     await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' });
-    expect(firestore.get('photos/p1')).toEqual({ ...before, notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo', ...SIGNED });
-    const writes = firestore.requests.filter(request => request.method === 'PATCH').length;
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo', ...SIGNED });
+    const writes = firestore.requests.filter(request => request.method !== 'GET').length;
     expect((await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' })).text).toContain('already contain');
     expect((await call('add_photo_notes', { photoId: 'p1', text: '   ' })).text).toContain('empty');
-    expect(firestore.requests.filter(request => request.method === 'PATCH')).toHaveLength(writes);
+    expect(firestore.requests.filter(request => request.method !== 'GET')).toHaveLength(writes);
     expect((await call('search_photos', { text: 'fotil dedo' })).data.photos).toMatchObject([{ id: 'p1' }]);
+  });
+
+  it('moves notes that the photo still carries when it adds to them', async () => {
+    firestore.put('photos/p1', { ...firestore.get('photos/p1')!, notes: 'Old' });
+    expect((await call('add_photo_notes', { photoId: 'p1', text: 'New' })).data.notes).toBe('Old\n\nNew');
+    expect(firestore.get('photos/p1')).not.toHaveProperty('notes');
+    expect(firestore.get('photoNotes/p1')!.notes).toBe('Old\n\nNew');
   });
 
   it('marks details as unconfirmed, keeping values and earlier marks', async () => {

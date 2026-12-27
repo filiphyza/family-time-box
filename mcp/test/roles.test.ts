@@ -56,6 +56,19 @@ describe('what a relative gets', () => {
     expect(await (await connect(archive(), 'editor'))('get_photo', { photoId: 'p1' })).toContain('Private p1');
   });
 
+  it('does not get notes that are kept apart, which an editor reads and adds to', async () => {
+    const records: Record<string, any> = { ...archive(), 'photoNotes/p1': { notes: 'Secret photo' }, 'documentNotes/d1': { notes: 'Secret letter' } }, call = await connect(records, 'relative');
+    expect(await call('get_photo', { photoId: 'p1' }) + await call('get_document', { documentId: 'd1' })).not.toMatch(/Secret|Private/);
+    const edit = await connect(records, 'editor'), signed = { changedBy: 'eva@example.com', changedVia: 'claude' };
+    expect(await edit('get_photo', { photoId: 'p1' })).toContain('Secret photo');
+    expect(await edit('get_document', { documentId: 'd1' })).toContain('Secret letter');
+    await edit('add_photo_notes', { photoId: 'p1', text: 'More' });
+    await edit('update_document', { documentId: 'd1', notes: 'Read', replace: true });
+    expect(records['photoNotes/p1']).toEqual({ notes: 'Secret photo\n\nMore', ...signed });
+    expect(records['documentNotes/d1']).toEqual({ notes: 'Read', ...signed });
+    expect([records['photos/p1'], records['documents/d1']].some(record => 'notes' in record)).toBe(false);
+  });
+
   it('is sent to the app for a correction, and changes nothing', async () => {
     const records = archive(), before = structuredClone(records), call = await connect(records, 'relative');
     for (const [name, args] of [['suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' }], ['add_photo_notes', { photoId: 'p3', text: 'x' }],

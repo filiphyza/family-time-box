@@ -1,9 +1,9 @@
 // What the change history says about a save. The server writes it (functions/src/history.ts), the app shows it.
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
 
-export type HistoryKind = 'photo' | 'document' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
+export type HistoryKind = 'photo' | 'document' | 'notes' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
 /** What editors may read about; the rules refuse them the rest. */
-export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'person', 'family', 'treeSuggestion', 'suggestion'];
+export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'notes', 'person', 'family', 'treeSuggestion', 'suggestion'];
 export const OWNER_HISTORY: readonly HistoryKind[] = [...EDITOR_HISTORY, 'member', 'settings'];
 export interface HistoryChange { field: string; before?: unknown; after?: unknown }
 export interface HistoryEntry {
@@ -41,6 +41,11 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
   const one = (kind: HistoryKind, label: string, targets: string[] = []): HistoryObject[] => [{ kind, targetId: id, label, targets: [`${kind}:${id}`, ...targets], record }];
   if (collection === 'photos') return one('photo', text(data.description) || text(data.fileName) || id);
   if (collection === 'documents') return one('document', text(data.name) || text(data.pages?.[0]?.fileName) || id);
+  // What they are about is said like that of a suggestion.
+  if (path.startsWith('photoNotes/') || path.startsWith('documentNotes/')) {
+    const about = collection === 'photoNotes' ? 'photo' : 'document';
+    return [{ kind: 'notes', targetId: `${about}:${id}`, label: text(data.notes) || id, targets: [`${about}:${id}`], record: { ...record, kind: about, targetId: id } }];
+  }
   if (collection === 'members') return one('member', id);
   if (collection === 'suggestions') return one('suggestion', text(data.value) || id, [`${data.kind}:${data.targetId}`]);
   if (path === 'archive/settings') return one('settings', id);
@@ -78,7 +83,7 @@ const changesBetween = (kind: HistoryKind, before: Data, after: Data): HistoryCh
   return [...new Set([...old.keys(), ...now.keys()])].sort().flatMap(field => {
     const value = (from: Map<string, unknown>) => isSecret(kind, field) ? from.get(field) || undefined : from.get(field);
     const [was, is] = [value(old), value(now)];
-    if (stable(was) === stable(is)) return [];
+    if (stable(was) === stable(is) || is === undefined && field === 'notes' && (kind === 'photo' || kind === 'document')) return []; // moved to a record of their own (utils/privateNotes.ts)
     const show = (item: unknown) => isSecret(kind, field) ? 'set' : item;
     return [{ field, ...(was === undefined ? {} : { before: show(was) }), ...(is === undefined ? {} : { after: show(is) }) }];
   });
@@ -97,7 +102,7 @@ export const historyActor = (path: string, before: object | undefined, after: ob
 /** The entry for one object, or null when nothing in it changed. Without `before` it is new, without `after` gone. */
 export const historyEntry = (before: HistoryObject | undefined, after: HistoryObject | undefined, actor: Actor): NewHistoryEntry | null => {
   const object = (after ?? before)!, changes = before && after ? changesBetween(object.kind, before.record, after.record) : [];
-  if (before && after && !changes.length) return null;
+  if (before && after && !changes.length || !before && object.kind === 'notes' && actor.via === 'script') return null; // scripts/move-notes.mjs adds no notes, it moves them
   return { ...shown(object), targets: [...new Set([...after?.targets ?? [], ...before?.targets ?? []])], action: !before ? 'created' : after ? 'changed' : 'deleted', ...actor, changes };
 };
 

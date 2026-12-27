@@ -38,10 +38,23 @@ service cloud.firestore {
       return request.resource.data.get(list, []).size() >= resource.data.get(list, []).size() || isOwner();
     }
 
+    // The internal notes are for editors, so they are not in the records that everyone reads. Those from
+    // before still carry them until they are moved; nobody adds or changes notes there any more.
+    function withoutNewNotes() {
+      return request.resource.data.get('notes', '') == ''
+        || resource != null && request.resource.data.notes == resource.data.get('notes', '');
+    }
+    match /{collection}/{recordId} {
+      function isNotes() { return collection in ['photoNotes', 'documentNotes']; }
+      allow read: if isNotes() && isEditor();
+      allow create, update: if isNotes() && isEditor() && signed() && request.resource.data.notes is string;
+      allow delete: if isNotes() && isOwner() && (resource == null || marked());
+    }
+
     match /photos/{photoId} {
       allow read: if isMember();
-      allow create: if isEditor() && signed();
-      allow update: if isEditor() && signed()
+      allow create: if isEditor() && signed() && withoutNewNotes();
+      allow update: if isEditor() && signed() && withoutNewNotes()
         && (request.resource.data.get('originalUrl', '') == resource.data.get('originalUrl', '') || isOwner());
       allow delete: if isOwner() && marked();
     }
@@ -56,8 +69,8 @@ service cloud.firestore {
     // Letters, IDs, magazines…: one record per document, with its pages in order.
     match /documents/{documentId} {
       allow read: if isMember();
-      allow create: if isEditor() && signed();
-      allow update: if isEditor() && signed() && keeps('pages');
+      allow create: if isEditor() && signed() && withoutNewNotes();
+      allow update: if isEditor() && signed() && withoutNewNotes() && keeps('pages');
       allow delete: if isOwner() && marked();
     }
 
@@ -125,7 +138,7 @@ service cloud.firestore {
     // Written by the server alone. Changes to people and settings are the owner's business.
     match /history/{entryId} {
       allow read: if isOwner()
-        || isEditor() && resource.data.kind in ['photo', 'document', 'person', 'family', 'treeSuggestion', 'suggestion'];
+        || isEditor() && resource.data.kind in ['photo', 'document', 'notes', 'person', 'family', 'treeSuggestion', 'suggestion'];
       allow write: if false;
     }
 

@@ -50,6 +50,8 @@ const recording = (document: string) => onDocumentWritten({ region, memory: '256
 });
 export const historyOfPhotos = recording('photos/{id}');
 export const historyOfDocuments = recording('documents/{id}');
+export const historyOfPhotoNotes = recording('photoNotes/{id}');
+export const historyOfDocumentNotes = recording('documentNotes/{id}');
 export const historyOfArchive = recording('archive/{id}');
 export const historyOfMembers = recording('members/{id}');
 export const historyOfSuggestions = recording('suggestions/{id}');

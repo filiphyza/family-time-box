@@ -1,9 +1,10 @@
 import type { Firestore } from 'firebase/firestore';
-import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, updateDoc, writeBatch, type Transaction, type WriteBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
 import { sameValue } from '../utils/photoChanges';
+import { DOCUMENT_NOTES, withNotes } from '../utils/privateNotes';
 import { signedInUser } from './firebaseApp';
 import { deleteSigned, signature, unsigned } from './members';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
@@ -363,14 +364,16 @@ export const sendEdit = async <Stored, Result>(attempt: (report: (stored: Stored
 };
 
 export class CloudDocumentBackend implements DocumentBackend {
-  constructor(private db: Firestore, private storage: FirebaseStorage) {}
+  /** `readsNotes`: whether the user may read the internal notes, which are records of their own. */
+  constructor(private db: Firestore, private storage: FirebaseStorage, private readsNotes: () => Promise<boolean>) {}
 
   async loadRecords() {
     this.reader = signedInUser();
-    const { docs, metadata } = await getDocs(collection(this.db, 'documents'));
+    const [{ docs, metadata }, notes] = await Promise.all([getDocs(collection(this.db, 'documents')), this.readsNotes().then(yes => yes ? getDocs(collection(this.db, DOCUMENT_NOTES)) : null)]);
     // Offline, nothing on this device does not mean that the archive has none.
     if (!docs.length && metadata.fromCache) throw new DocumentsNotHereError();
-    return docs.map(snapshot => unsigned(snapshot.data()) as ArchiveDocument);
+    const byId = new Map(notes?.docs.map(snapshot => [snapshot.id, snapshot.data()]));
+    return docs.map(snapshot => withNotes({ notes: '', ...unsigned(snapshot.data()) } as ArchiveDocument, byId.get(snapshot.id)));
   }
   async imageUrl(reference: string) { return reference; }
   async putImage(documentId: string, name: string, image: Blob) {
@@ -378,9 +381,21 @@ export class CloudDocumentBackend implements DocumentBackend {
     await uploadBytes(file, image, { contentType: image.type });
     return getDownloadURL(file);
   }
-  async createRecord(record: ArchiveDocument) { await setDoc(doc(this.db, 'documents', record.id), { ...record, ...signature() }); }
+  async createRecord({ notes, ...record }: ArchiveDocument) {
+    const batch = writeBatch(this.db);
+    batch.set(doc(this.db, 'documents', record.id), { ...record, ...signature() });
+    if (notes) batch.set(doc(this.db, DOCUMENT_NOTES, record.id), { notes, ...signature() });
+    await batch.commit();
+  }
   private fields(changes: Record<string, unknown>) {
     return { ...Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === undefined ? deleteField() : value])), ...signature() };
+  }
+
+  /** The notes go to their own record, and out of the document if it still carries some. */
+  private change(write: Transaction | WriteBatch, id: string, changes: Record<string, unknown>) {
+    const target = write as WriteBatch, moves = 'notes' in changes;
+    target.update(doc(this.db, 'documents', id), this.fields(moves ? { ...changes, notes: undefined } : changes));
+    if (moves) target.set(doc(this.db, DOCUMENT_NOTES, id), { notes: changes.notes ?? '', ...signature() });
   }
 
   private reader?: string; // who the documents were loaded for; another tab can sign someone else in
@@ -392,7 +407,11 @@ export class CloudDocumentBackend implements DocumentBackend {
    */
   async editRecord(id: string, edit: DocumentEdit, again?: ArchiveDocument) {
     if (signedInUser() !== this.reader) throw new NotSentError();
-    if (!edit.lists.length) { await updateDoc(doc(this.db, 'documents', id), this.fields(edit.fields)); return; }
+    if (!edit.lists.length) {
+      const batch = writeBatch(this.db);
+      this.change(batch, id, edit.fields);
+      return batch.commit() as Promise<undefined>;
+    }
     return sendEdit<ArchiveDocument | undefined, Written>(report => this.changeRecord(id, stored => {
       if (signedInUser() !== this.reader) throw new NotSentError();
       report(stored, false);
@@ -414,7 +433,7 @@ export class CloudDocumentBackend implements DocumentBackend {
       const before = unsigned((await transaction.get(reference)).data()) as ArchiveDocument;
       const after = change(before);
       const changes = changedFields(before, after);
-      if (Object.keys(changes).length) transaction.update(reference, this.fields(changes));
+      if (Object.keys(changes).length) this.change(transaction, id, changes);
       return { before, after };
     }, { maxAttempts });
     // Unlike other writes, a transaction leaves the offline copy as it was.
@@ -424,6 +443,9 @@ export class CloudDocumentBackend implements DocumentBackend {
   async deleteRecord(id: string) {
     const record = doc(this.db, 'documents', id);
     await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
+    const notes = doc(this.db, DOCUMENT_NOTES, id);
+    try { await deleteSigned(fields => updateDoc(notes, fields), () => deleteDoc(notes)); }
+    catch (error) { console.warn('Could not remove the notes of a deleted document.', error); }
   }
   async deleteImages(documentId: string, references: string[] | 'all') {
     const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));
