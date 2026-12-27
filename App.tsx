@@ -26,8 +26,9 @@ import { useDocuments } from './hooks/useDocuments';
 import { useFamilyTree } from './hooks/useFamilyTree';
 import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
-import { collectSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
+import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
 import type { SaveSeries } from './components/SeriesDialogs';
+import { SeriesDrag } from './components/SeriesDrag';
 import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
@@ -132,6 +133,8 @@ const App: React.FC = () => {
   const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
   const [bulkIds, setBulkIds] = useState<string[] | null>(null); // the photos in the open dialog
   const bulkChanges = useRef<BulkChange[]>([]); // what the open dialog has saved so far
+  const [newSeries, setNewSeries] = useState<string[] | null>(null); // photos dropped to start a series; otherwise the selected ones
+  const [dropWork, setDropWork] = useState<{ left: string[]; total: number; series: PhotoSeries | null; saving: boolean } | null>(null);
   const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
@@ -504,17 +507,34 @@ const App: React.FC = () => {
     setSelection(left.length ? new Set(left) : null);
     return left;
   };
-  const openSeriesDialog = (dialog: 'add' | PhotoSeries) => { bulkChanges.current = []; setBulkResult(null); setSeriesDialog(dialog); };
+  const openSeriesDialog = (dialog: 'add' | PhotoSeries) => { setDropWork(null); bulkChanges.current = []; setBulkResult(null); setSeriesDialog(dialog); };
   const saveSeries: SaveSeries = async (ids, change, onProgress) => {
     const { saved, left } = await changePhotos(ids, change, onProgress);
     bulkChanges.current.push(...saved);
-    if (seriesDialog === 'add') setSelection(left.length ? new Set(left) : null);
+    if (seriesDialog === 'add') setSelection(current => current && left.length ? new Set(left) : null);
     return left;
   };
   const closeBulkEdit = () => {
     setBulkIds(null);
     setSeriesDialog(null);
+    setNewSeries(null);
     if (bulkChanges.current.length) setBulkResult({ total: bulkChanges.current.length, changes: bulkChanges.current, state: 'done' });
+  };
+  const movePhotos = async (ids: string[], total: number, series: PhotoSeries | null) => {
+    setDropWork({ left: ids, total, series, saving: true });
+    const { saved, left } = await changePhotos(ids, stored => putInSeries(stored, series), () => {});
+    bulkChanges.current.push(...saved);
+    setSelection(current => current && (left.length ? new Set(left) : null));
+    if (left.length) return setDropWork({ left, total, series, saving: false });
+    setDropWork(null);
+    closeBulkEdit();
+  };
+  const dropPhotos = (ids: string[], series: PhotoSeries | null) => {
+    const moving = photos.filter(photo => ids.includes(photo.id) && putInSeries(photo, series) !== photo).map(photo => photo.id);
+    if (!moving.length) return;
+    bulkChanges.current = [];
+    setBulkResult(null);
+    void movePhotos(moving, moving.length, series);
   };
   const undoBulk = async () => {
     if (!bulkResult) return;
@@ -1045,13 +1065,14 @@ const App: React.FC = () => {
                     </button>
                 </div>
             ) : (
-              <>
+              <SeriesDrag enabled={groupSeries && isEditing && !dropWork?.saving && bulkResult?.state !== 'undoing'} photos={photos} selection={selection} series={allSeries} language={language} onDrop={dropPhotos}
+                onNew={ids => { openSeriesDialog('add'); setNewSeries(ids); }} pairs={!openSeries}>
                 {openSeries && <PhotoGallery key={`${openSeries.id}${JSON.stringify([filters, photoSort])}`} photos={shownPhotos} {...galleryProps} />}
                 {/* Stays behind an open series, so that coming back finds it as it was. */}
                 <div hidden={Boolean(openSeries)}>
                   <PhotoGallery key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`} photos={filteredPhotos} onSeriesClick={groupSeries ? handleSeriesClick : undefined} {...galleryProps} />
                 </div>
-              </>
+              </SeriesDrag>
             )}
             </div>
             {/* The last prints can be scrolled clear of the bar. */}
@@ -1069,9 +1090,22 @@ const App: React.FC = () => {
       {/* The dialogs are modal; this only places the message when their script is missing. */}
       {(bulkIds || seriesDialog) && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
         {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
-        {seriesDialog === 'add' && <AddToSeriesDialog photos={selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+        {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
         {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
       </div>}
+      {dropWork && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
+          <div role={dropWork.saving ? 'status' : 'alert'} className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
+            <span className="min-w-0">{dropWork.saving ? t.bulkSaving : `${t.bulkFailed}: ${dropWork.left.length} / ${dropWork.total}. ${t.bulkFailedHelp}`}</span>
+            {!dropWork.saving && <>
+              <button type="button" onClick={() => movePhotos(dropWork.left, dropWork.total, dropWork.series)} className="min-h-[44px] shrink-0 px-2 font-semibold text-oxblood underline underline-offset-2 sm:min-h-[32px]">{t.bulkRetry}</button>
+              <button type="button" onClick={() => { setDropWork(null); closeBulkEdit(); }} className="-mr-2 flex h-11 w-9 shrink-0 items-center justify-center rounded text-ink-soft hover:text-ink sm:h-8" aria-label={t.dismiss} title={t.dismiss}>
+                <X size={16} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </>}
+          </div>
+        </div>
+      )}
       {bulkResult && !selection && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
           <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">

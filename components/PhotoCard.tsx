@@ -30,6 +30,7 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
   return (
     <button
       type="button"
+      data-photo={photo.id}
       onClick={event => onClick(photo, event)}
       aria-pressed={selected}
       title={label}
