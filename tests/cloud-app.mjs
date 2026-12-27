@@ -26,8 +26,9 @@ export const openCloudApp = async (page, { user = 'anna', data = archive(), lang
     const auth = await import((await (await fetch('/services/firebaseApp.ts')).text()).match(/"([^"]*firebase_auth[^"]*)"/)[1]);
     if (user) await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
   }, { user, project: PROJECT, language, settings });
+  await page.goto('about:blank'); // the page above was still loading as its own owner, and may ask the archive for more
   server.sent.length = 0;
-  await page.reload();
+  await page.goto('/');
   if (waitFor) await page.locator('.rk-gallery img').first().waitFor();
   return { server, records: data[PROJECT] };
 };
