@@ -15,7 +15,7 @@ interface ArchiveToolbarProps {
   locations: string[];
   language: Language;
   isEditing: boolean;
-  onEditingChange: (editing: boolean) => void;
+  onEditingChange?: (editing: boolean) => void;
   searchPlaceholder: string;
   addLabel: string;
   onAdd: () => void;
@@ -86,13 +86,13 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
         {phoneAction && <div className="sm:hidden">{phoneAction}</div>}
         {/* The view's own actions, at the end of the row */}
         <div className="ml-auto flex shrink-0 items-center gap-4">
-          <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
+          {onEditingChange && <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
             className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]">
             <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
               <span className={`h-3.5 w-3.5 rounded-full transition-transform ${isEditing ? 'translate-x-4 bg-on-action' : 'bg-ink-soft'}`} />
             </span>
             {t.editMode}
-          </button>
+          </button>}
           <button type="button" onClick={onAdd} aria-label={addLabel}
             className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9">
             <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />

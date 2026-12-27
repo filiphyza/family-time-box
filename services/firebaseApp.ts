@@ -50,6 +50,8 @@ let restored: Auth | undefined;
 /** Who is signed in now, also when another tab changed it. Only looks: starting the sign-in here would change what Firestore keeps for whom. */
 export const signedInUser = (): string | undefined => restored?.currentUser?.uid;
 
+export const signedInEmail = (): string | undefined => restored?.currentUser?.email || undefined;
+
 /** Resolves once Firebase has restored any persisted session (null when signed out). */
 export const currentFirebaseUser = (config: FirebaseConfig): Promise<User | null> => {
   const auth = restored = getAuth(firebaseAppFor(config));

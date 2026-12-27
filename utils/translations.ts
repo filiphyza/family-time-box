@@ -376,6 +376,7 @@ export const translations = {
     personAlreadyAdded: "This person is already added to this photo.",
     removePerson: "Remove person",
     cancelTag: "Cancel face tag",
+    noPermission: "You no longer have permission to change this. Reload the page.",
     photoSaveFailed: "Changes could not be saved. Check archive access and storage, then try again.",
     addTagPlaceholder: "Add tag (e.g. Vacation)...",
     tagPeopleBtn: "Tag People",
@@ -546,7 +547,7 @@ export const translations = {
     signInFailed: "Sign-in did not complete. Please try again.",
     signOut: "Sign out",
     accessDeniedTitle: "This account does not have access",
-    accessDeniedDesc: "Ask the archive owner to add this email address to the allowed list, then sign in again.",
+    accessDeniedDesc: "Ask the archive owner to invite this email address, then sign in again.",
     signedInAs: "Signed in as"
   },
   sk: {
@@ -925,6 +926,7 @@ export const translations = {
     personAlreadyAdded: "Táto osoba už je na fotografii pridaná.",
     removePerson: "Odstrániť osobu",
     cancelTag: "Zrušiť označenie tváre",
+    noPermission: "Na túto zmenu už nemáte oprávnenie. Obnovte stránku.",
     photoSaveFailed: "Zmeny sa nepodarilo uložiť. Skontrolujte prístup k archívu a voľné miesto a skúste to znova.",
     addTagPlaceholder: "Pridať značku (napr. Dovolenka)...",
     tagPeopleBtn: "Označiť ľudí",
@@ -1095,7 +1097,7 @@ export const translations = {
     signInFailed: "Prihlásenie sa nedokončilo. Skúste to znova.",
     signOut: "Odhlásiť sa",
     accessDeniedTitle: "Tento účet nemá prístup",
-    accessDeniedDesc: "Požiadajte majiteľa archívu, aby pridal túto e-mailovú adresu medzi povolené, a potom sa prihláste znova.",
+    accessDeniedDesc: "Požiadajte majiteľa archívu, aby pozval túto e-mailovú adresu, a potom sa prihláste znova.",
     signedInAs: "Prihlásený ako"
   }
 };

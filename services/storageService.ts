@@ -17,6 +17,8 @@ import {
   arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
+import { deleteSigned, LOCAL_OWNER, readOwnMember, reportRefused, signature, unsigned } from './members';
+import type { Member } from '../utils/roles';
 import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, indexesOf, withIndexes, withoutIndexes, type PhotoIndexes } from '../utils/photoIndexes';
 import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
@@ -46,6 +48,8 @@ interface StorageAdapter {
   // API keys and AI choices for every device that opens the archive (cloud only).
   loadSharedAiSettings?(): Promise<SharedAiSettings>;
   saveSharedAiSettings?(value: SharedAiSettings): Promise<void>;
+  /** Who is signed in and what they may do (cloud only), null for someone who was not invited. */
+  loadMember?(): Promise<Member | null>;
   loadPhotos(): Promise<Photo[]>;
   /**
    * Search data kept apart from the photo records (cloud only): photo id to its indexes, for every
@@ -548,8 +552,8 @@ class CloudStorageAdapter implements StorageAdapter {
         this.checkReader();
       }
       report(before, Object.keys(next).length > 0);
-      for (const [name, id, fields] of updates) transaction.update(doc(this.db, name, id), fields);
-      for (const [part, record] of treeRecords(next)) transaction.set(this.treeRecord(part), record);
+      for (const [name, id, fields] of updates) transaction.update(doc(this.db, name, id), { ...fields, ...signature() });
+      for (const [part, record] of treeRecords(next)) transaction.set(this.treeRecord(part), { ...record, ...signature() });
       const ids = (list: string) => updates.filter(([name]) => name === list).map(([, id]) => id);
       changedTags = { photos: ids('photos'), documents: ids('documents') };
       return { before, after };
@@ -584,10 +588,12 @@ class CloudStorageAdapter implements StorageAdapter {
   async saveSharedAiSettings(value: SharedAiSettings): Promise<void> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     // Replaces the whole entry, so a removed key does not linger; other settings stay.
-    await setDoc(doc(this.db, 'archive', 'settings'), { ai: parseSharedAiSettings(value) }, { mergeFields: ['ai'] });
+    const signed = signature();
+    await setDoc(doc(this.db, 'archive', 'settings'), { ai: parseSharedAiSettings(value), ...signed }, { mergeFields: ['ai', ...Object.keys(signed)] });
   }
 
-  documentBackend(): DocumentBackend { return new CloudDocumentBackend(this.db, this.storage); }
+  documentBackend(): DocumentBackend { return reportRefused(new CloudDocumentBackend(this.db, this.storage), ['createRecord', 'editRecord', 'changeRecord', 'deleteRecord', 'putImage']); }
+  loadMember(): Promise<Member | null> { return readOwnMember(this.db); }
   private db: any;
   private storage: any;
   private initialized = false;
@@ -600,6 +606,7 @@ class CloudStorageAdapter implements StorageAdapter {
       this.projectId = app.options.projectId;
       this.storage = getStorage(app);
       this.initialized = true;
+      reportRefused<StorageAdapter>(this, ['changeTree', 'savePhoto', 'saveResult', 'deletePhoto']);
     } catch (e) {
       // Not the message: it can quote the configuration.
       console.error('Firebase init failed:', (e as { code?: string }).code || (e as Error).name);
@@ -616,7 +623,7 @@ class CloudStorageAdapter implements StorageAdapter {
       if (querySnapshot.empty && querySnapshot.metadata.fromCache) throw new Error('The photos could not be read from the server.');
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
-        photos.push(doc.data() as Photo);
+        photos.push(unsigned(doc.data()) as Photo);
       });
       // Sort by date desc
       return photos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
@@ -663,7 +670,7 @@ class CloudStorageAdapter implements StorageAdapter {
     // Never from the device's cache: the point is to see what others saved.
     const snapshot = await getDocFromServer(doc(this.db, 'photos', known.id));
     if (!snapshot.exists()) return null;
-    const record = snapshot.data() as Photo;
+    const record = unsigned(snapshot.data()) as Photo;
     // Search data belongs to one original; it only needs reading again when that was replaced.
     if (record.originalUrl === known.originalUrl) return withIndexes(record, indexesOf(known));
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
@@ -701,7 +708,7 @@ class CloudStorageAdapter implements StorageAdapter {
       // 3. Save Metadata to Firestore. A new original starts with an empty index record, which
       // tells every reader that search data still inside an old record is outdated.
       const batch = writeBatch(this.db);
-      batch.set(doc(this.db, "photos", photo.id), photoToSave);
+      batch.set(doc(this.db, "photos", photo.id), { ...photoToSave, ...signature() });
       if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
       await batch.commit();
 
@@ -719,7 +726,9 @@ class CloudStorageAdapter implements StorageAdapter {
       const reference = doc(this.db, 'photos', photo.id);
       const batch = writeBatch(this.db);
       // `update` fails for a missing record, so a photo deleted elsewhere is not brought back.
-      const update = (path: string[], value: unknown) => batch.update(reference, new FieldPath(...path), value);
+      // Each part is signed, as the rules look at them one by one.
+      const signed = Object.entries(signature()).flat();
+      const update = (path: string[], value: unknown) => batch.update(reference, new FieldPath(...path), value, ...signed);
       for (const change of changes) {
         if ('added' in change) {
           if (change.removed.length) update(change.path, arrayRemove(...change.removed));
@@ -747,9 +756,9 @@ class CloudStorageAdapter implements StorageAdapter {
       }
       const reference = doc(this.db, 'photos', id);
       const changes = await runTransaction(this.db, async transaction => {
-        const before = (await transaction.get(reference)).data() as Photo | undefined;
+        const before = unsigned((await transaction.get(reference)).data()) as Photo | undefined;
         const changes = photoChanges(before!, decide(before, stored)) as { path: string[]; value: unknown }[];
-        for (const { path, value } of changes) transaction.update(reference, new FieldPath(...path), value === undefined ? deleteField() : value);
+        for (const { path, value } of changes) transaction.update(reference, new FieldPath(...path), value === undefined ? deleteField() : value, ...Object.entries(signature()).flat());
         return changes;
       });
       if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
@@ -803,14 +812,15 @@ class CloudStorageAdapter implements StorageAdapter {
     const thumbnailRef = ref(this.storage, `photos/${photo.id}/thumbnail`);
     await uploadString(thumbnailRef, photo.thumbnailUrl, 'data_url');
     await updateDoc(doc(this.db, 'photos', photo.id), {
-      thumbnailUrl: await getDownloadURL(thumbnailRef), thumbnailSource: photo.thumbnailSource,
+      thumbnailUrl: await getDownloadURL(thumbnailRef), thumbnailSource: photo.thumbnailSource, ...signature(),
     });
   }
 
   async deletePhoto(id: string): Promise<void> {
     if (!this.initialized) return;
     try {
-        await deleteDoc(doc(this.db, "photos", id));
+        const record = doc(this.db, "photos", id);
+        await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
         // Its search data goes too; a leftover record would only cost downloads.
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
@@ -1136,6 +1146,12 @@ class StorageService {
     const result = this.writeQueue.then(read);
     this.writeQueue = result.then(() => {}, () => {});
     return result;
+  }
+
+  /** Who opened the archive. Outside the cloud there are no accounts, and everything is allowed. */
+  public async loadMember(): Promise<Member | null> {
+    const adapter = this.adapter;
+    return adapter.loadMember ? adapter.loadMember() : LOCAL_OWNER;
   }
 
   public async loadFamilyTree(): Promise<FamilyTreeData> {

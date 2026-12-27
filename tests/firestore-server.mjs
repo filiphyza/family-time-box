@@ -22,23 +22,28 @@ const archiveOf = data => {
 /**
  * Answers reads from `data[project][collection][id]` the way Firestore streams them, and refuses everything else.
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
- * `online`: false cuts the connection. `denied`: the rules refuse transactions.
+ * `role` and `personId`: the member record of whoever signs in, unless `data` has one; without a `role` there is none.
+ * `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
- * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `sent`: the body of
+ * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
  * every request. `files`: the names of the stored images. Any custom token signs in as the user it names.
  */
-export const serveFirestore = async (context, data = {}, { writes = false } = {}) => {
+export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], sent: [], files: archive.files };
+  const server = { online: true, denied: false, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
   const stamp = count => new Date(Date.UTC(2026, 0, 1) + count * 1000).toISOString();
   const updateTime = name => {
     const { records, id } = place(name), content = JSON.stringify(records[id]), known = archive.versions.get(name);
-    if (known?.content !== content) archive.versions.set(name, { content, count: ++archive.count });
+    if (!known || known.content !== content) archive.versions.set(name, { content, count: ++archive.count });
     return stamp(archive.versions.get(name).count);
   };
   const document = name => { const { records, id } = place(name); return { name, fields: encodeFields(records[id]), createTime: stamp(0), updateTime: updateTime(name) }; };
+  const addMember = name => {
+    const { records, id } = place(name);
+    if (role && name.split('/').at(-2) === 'members') records[id] ??= { role, personId, addedAt: 1, lastSeenAt: Date.now() };
+  };
   /** All or nothing, like the real one. Returns what is wrong, or null. */
   const commit = list => {
     for (const { update, delete: removed, verify, currentDocument } of list) {
@@ -46,8 +51,9 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
       if (currentDocument?.exists && !records[id]) return { code: 404, status: 'NOT_FOUND', message: 'No document to update' };
       if (currentDocument?.updateTime && (!records[id] || Date.parse(currentDocument.updateTime) !== Date.parse(updateTime(name)))) return { code: 400, status: 'FAILED_PRECONDITION', message: 'Changed meanwhile' };
     }
-    for (const { update, updateMask, delete: removed } of list) {
+    for (const { update, updateMask, updateTransforms = [], delete: removed } of list) {
       const { records, id } = place(update?.name || removed || '/////');
+      if (update || removed) server.written.push({ path: (update?.name || removed).split('/').slice(-2).join('/'), ...(removed ? { deleted: true } : { fields: decodeFields(update.fields) }) });
       if (removed) delete records[id];
       if (!update) continue;
       const next = decodeFields(update.fields);
@@ -58,12 +64,18 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
         const [target, from, name] = key ? [record[field] ||= {}, next[field] || {}, key] : [record, next, field];
         if (name in from) target[name] = from[name]; else delete target[name];
       }
+      for (const { fieldPath, appendMissingElements: added, removeAllFromArray: gone } of updateTransforms) {
+        const values = (added || gone).values.map(decode), has = (array, value) => array.some(item => JSON.stringify(item) === JSON.stringify(value));
+        const before = record[fieldPath] || [];
+        record[fieldPath] = added ? [...before, ...values.filter(value => !has(before, value))] : before.filter(item => !has(values, item));
+      }
       records[id] = record;
     }
     // At once: a change that nobody read yet would otherwise get the same time as the next one.
     for (const { update, delete: removed } of list) if (update || removed) updateTime(update?.name || removed);
     return null;
   };
+  const results = (list, updateTime) => list.map(({ updateTransforms }) => ({ updateTime, ...(updateTransforms ? { transformResults: updateTransforms.map(() => ({ nullValue: null })) } : {}) }));
   await context.route(url => url.hostname !== '127.0.0.1' && url.protocol.startsWith('http'), async route => {
     const request = route.request(), url = new URL(request.url());
     const accounts = writes && url.hostname === 'identitytoolkit.googleapis.com';
@@ -100,7 +112,7 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
       const error = commit(list);
       if (!error && list.length) server.commits.push(userOf((await request.allHeaders()).authorization));
       if (lose) return route.abort();
-      return error ? json({ error }, error.code) : json({ writeResults: list.map(() => ({ updateTime: stamp(archive.count) })), commitTime: stamp(archive.count) });
+      return error ? json({ error }, error.code) : json({ writeResults: results(list, stamp(archive.count)), commitTime: stamp(archive.count) });
     }
     if (request.postData()) server.sent.push(`${decodeURIComponent(url.search)} ${decodeURIComponent(request.postData().replaceAll('+', ' '))}`);
     const writing = writes && url.pathname.includes('/Write/');
@@ -115,9 +127,9 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
         const message = key.endsWith('___data__') ? JSON.parse(value) : {};
         const put = change => channel.queue.push([channel.next++, [change]]);
         if (writing && (message.database || message.writes)) {
-          const error = message.writes && commit(message.writes);
+          const error = message.writes && (server.denied ? { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } : commit(message.writes));
           const commitTime = stamp(archive.count);
-          put(error ? { error } : { streamId: '1', streamToken: 'AA==', ...(message.writes ? { writeResults: message.writes.map(() => ({ updateTime: commitTime })), commitTime } : {}) });
+          put(error ? { error } : { streamId: '1', streamToken: 'AA==', ...(message.writes ? { writeResults: results(message.writes, commitTime), commitTime } : {}) });
           channel.wake();
           continue;
         }
@@ -129,6 +141,7 @@ export const serveFirestore = async (context, data = {}, { writes = false } = {}
         const names = collection ? Object.keys(records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
+          addMember(name);
           const [from, id] = name.split('/').slice(-2);
           put(records[from]?.[id] ? { documentChange: { document: document(name), targetIds: [target] } }
             : { documentDelete: { document: name, readTime, removedTargetIds: [target] } });
