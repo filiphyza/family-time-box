@@ -45,7 +45,7 @@ const RING_GAP = 2;
 const COUPLE_RING_WIDTH = 60;
 
 const fanCenterRadius = (cells: number) => cells <= 1 ? FAN_CENTER_RADIUS : Math.min(170, 80 + cells * 14);
-export const fanRingWidth = (generation: number) => generation <= 0 ? COUPLE_RING_WIDTH : Math.max(38, 104 - generation * 9);
+export const fanRingWidth = (generation: number) => generation <= 0 ? COUPLE_RING_WIDTH : Math.max(46, 104 - generation * 9);
 // Angle 0 points up and grows clockwise; the wheel starts at the bottom (π) so the father's side is on the left.
 export const fanPoint = (radius: number, angle: number) => ({ x: radius * Math.sin(angle), y: -radius * Math.cos(angle) });
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -181,6 +181,66 @@ export function layoutFamilyFan(tree: FamilyTreeData, maxGenerations = FAN_MAX_G
   const generations = segments.reduce((max, segment) => Math.max(max, segment.generation), 0);
   const radius = segments.reduce((max, segment) => Math.max(max, segment.outerRadius), centerRadius);
   return { core, segments, centerRadius, radius, generations };
+}
+
+export interface FanLabel {
+  radial: boolean; // Runs along the radius instead of following the ring.
+  size: number; // Of the name; years are smaller by FAN_YEARS_SCALE.
+  lines: { text: string; y: number; years?: true }[];
+}
+export const FAN_YEARS_SCALE = 0.8;
+const LETTER = 0.48; // Average width of a letter in the display font, in ems.
+const LETTER_ROOM = 0.52 / LETTER; // fitFanLabel counts wider letters.
+const LINE = 1.12;
+const SMALLEST_NAME = 2.6; // Below this a name is shortened instead; the fan zooms in to 600 %.
+
+/** Largest letters of a ring: smaller and smaller outward. */
+export const fanFontSize = (generation: number) => Math.max(1, 16 * 0.9 ** Math.max(0, generation - 1));
+
+/** The name on one line, or on two of as equal length as its words allow. */
+function nameLines(name: string): string[][] {
+  const words = name.split(' ');
+  if (words.length < 2) return [[name]];
+  const splits = words.slice(1).map((_, index) => [words.slice(0, index + 1).join(' '), words.slice(index + 1).join(' ')]);
+  const longest = (lines: string[]) => Math.max(...lines.map(line => line.length));
+  return [[name], splits.reduce((best, split) => longest(split) < longest(best) ? split : best)];
+}
+
+/**
+ * How a name fits its cell: along the ring or along the radius, on one line or two, with the years when they
+ * cost little. The whole name in the largest letters wins; null when the cell has no room for any text.
+ */
+export function fanLabel(segment: Pick<FanSegment, 'generation' | 'innerRadius' | 'outerRadius' | 'startAngle' | 'endAngle'>, name: string, years: string): FanLabel | null {
+  const thickness = segment.outerRadius - segment.innerRadius, radius = (segment.innerRadius + segment.outerRadius) / 2;
+  const arc = radius * Math.min(segment.endAngle - segment.startAngle, Math.PI * 0.9);
+  const cap = fanFontSize(segment.generation);
+  let best: { score: number; radial: boolean; size: number; names: string[]; years: boolean } | null = null;
+  for (const radial of [false, true]) {
+    const along = (radial ? thickness : arc) * 0.92 - 1, across = (radial ? arc : thickness) * 0.9;
+    for (const names of nameLines(name)) for (const withYears of years ? [true, false] : [false]) {
+      const letters = Math.max(...names.map(line => line.length), withYears ? years.length * FAN_YEARS_SCALE : 0);
+      const height = names.length * LINE + (withYears ? FAN_YEARS_SCALE * LINE : 0);
+      let size = Math.min(cap, along / (letters * LETTER), across / height);
+      // Straight text on a curved ring needs extra height at its ends.
+      if (!radial) while (size > 1 && size * height + (size * letters * LETTER / 2) ** 2 / (2 * radius) > across) size *= 0.96;
+      const score = size * (withYears ? 1.25 : 1) * (names.length === 1 ? 1.1 : 1) * (radial ? 1 : 1.1);
+      if (size > 0 && (!best || score > best.score)) best = { score, radial, size, names, years: withYears };
+    }
+  }
+  if (!best) return null;
+  if (best.size < SMALLEST_NAME) {
+    const radial = thickness > arc, along = (radial ? thickness : arc) * 0.92 - 1, across = (radial ? arc : thickness) * 0.9;
+    const size = Math.min(cap, SMALLEST_NAME, across / LINE);
+    const fitted = size >= 2 ? fitFanLabel(name, along * LETTER_ROOM, size) : '';
+    if (!fitted) return null;
+    best = { score: 0, radial, size, names: [fitted], years: false };
+  }
+  const { radial, size, names } = best;
+  const total = size * (names.length * LINE + (best.years ? FAN_YEARS_SCALE * LINE : 0));
+  // Baselines, counted from the middle of the block.
+  const lines: FanLabel['lines'] = names.map((text, index) => ({ text, y: -total / 2 + size * (index * LINE + 0.88) }));
+  if (best.years) lines.push({ text: years, y: total / 2 - size * FAN_YEARS_SCALE * 0.26, years: true });
+  return { radial, size, lines };
 }
 
 /** Rough text fitting for SVG labels without measuring: about half an em per character. */

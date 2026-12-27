@@ -1,7 +1,7 @@
 import React from 'react';
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
 import { lifeYears, nameWithoutYears, personLabel } from '../utils/people';
-import { fanArcPath, fanPoint, fitFanLabel, type FanCell, type FanLayout, type FanLineage, type FanSegment } from '../utils/familyFan';
+import { FAN_YEARS_SCALE, fanArcPath, fanLabel, fanPoint, fitFanLabel, type FanCell, type FanLayout, type FanLineage, type FanSegment } from '../utils/familyFan';
 
 interface Props {
   tree: FamilyTreeData;
@@ -19,33 +19,19 @@ interface Props {
 export const fanLineageClass = (lineage: FanLineage) => typeof lineage === 'number' ? `ft-fan-l${lineage}` : `ft-fan-${lineage}`;
 const normalizedAngle = (angle: number) => ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
 
-// Names follow the ring where there is room (tangential) and run along the radius in thin slices,
-// always turned so they read left to right, as on the fan chart in the family research notes.
+// Always turned so names read left to right, as on the fan chart in the family research notes.
 function SegmentLabel({ segment, name, years }: { segment: FanSegment; name: string; years: string }) {
+  const label = fanLabel(segment, name, years);
+  if (!label) return null;
   const middle = (segment.startAngle + segment.endAngle) / 2;
-  const radius = (segment.innerRadius + segment.outerRadius) / 2;
-  const thickness = segment.outerRadius - segment.innerRadius;
-  const arcLength = radius * (segment.endAngle - segment.startAngle);
-  const { x, y } = fanPoint(radius, middle);
+  const { x, y } = fanPoint((segment.innerRadius + segment.outerRadius) / 2, middle);
   const degrees = middle * 180 / Math.PI;
   const angle = normalizedAngle(middle);
-  if (arcLength > thickness * 1.25) {
-    const rotation = angle > Math.PI / 2 + 1e-6 && angle < Math.PI * 1.5 - 1e-6 ? degrees + 180 : degrees;
-    const size = Math.min(16, thickness * 0.3, arcLength * 0.12);
-    const shownName = fitFanLabel(name, arcLength - 10, size);
-    const shownYears = years && fitFanLabel(years, arcLength - 10, size * 0.8);
-    return <g transform={`translate(${x.toFixed(2)},${y.toFixed(2)}) rotate(${rotation.toFixed(2)})`} aria-hidden="true">
-      <text className="ft-fan-name" textAnchor="middle" y={shownYears ? -size * 0.15 : size * 0.35} fontSize={size}>{shownName}</text>
-      {shownYears && <text className="ft-fan-years" textAnchor="middle" y={size * 1.05} fontSize={size * 0.8}>{shownYears}</text>}
-    </g>;
-  }
-  if (arcLength <= 9) return null;
-  const rotation = angle > Math.PI ? degrees + 90 : degrees - 90;
-  const twoLines = arcLength > 26 && Boolean(years);
-  const size = Math.min(13, arcLength * (twoLines ? 0.36 : 0.6));
+  const rotation = label.radial ? (angle > Math.PI ? degrees + 90 : degrees - 90)
+    : angle > Math.PI / 2 + 1e-6 && angle < Math.PI * 1.5 - 1e-6 ? degrees + 180 : degrees;
   return <g transform={`translate(${x.toFixed(2)},${y.toFixed(2)}) rotate(${rotation.toFixed(2)})`} aria-hidden="true">
-    <text className="ft-fan-name" textAnchor="middle" y={twoLines ? -size * 0.1 : size * 0.35} fontSize={size}>{fitFanLabel(name, thickness - 8, size)}</text>
-    {twoLines && <text className="ft-fan-years" textAnchor="middle" y={size * 0.95} fontSize={size * 0.8}>{fitFanLabel(years, thickness - 8, size * 0.8)}</text>}
+    {label.lines.map((line, index) => <text key={index} className={line.years ? 'ft-fan-years' : 'ft-fan-name'} textAnchor="middle" y={line.y.toFixed(2)}
+      fontSize={(line.years ? label.size * FAN_YEARS_SCALE : label.size).toFixed(2)}>{line.text}</text>)}
   </g>;
 }
 
