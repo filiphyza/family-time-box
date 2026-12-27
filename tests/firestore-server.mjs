@@ -19,6 +19,17 @@ const archiveOf = data => {
   return archives.get(data);
 };
 
+/** The ids a query asks for: "equal", "in" and "contains", newest first with a limit, and what comes after the last one. */
+const matching = ({ where, orderBy = [], startAt, limit }, records) => {
+  const filters = (where?.compositeFilter?.filters ?? (where ? [where] : [])).map(({ fieldFilter: { field, op, value } }) => ({ field: field.fieldPath, op, value: decode(value) }));
+  const matches = { EQUAL: (is, value) => is === value, IN: (is, value) => value.includes(is), ARRAY_CONTAINS: (is, value) => is?.includes(value) };
+  const ids = Object.keys(records).filter(id => filters.every(({ field, op, value }) => matches[op](records[id][field], value)));
+  if (!orderBy.some(({ field }) => field.fieldPath === 'at')) return ids;
+  const key = id => [records[id].at, id], later = ([a, x], [b, y]) => a - b || (x < y ? -1 : x > y ? 1 : 0);
+  const [at, last] = startAt?.values ?? [], from = at && [decode(at), last.referenceValue.split('/').at(-1)];
+  return ids.sort((a, b) => later(key(b), key(a))).filter(id => !from || later(key(id), from) < 0).slice(0, limit?.value ?? limit);
+};
+
 /**
  * Answers reads from `data[project][collection][id]` the way Firestore streams them, and refuses everything else.
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
@@ -150,8 +161,8 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const records = data[database.split('/')[1]] || {};
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
         if (server.deniedLists.includes(collection)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 7, message: 'Denied' } } }); channel.wake(); continue; }
-        const only = addTarget.query?.structuredQuery.where?.fieldFilter; // one "equal" is all the app asks for
-        const names = collection ? Object.keys(records[collection] || {}).filter(id => !only || records[collection][id][only.field.fieldPath] === decode(only.value)).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
+        const asked = addTarget.query?.structuredQuery;
+        const names = collection ? matching(asked, records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
           addMember(name);

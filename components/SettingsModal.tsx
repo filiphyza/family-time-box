@@ -1,6 +1,6 @@
 
 import React, { useReducer, useState } from 'react';
-import { X, Globe, Users, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
+import { X, Globe, History, Users, Cpu, Database, Save, AlertCircle, HardDrive, Cloud, FolderOpen, Check, SunMoon } from 'lucide-react';
 import { DEFAULT_SLIDE_SECONDS } from './Slideshow';
 import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
@@ -75,21 +75,23 @@ const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave
 import type { FamilyTreePerson } from '../types';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import type { Permissions } from '../utils/roles';
-import { PeopleSettings } from './lazyDialogs';
+import { HistoryList, PeopleSettings } from './lazyDialogs';
 
 interface SettingsModalProps {
   can: Permissions;
   /** Who can be given access; only for the owner of a hosted archive. */
   family?: { people: FamilyTreePerson[]; directory: PeopleDirectory };
+  /** Whom the change history names; without it there is none to show. */
+  historyOf?: PeopleDirectory;
   language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, language: currentLanguage, onLanguageChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, historyOf, language: currentLanguage, onLanguageChange, onClose }) => {
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
-  const [activeTab, setActiveTab] = useState<'general' | 'people' | 'storage'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'people' | 'history' | 'storage'>('general');
   const [theme, setTheme] = useState<ThemeChoice>(getThemeChoice());
   const chooseTheme = (choice: ThemeChoice) => { setThemeChoice(choice); setTheme(choice); };
   const [settings, setSettings] = useState<AppSettings>(storageService.getSettings());
@@ -205,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, langu
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-slate-800 px-6 shrink-0">
+        <div className="flex shrink-0 overflow-x-auto border-b border-slate-800 px-6 [&>*]:shrink-0">
             <button 
                 onClick={() => setActiveTab('general')}
                 className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'general' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
@@ -220,6 +222,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, langu
                 <Users size={16} />
                 {t.people}
             </button>}
+            {historyOf && <button
+                onClick={() => setActiveTab('history')}
+                className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'history' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
+            >
+                <History size={16} />
+                {t.changeHistory}
+            </button>}
             {can.edit && <button 
                 onClick={() => setActiveTab('storage')}
                 className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${activeTab === 'storage' ? 'border-sepia-500 text-sepia-100' : 'border-transparent text-slate-400 hover:text-white'}`}
@@ -232,6 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, langu
         <div className="p-6 space-y-6 overflow-y-auto">
           
           {activeTab === 'people' && family && <PeopleSettings {...family} language={currentLanguage} />}
+          {activeTab === 'history' && historyOf && <HistoryList directory={historyOf} owner={can.managePeople} language={currentLanguage} />}
           {activeTab === 'general' && (
               <div className="space-y-6">
                 {can.edit && <fieldset className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/40 p-4">

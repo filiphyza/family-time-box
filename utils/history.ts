@@ -2,6 +2,9 @@
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
 
 export type HistoryKind = 'photo' | 'document' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
+/** What editors may read about; the rules refuse them the rest. */
+export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'person', 'family', 'treeSuggestion', 'suggestion'];
+export const OWNER_HISTORY: readonly HistoryKind[] = [...EDITOR_HISTORY, 'member', 'settings'];
 export interface HistoryChange { field: string; before?: unknown; after?: unknown }
 export interface HistoryEntry {
   kind: HistoryKind;

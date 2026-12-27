@@ -14,6 +14,7 @@ import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
 import type { Permissions } from '../utils/roles';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
+import { HistoryButton } from './HistoryButton';
 import { FamilySuggestionList } from './lazyDialogs';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
@@ -263,6 +264,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
               {removal?.pageId === page.id && !removal.done && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.removeRestoredFailed}</p>}
               {removal?.pageId === page.id && removal.done && !page.restoredUrl && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.removeRestoredDone}</p>}
             </EditorSection>
+
+            <HistoryButton family={family} owner={can.managePeople} target={`document:${document.id}`} language={language} className="mt-6" />
 
             {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button type="button" onClick={remove} disabled={isDeleting || working}

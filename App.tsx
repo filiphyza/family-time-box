@@ -227,6 +227,7 @@ const App: React.FC = () => {
           setCloudEmail(user?.email || null);
           setCloudUser(user?.uid || null);
           if (!user) { setCloudGate('signin'); setMember(null); setIsLoading(false); return; }
+          setCloudGate(null); // signed in: from here it loads, or says why it cannot
         } else { setCloudEmail(null); setCloudUser(null); }
         const opener = await storageService.loadMember();
         if (version !== loadVersion.current) return;
@@ -1242,7 +1243,7 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? directory : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 

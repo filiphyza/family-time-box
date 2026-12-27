@@ -21,6 +21,7 @@ import { TreeNotices } from './TreeNotices';
 import { viewedFrom, type Permissions } from '../utils/roles';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { FamilySuggestionsButton, SuggestButton } from './FamilySuggestions';
+import { HistoryButton } from './HistoryButton';
 import { FamilySuggestionList } from './lazyDialogs';
 import type { LostTreeEdit } from '../hooks/useFamilyTree';
 import { fanNeighbour, treeNeighbour, type Direction } from '../utils/familyNavigation';
@@ -675,6 +676,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
               {can.edit && <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation(ownFamily ? { type: 'child', familyId: ownFamily.id } : { type: 'child', personId: selected.id })}><UserPlus size={16} />{t.treeAddChild}</button>}
             </div>
             {can.edit && <p className="ft-detail-hint">{t.treeSelectedHint}</p>}
+            <HistoryButton key={`history-${selected.id}`} family={family} owner={can.managePeople} target={`person:${selected.id}`} language={language} />
             {can.remove && <DeleteFamilyMember key={`delete-${selected.id}`} person={selected} language={language} disabled={saving} canDelete={canDeleteFamilyMember(tree, selected.id)} resetsRoot={selected.id === tree.rootId && tree.people.length > 1} onDelete={deletePerson} />}
           </aside>}
         </div>

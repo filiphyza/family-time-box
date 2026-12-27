@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from 'react';
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
+import { HistoryButton } from './HistoryButton';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
@@ -787,6 +788,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
             </div>}
             </EditorSection>
+
+            <HistoryButton family={family} owner={can.managePeople} target={`photo:${photo.id}`} language={language} className="mt-6" />
 
             {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button
