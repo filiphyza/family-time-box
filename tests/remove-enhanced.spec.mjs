@@ -84,7 +84,7 @@ for (const folder of [false, true]) {
     expect(saved.restoredUrl).toBeUndefined();
     expect(saved.thumbnailSource).toBe('original');
     // The gallery shows the original too, and later edits do not bring the enhancement back.
-    await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited afterwards');
+    await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited afterwards'); await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
     await expect.poll(async () => (await stored(page)).description).toBe('Edited afterwards');
     await page.reload();
     expect(await showsOriginal(page.getByRole('img', { name: 'Edited afterwards', exact: true }))).toBe(true);

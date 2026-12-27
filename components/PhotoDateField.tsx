@@ -45,7 +45,7 @@ export const PhotoDateField: React.FC<PhotoDateFieldProps> = ({ value, language,
   const labelClass = 'block min-w-0 space-y-1 text-xs text-slate-400';
   const dateLabel = (part: string) => `${title} ${part.toLowerCase()}`;
 
-  return <fieldset className="space-y-2" aria-describedby={invalid ? errorId : undefined}>
+  return <fieldset data-saved-together className="space-y-2" aria-describedby={invalid ? errorId : undefined}>
     <legend className="mb-2 text-xs uppercase tracking-wider text-slate-500 font-bold">{title}</legend>
     <label className={labelClass}>{t.treeDatePrecision}
       <select aria-label={dateLabel(t.treeDatePrecision)} value={draft.precision} className={inputClass}

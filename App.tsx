@@ -55,6 +55,7 @@ import { reloadPage, trackWork } from './utils/unsavedWork';
 import { leaveArchive, reloadApp } from './utils/lazyLoad';
 import { AiResultUnused, archiveLoaded } from './services/aiRequests';
 import { useUnsavedInput } from './hooks/useUnsavedInput';
+import { saveTyped, saveWhenLeft } from './utils/typedText';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -119,6 +120,8 @@ const App: React.FC = () => {
   const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean | 'refused'>>({});
   const photoSaveVersions = useRef(new Map<string, number>());
   const committedPhotos = useRef(new Map<string, Photo>());
+  /** Fields being typed in, with the photo as it was before; they are on the page, but not saved yet. */
+  const typedPhotos = useRef(new Map<string, { from: Photo; fields: Set<keyof Photo> }>());
   const deletedPhotoIds = useRef(new Set<string>());
   const replacingPhotoIds = useRef(new Set<string>());
   const [photoMutations, setPhotoMutations] = useState(0);
@@ -177,6 +180,7 @@ const App: React.FC = () => {
 
   // Load photos from Storage Service
   const loadData = async (linkEmail?: string) => {
+    saveTyped();
     const version = ++loadVersion.current;
     loadedArchive.current = null;
     photosRef.current = [];
@@ -405,23 +409,39 @@ const App: React.FC = () => {
     }
   });
 
-  const handlePhotoUpdate = async (updated: Photo) => {
+  /** `typing`: the page shows it at once, but it is saved when the field is left. */
+  const handlePhotoUpdate = async (updated: Photo, typing = false) => {
     if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
+    if (!typing) saveTyped();
     const previous = photosRef.current.find(photo => photo.id === updated.id);
-    const committedBaseline = committedPhotos.current.get(updated.id) || previous;
-    const archiveVersion = loadVersion.current;
     if (previous && previous.originalUrl === updated.originalUrl) {
       updated = asManualEdit(previous, { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex });
     }
     if (previous && displaySource(previous) !== displaySource(updated)) {
       updated = { ...updated, thumbnailUrl: undefined, thumbnailSource: undefined };
     }
-    const version = (photoSaveVersions.current.get(updated.id) || 0) + 1;
-    photoSaveVersions.current.set(updated.id, version);
+    photoSaveVersions.current.set(updated.id, (photoSaveVersions.current.get(updated.id) || 0) + 1);
     setPhotoSaveErrors(current => ({ ...current, [updated.id]: false }));
     photosRef.current = photosRef.current.map(p => p.id === updated.id ? updated : p);
     setPhotos(prev => prev.map(p => p.id === updated.id ? updated : p));
     setSelectedPhoto(current => current?.id === updated.id ? updated : current);
+    if (!typing || !previous) { await storePhotoEdit(updated, previous); return; }
+    const typed = typedPhotos.current.get(updated.id) ?? { from: previous, fields: new Set<keyof Photo>() };
+    for (const field of new Set([...Object.keys(previous), ...Object.keys(updated)]) as Set<keyof Photo>) if (previous[field] !== updated[field]) typed.fields.add(field);
+    typedPhotos.current.set(updated.id, typed);
+    saveWhenLeft(`photo:${updated.id}`, () => {
+      typedPhotos.current.delete(updated.id);
+      const current = getCurrentPhoto(updated.id);
+      const fields = [...typed.fields].filter(field => current?.[field] !== typed.from[field]);
+      // Only what was typed counts as edited, not what the photo got from elsewhere meanwhile.
+      if (current && fields.length) void storePhotoEdit(current, { ...current, ...Object.fromEntries(fields.map(field => [field, typed.from[field]])) });
+    });
+  };
+
+  /** Saves what is in `updated`, which the page already shows, but not in `previous`. */
+  const storePhotoEdit = async (updated: Photo, previous: Photo | undefined) => {
+    const committedBaseline = committedPhotos.current.get(updated.id) || previous;
+    const archiveVersion = loadVersion.current, version = photoSaveVersions.current.get(updated.id);
     try {
         const saved = await trackWork(() => storageService.savePhoto(updated, previous, committedBaseline));
         const sourceIsCurrent = archiveVersion === loadVersion.current && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl;

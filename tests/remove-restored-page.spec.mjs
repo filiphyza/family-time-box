@@ -65,7 +65,7 @@ for (const folder of [false, true]) {
     await expect(editor.getByRole('button', { name: 'Restore page', exact: true })).toBeEnabled();
     const expected = [{ aspect: 1.5, original: 'original', restored: null, thumbnail: 'original' }, RESTORED];
     // Later edits do not bring it back.
-    await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).fill('Cellar');
+    await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).fill('Cellar'); await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).blur();
     await expect.poll(async () => (await stored(page)).details.notes).toBe('Cellar');
     await page.reload();
     const saved = await stored(page);

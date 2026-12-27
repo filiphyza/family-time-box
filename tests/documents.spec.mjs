@@ -60,7 +60,7 @@ test('files added together become one document in name order, ready for its deta
   await editor(page).getByLabel('Date precision', { exact: true }).selectOption('year');
   await editor(page).getByLabel('Date year', { exact: true }).fill('1955');
   await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('A letter about the harvest');
-  await editor(page).getByRole('textbox', { name: 'Internal notes', exact: true }).fill('found in the attic');
+  await editor(page).getByRole('textbox', { name: 'Internal notes', exact: true }).fill('found in the attic'); await editor(page).getByRole('textbox', { name: 'Internal notes', exact: true }).blur();
   await expect.poll(async () => (await stored(page, (await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadDocuments())[0].id))))?.notes).toBe('found in the attic');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('alert')).toContainText('broken.png');
