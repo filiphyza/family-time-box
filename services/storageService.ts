@@ -22,6 +22,9 @@ import { PHOTO_INDEX_COLLECTION, indexesOf, withIndexes, withoutIndexes, type Ph
 import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 
 
+/** Until a language is chosen: Slovak where the browser is in Slovak or Czech, otherwise English. */
+const browserLanguage = (): AppSettings['language'] => /^(sk|cs)(-|$)/i.test(navigator.language || '') ? 'sk' : 'en';
+
 const SETTINGS_KEY = 'ancestry-lens-settings';
 const UNREADABLE_SETTINGS_KEY = 'ancestry-lens-settings-unreadable'; // what was saved there before the user chose again
 const DB_FILENAME = 'ancestry_db.json';
@@ -971,7 +974,7 @@ class StorageService {
   }
 
   private loadSettings(): AppSettings {
-    const language = (value: unknown) => value === 'sk' ? 'sk' : 'en';
+    const language = (value: unknown) => value === 'sk' || value === 'en' ? value : browserLanguage();
     try {
       const saved = localStorage.getItem(SETTINGS_KEY);
       // The hosted family archive opens in cloud mode; other builds stay local-first.
@@ -982,7 +985,7 @@ class StorageService {
     } catch (error) {
       // Not the message: it quotes the saved text.
       console.error('The saved settings could not be read:', (error as Error).name);
-      return { language: 'en' };
+      return { language: browserLanguage() };
     }
   }
 
