@@ -7,7 +7,7 @@ import { familyTreeWithCousins } from './family-tree-fixtures.mjs';
 const source = ts.transpileModule(fs.readFileSync(new URL('../utils/familyFan.ts', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText;
-const { layoutFamilyFan, fitFanLabel, fanParents } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { layoutFamilyFan, fitFanLabel, fanParents, fanLabel, fanFontSize } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 const known = layout => layout.segments.filter(segment => segment.personId);
 const byPerson = (layout, id) => layout.segments.find(segment => segment.personId === id);
@@ -128,6 +128,44 @@ test('richer lines get more room, missing parents keep a slot, and loops or shar
   expect(fanParents({ ...shared, people: shared.people.map(person => person.id === 'mom' ? { ...person, relationshipGender: 'male' } : person) })('me')).toEqual(['mom', 'dad']);
 });
 
+// Complete ancestry of one person: 2 parents, 4 grandparents, … so the outer cells are as narrow as they get.
+const fullAncestry = depth => {
+  const tree = { rootId: 'r', people: [{ id: 'r', name: 'r' }], families: [] };
+  const grow = (id, left) => { if (!left) return; for (const side of ['0', '1']) tree.people.push({ id: id + side, name: id + side }); tree.families.push({ id: `f${id}`, parentIds: [`${id}0`, `${id}1`], childIds: [id] }); grow(`${id}0`, left - 1); grow(`${id}1`, left - 1); };
+  grow('r', depth);
+  return tree;
+};
+
+test('letters get smaller ring by ring, and names of usual length stay whole far out', () => {
+  for (let generation = 1; generation < 12; generation++) expect(fanFontSize(generation + 1)).toBeLessThan(fanFontSize(generation));
+  const rings = layoutFamilyFan(fullAncestry(8)).segments.filter(segment => segment.personId);
+  let previous = Infinity;
+  for (let generation = 1; generation <= 8; generation++) {
+    const segment = rings.find(candidate => candidate.generation === generation);
+    for (const name of ['Ján Hyža', 'Rozália Fijalová', 'Kristína Šullová', 'Bernardína Rešetková']) {
+      const label = fanLabel(segment, name, '(1857 - 1928)');
+      expect(label.lines.filter(line => !line.years).map(line => line.text).join(' '), `${name}, ring ${generation}`).toBe(name);
+      expect(label.size).toBeLessThanOrEqual(fanFontSize(generation));
+    }
+    const { size } = fanLabel(segment, 'Kristína Šullová', '(1857 - 1928)');
+    expect(size).toBeLessThanOrEqual(previous);
+    previous = size;
+  }
+});
+
+test('a label stays inside its cell, and only a name with no room at all is shortened or left out', () => {
+  const cell = (generation, arc, thickness = 44) => ({ generation, innerRadius: 600, outerRadius: 600 + thickness, startAngle: 1, endAngle: 1 + arc / (600 + thickness / 2) });
+  for (const arc of [6, 9, 14, 25, 60, 200]) {
+    const label = fanLabel(cell(8, arc), 'Alžbeta Skřivánková', '(1801 - 1870)');
+    const [along, across] = label.radial ? [44, arc] : [arc, 44];
+    const names = label.lines.filter(line => !line.years);
+    expect(Math.max(...names.map(line => line.text.length)) * label.size * 0.45).toBeLessThanOrEqual(along);
+    expect(names.length * label.size).toBeLessThanOrEqual(across);
+  }
+  expect(fanLabel(cell(8, 14), 'Maximiliána Konštantína Podhradská-Skřivánková z Nového Mesta', '').lines.at(-1).text).toMatch(/…$/);
+  expect(fanLabel(cell(8, 2), 'Ján Hyža', '')).toBeNull();
+});
+
 test('labels shorten to fit', () => {
   expect(fitFanLabel('Bartholomew Longname', 60, 12)).toMatch(/…$/);
   expect(fitFanLabel('Ann', 60, 12)).toBe('Ann');
@@ -207,6 +245,16 @@ test('the legend names a line by its surname, not by "st."', async ({ page }) =>
   await page.getByRole('button', { name: 'Family tree', exact: true }).click();
   await page.getByRole('button', { name: 'Fan chart', exact: true }).click();
   await expect(page.getByTestId('fan-legend').getByRole('listitem').nth(4)).toHaveText('Morgan');
+});
+
+test('the fan zooms in far enough to read the outer rings; the tree keeps its limit', async ({ page }) => {
+  await seed(page);
+  await page.getByRole('button', { name: 'Fan chart', exact: true }).click();
+  const zoomIn = page.getByRole('button', { name: 'Zoom in', exact: true });
+  for (let step = 0; step < 25 && await zoomIn.isEnabled(); step++) await zoomIn.click();
+  await expect(page.getByTestId('tree-zoom')).toHaveText('600%');
+  await page.getByRole('button', { name: 'Tree', exact: true }).click();
+  await expect(page.getByTestId('tree-zoom')).toHaveText('200%');
 });
 
 test('the fan chart works in Slovak and with a pointer drag that does not select', async ({ page }) => {

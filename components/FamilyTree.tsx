@@ -43,7 +43,9 @@ interface Props {
   lost?: LostTreeEdit[];
   onDismissLost?: () => void;
 }
-const clampScale = (scale: number, minimum = 0.01) => Math.min(2, Math.max(minimum, scale));
+// Names in the fan's outer rings are small, so it zooms in further than the tree.
+const maxScale = (view: ChartView) => view === 'fan' ? 6 : 2;
+const clampScale = (scale: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, scale));
 // Phones (portrait, or landscape with little height) get floating controls and a smaller start zoom.
 // Keep these queries in sync with FamilyTree.css.
 // Sheet vs. landscape is chosen by viewport orientation. index.html asks browsers not to resize
@@ -236,7 +238,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     }
     const pivot = point;
     setView(current => {
-      const scale = clampScale(current.scale * factor, Math.min(0.01, current.scale));
+      const scale = clampScale(current.scale * factor, Math.min(0.01, current.scale), maxScale(chartViewRef.current));
       return { scale, x: pivot.x - (pivot.x - current.x) * scale / current.scale, y: pivot.y - (pivot.y - current.y) * scale / current.scale };
     });
   };
@@ -298,7 +300,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     try { localStorage.setItem(CHART_VIEW_KEY, next); } catch { /* private mode: keep the choice for this visit only */ }
     // Show the whole wheel, or return to the chosen person in the tree.
     if (next === 'fan') fitTree();
-    else centerPerson(selected && nodes.has(selected.id) ? selected.id : tree.rootId!, Math.max(viewRef.current.scale, homeScale()));
+    else centerPerson(selected && nodes.has(selected.id) ? selected.id : tree.rootId!, Math.min(maxScale(next), Math.max(viewRef.current.scale, homeScale())));
   };
   // Grandparents' surnames name the coloured lines of the fan, four for each side (its parents when grandparents are unknown).
   const fanLegend = useMemo(() => {
@@ -524,7 +526,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
               <div className="ft-zoom-controls">
                 <button type="button" aria-label={t.treeZoomOut} title={t.treeZoomOut} disabled={view.scale <= 0.01} onClick={() => zoom(1 / 1.2)}><Minus size={17} /></button>
                 <output aria-live="polite" data-testid="tree-zoom">{Math.round(view.scale * 100)}%</output>
-                <button type="button" aria-label={t.treeZoomIn} title={t.treeZoomIn} disabled={view.scale >= 2} onClick={() => zoom(1.2)}><Plus size={17} /></button>
+                <button type="button" aria-label={t.treeZoomIn} title={t.treeZoomIn} disabled={view.scale >= maxScale(chartView)} onClick={() => zoom(1.2)}><Plus size={17} /></button>
               </div>
               <div className="ft-chart-switch" role="group" aria-label={t.treeViewLabel}>
                 <button type="button" aria-pressed={chartView === 'tree'} title={t.treeViewTree} aria-label={t.treeViewTree} onClick={() => switchChartView('tree')} data-testid="tree-view-tree"><GitBranch size={16} /><span>{t.treeViewTree}</span></button>
@@ -581,7 +583,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                   const distance = (points: typeof before) => Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
                   const oldMid = mid(before), newMid = mid(after);
                   setView(current => {
-                    const scale = clampScale(current.scale * distance(after) / Math.max(1, distance(before)), Math.min(0.01, current.scale));
+                    const scale = clampScale(current.scale * distance(after) / Math.max(1, distance(before)), Math.min(0.01, current.scale), maxScale(chartViewRef.current));
                     return { scale, x: newMid.x - (oldMid.x - current.x) * scale / current.scale, y: newMid.y - (oldMid.y - current.y) * scale / current.scale };
                   });
                 }
