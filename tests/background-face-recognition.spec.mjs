@@ -225,7 +225,7 @@ test('metadata edited during automatic inference survives the signature write', 
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
   const editor = await openEditor(page);
-  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Latest description during background matching');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Latest description during background matching'); await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await release(page, 1);
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'background-0').faceRecognition).toBeTruthy();
   expect((await stored(page)).find(photo => photo.id === 'background-0').description).toBe('Latest description during background matching');

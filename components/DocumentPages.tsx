@@ -7,6 +7,7 @@ import { modalDialogOpen } from '../hooks/useOverlay';
 import { PHONE_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { usePageZoom } from '../hooks/usePageZoom';
 import { useSwipe } from '../hooks/useSwipe';
+import { DownloadLink } from './DownloadLink';
 import './Documents.css';
 
 interface DocumentPagesProps {
@@ -168,7 +169,7 @@ export const DocumentPages: React.FC<DocumentPagesProps> = ({ pages, activeId, o
             onClick={() => setOriginals(current => { const next = new Set(current); if (!next.delete(page.id)) next.add(page.id); return next; })}>
             <ArrowLeftRight size={18} aria-hidden="true" />
           </button>}
-          <a href={imageOf(page)} download={`family-time-box-${page.id}`} className={control} aria-label={d.download} title={d.download}><Download size={18} aria-hidden="true" /></a>
+          <DownloadLink href={imageOf(page)} name={`family-time-box-${page.id}`} className={control} aria-label={d.download} title={d.download}><Download size={18} aria-hidden="true" /></DownloadLink>
         </div>
       </div>
 

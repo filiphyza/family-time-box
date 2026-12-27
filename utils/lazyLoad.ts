@@ -1,5 +1,6 @@
 import type { Language } from '../types';
 import { translations } from './translations';
+import { saveTyped } from './typedText';
 import { hasUnsavedWork, hasUnsentWork, reloadPage, settleWork } from './unsavedWork';
 
 /**
@@ -20,6 +21,7 @@ export const loadOnDemand = <T>(load: () => Promise<T>): (() => Promise<T>) => {
 let reloading: Promise<void> | undefined;
 /** Only ever at the user's request. Lets running saves finish, and asks when something would still be lost. `before` runs unless the user refuses. */
 export const reloadApp = (language: Language, before?: () => unknown): Promise<void> => reloading ??= (async () => {
+  saveTyped();
   await settleWork();
   if (hasUnsavedWork() && !window.confirm(translations[language].reloadUnsaved)) return;
   await before?.();
@@ -31,6 +33,7 @@ export const reloadApp = (language: Language, before?: () => unknown): Promise<v
  * first, and reloads the page after it, so that nothing of them is left. False: refused, or the page is reloading.
  */
 export const leaveArchive = async (language: Language, leave: () => unknown): Promise<boolean> => {
+  saveTyped();
   if (hasUnsentWork()) await settleWork();
   if (hasUnsentWork()) { await reloadApp(language, leave); return false; }
   await leave();

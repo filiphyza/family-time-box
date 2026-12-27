@@ -164,7 +164,7 @@ test('editing a suggested caption clears the suggestion mark', async ({ page }) 
   await seed(page, 'local');
   await page.getByRole('img', { name: /Grandpa Paul/ }).first().click();
   const details = editor(page);
-  await details.getByRole('textbox', { name: 'Description', exact: true }).fill('Grandpa Paul at the new house.');
+  await details.getByRole('textbox', { name: 'Description', exact: true }).fill('Grandpa Paul at the new house.'); await details.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect(details.getByRole('button', { name: 'Confirm description', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await stored(page)).photos[0]).toMatchObject({ description: 'Grandpa Paul at the new house.' });
   expect((await stored(page)).photos[0].aiMetadata?.description).toBeUndefined();

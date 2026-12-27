@@ -184,7 +184,7 @@ test('AI restoration retains edits after navigating away and returning', async (
   await expect(dialog.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Test memory 2');
   await dialog.getByRole('combobox', { name: 'Person name', exact: true }).fill('Anna');
   await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
-  await dialog.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited after returning to the photo');
+  await dialog.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited after returning to the photo'); await dialog.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect(dialog.getByRole('button', { name: 'Remove person: Anna', exact: true })).toBeVisible();
 
   const base64 = await page.evaluate(() => {

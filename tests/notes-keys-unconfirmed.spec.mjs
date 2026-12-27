@@ -91,7 +91,7 @@ test('a mark follows a person who is renamed, and an unconfirmed face names nobo
 test('internal notes are saved and searchable but not shown in the viewer or slideshow', async ({ page }) => {
   await seed(page, [FULL, { id: 'two' }]);
   const editor = await open(page);
-  await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).fill('Žatva u starých rodičov, album 3');
+  await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).fill('Žatva u starých rodičov, album 3'); await editor.getByRole('textbox', { name: 'Internal notes', exact: true }).blur();
   await expect.poll(async () => (await stored(page)).notes).toBe('Žatva u starých rodičov, album 3');
   await editor.getByRole('button', { name: 'View mode', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true })).toContainText('Senica');

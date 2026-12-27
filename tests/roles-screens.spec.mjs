@@ -117,7 +117,7 @@ test.describe('an editor', () => {
     const { records } = await openCloudApp(page, { role: 'editor', data: filled() });
     await openDocuments(page);
     await page.locator('.doc-tile').click();
-    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Card');
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Card'); await page.getByRole('textbox', { name: 'Name', exact: true }).blur();
     await expect.poll(() => records.documents.letter.name).toBe('Card');
     await none(page, ['Delete document', /^(90|180)°/, /^Remove page/]);
     await expect(page.getByRole('button', { name: /^Move page later: 1/ })).toBeVisible();

@@ -32,6 +32,7 @@ import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceM
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { RotateButtons } from './RotateButtons';
+import { DownloadLink } from './DownloadLink';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
@@ -39,6 +40,7 @@ import { reviewScope } from './ReviewButton';
 import { reviewItems, reviewType, type ReviewItem, type ReviewType } from '../utils/photoReview';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
+import { saveTyped } from '../utils/typedText';
 
 export type PhotoAiResult = { restoredUrl: string; restoredFrame?: RestoredFrame } | Pick<PhotoAnalysis, 'description' | 'location'>;
 
@@ -60,7 +62,8 @@ interface PhotoEditorProps {
   jobsOpen: boolean;
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
-  onUpdate: (updatedPhoto: Photo) => void;
+  /** `typing`: saved when the field is left. */
+  onUpdate: (updatedPhoto: Photo, typing?: boolean) => void;
   /** Saves a result into the photo it was ordered for, also when that is not open any more. */
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -94,7 +97,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
     {failure.image && <img src={failure.image} alt={t.aiResultImage} className="max-h-60 max-w-full" />}
     <div className="flex flex-wrap gap-4 font-semibold underline">
       {failure.retry && <button type="button" onClick={failure.retry}>{t.aiResultSave}</button>}
-      {failure.image && <a href={failure.image} download="family-time-box-restored.png">{t.download}</a>}
+      {failure.image && <DownloadLink href={failure.image} name="family-time-box-restored">{t.download}</DownloadLink>}
     </div>
   </div>;
 };
@@ -138,6 +141,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const [restoreNotes, setRestoreNotes] = useState('');
   const [restorePresets, setRestorePresets] = useState<readonly AiService.RestorationPreset[]>(RESTORATION_PRESETS);
   useUnsavedInput(Boolean(restoreNotes.trim()));
+  useEffect(() => saveTyped, [photo.id]); // a field that disappears is not left
   // Instructions are for one photo; the next one starts with every preset and no notes.
   useEffect(() => { setRestoreNotes(''); setRestorePresets(RESTORATION_PRESETS); }, [photo.id]);
 
@@ -359,7 +363,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     onUpdate(rejectRemovedSuggestions(current, updated));
   };
 
-  const updateField = (field: keyof Photo, value: any) => {
+  const updateField = (field: keyof Photo, value: any, typing = false) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const updated = field === 'dateOfPhoto' || field === 'location' ? withPhotoDetail(current, field, String(value)) : { ...current, [field]: value };
@@ -368,7 +372,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
       updated.aiMetadata = { ...current.aiMetadata };
       delete updated.aiMetadata.description;
     }
-    onUpdate(updated);
+    onUpdate(updated, typing);
   };
 
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
@@ -504,14 +508,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                         <ArrowLeftRight size={20} />
                     </button>
                 )}
-                <a 
+                <DownloadLink
                     href={activeImage} 
-                    download={`family-time-box-${photo.id}.png`}
+                    name={`family-time-box-${photo.id}`}
                     className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700"
                     title={t.download}
                 >
                     <Download size={20} />
-                </a>
+                </DownloadLink>
                 {zoom}
                 {phone && !isTaggingMode && <button type="button" onClick={() => onToolChange(large ? null : 'large')} aria-label={large ? t.shrinkPhoto : t.enlargePhoto} title={large ? t.shrinkPhoto : t.enlargePhoto}
                   className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700">{large ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}</button>}
@@ -619,7 +623,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             <EditorSection title={t.sectionWhenWhere}>
             {/* Date */}
             <div className={isAiMetadata(photo, 'dateOfPhoto') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
-              <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date)} />
+              <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date, true)} />
               {photo.dateOfPhoto && !isAiMetadata(photo, 'dateOfPhoto') && <UnconfirmedCheckbox language={language} field={t.dateTaken} checked={Boolean(photo.unconfirmed?.date)} onChange={value => setUnconfirmed('date', value)} />}
               {isAiMetadata(photo, 'dateOfPhoto') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmDate} onClick={() => confirmAiMetadata('dateOfPhoto')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDate}</button></div>}
             </div>
@@ -632,7 +636,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                     <input 
                         type="text" 
                         value={photo.location || ''}
-                        onChange={(e) => updateField('location', e.target.value)}
+                        onChange={(e) => updateField('location', e.target.value, true)}
                         aria-label={t.location}
                         list={locationListId}
                         autoComplete="off"
@@ -673,7 +677,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 <textarea 
                     aria-label={t.description}
                     value={photo.description}
-                    onChange={(e) => updateField('description', e.target.value)}
+                    onChange={(e) => updateField('description', e.target.value, true)}
                     placeholder={language === 'en' ? "Grandma's 60th birthday at the lake house..." : "Babičkina 60-tka na chate..."}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none min-h-[100px] resize-none"
                 />
@@ -699,7 +703,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                     id={notesId}
                     aria-describedby={`${notesId}-help`}
                     value={photo.notes || ''}
-                    onChange={event => updateField('notes', event.target.value)}
+                    onChange={event => updateField('notes', event.target.value, true)}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none min-h-[80px] resize-y"
                 />
                 <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>

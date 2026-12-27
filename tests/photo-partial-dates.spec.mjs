@@ -39,7 +39,7 @@ for (const folder of [false, true]) {
     await expect.poll(() => savedDate(page)).toBe('1976-08');
     await expect(editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true })).toHaveCount(0);
     await precision.selectOption('year');
-    await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1984');
+    await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1984'); await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).blur();
     await expect.poll(() => savedDate(page)).toBe('1984');
     await page.reload();
     await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
@@ -61,7 +61,7 @@ test('incomplete and impossible calendar dates keep the last valid value', async
   await year.fill('1900');
   await expect(editor.getByRole('alert')).toContainText('Enter a valid date');
   expect(await savedDate(page)).toBe('2000-02-29');
-  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('28');
+  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('28'); await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).blur();
   await expect.poll(() => savedDate(page)).toBe('1900-02-28');
   await expect(editor.getByRole('alert')).toHaveCount(0);
   await year.fill('');
@@ -76,7 +76,7 @@ test('unknown dates can become month dates without inventing a day', async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   const editor = await seed(page, { date: '' });
   await editor.getByRole('combobox', { name: 'Date Taken precision', exact: true }).selectOption('month');
-  await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1965');
+  await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1965'); await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).blur();
   expect(await savedDate(page)).toBe('');
   await editor.getByRole('combobox', { name: 'Date Taken month', exact: true }).selectOption('12');
   await expect.poll(() => savedDate(page)).toBe('1965-12');
@@ -84,7 +84,7 @@ test('unknown dates can become month dates without inventing a day', async ({ pa
   await page.screenshot({ path: testInfo.outputPath('photo-month-year-mobile.png') });
   await editor.getByRole('combobox', { name: 'Date Taken precision', exact: true }).selectOption('date');
   expect(await savedDate(page)).toBe('1965-12');
-  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('24');
+  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('24'); await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).blur();
   await expect.poll(() => savedDate(page)).toBe('1965-12-24');
 });
 
@@ -105,9 +105,9 @@ test('precision toggles preserve local date parts and reject out-of-range years'
     await expect(editor.getByRole('alert')).toContainText('Enter a valid date');
     expect(await savedDate(page)).toBe('1976-08-14');
   }
-  await year.fill('1984');
+  await year.fill('1984'); await year.blur();
   await expect.poll(() => savedDate(page)).toBe('1984-08-14');
-  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('31');
+  await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).fill('31'); await editor.getByRole('spinbutton', { name: 'Date Taken day', exact: true }).blur();
   await editor.getByRole('combobox', { name: 'Date Taken month', exact: true }).selectOption('2');
   await expect(editor.getByRole('alert')).toBeVisible();
   expect(await savedDate(page)).toBe('1984-08-31');
