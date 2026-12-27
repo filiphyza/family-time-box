@@ -1,0 +1,15 @@
+/* Dragging photos onto a series. */
+.series-dragging, .series-dragging * { cursor:grabbing !important; user-select:none; }
+[data-series][data-drop-over] .rk-frame, [data-photo][data-drop-over] .rk-frame { outline:3px solid rgb(var(--rk-action)); }
+.series-ghost { position:fixed; top:0; left:0; z-index:60; pointer-events:none; }
+.series-ghost img { display:block; max-width:120px; max-height:96px; border:4px solid rgb(var(--rk-print-mat)); box-shadow:var(--shadow-card); opacity:.92; }
+.series-ghost span { position:absolute; top:-10px; right:-10px; min-width:26px; padding:0 7px; border-radius:9999px; background:rgb(var(--rk-action)); color:rgb(var(--rk-on-action)); font-size:14px; font-weight:600; line-height:26px; text-align:center; }
+.series-bar { position:fixed; inset:auto 0 0; z-index:50; padding:12px 24px 16px; border-top:1px solid var(--hairline); background:var(--paper); color:var(--ink); box-shadow:var(--shadow-float); animation:rk-fade .15s ease-out; }
+/* One row: what does not fit wraps below it and is cut off. */
+.series-bar-row { display:flex; flex-wrap:wrap; gap:0 12px; height:124px; overflow:hidden; }
+.series-drop { display:flex; flex-direction:column; align-items:center; gap:6px; width:148px; height:124px; padding:8px; border:2px solid var(--hairline); border-radius:4px; text-align:center; }
+.series-drop img { max-width:100%; height:62px; object-fit:contain; pointer-events:none; }
+.series-drop span { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:13px; font-weight:600; line-height:17px; overflow-wrap:anywhere; }
+.series-drop-out { justify-content:center; border-style:dashed; border-color:var(--ink-soft); }
+.series-drop[data-drop-over] { border-color:rgb(var(--rk-action)); background:rgb(var(--rk-action)); color:rgb(var(--rk-on-action)); }
+@media (prefers-reduced-motion:reduce) { .series-bar { animation:none; } }

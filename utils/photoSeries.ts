@@ -36,6 +36,29 @@ export const groupPhotos = (photos: Photo[]): GalleryItem[] => {
   return items;
 };
 
+/** First and last day a date can mean, in milliseconds. */
+const dateSpan = (date: string): [number, number] | null => {
+  if (!/^\d{4}/.test(date || '')) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  return [Date.UTC(year, (month || 1) - 1, day || 1), day ? Date.UTC(year, month - 1, day) : Date.UTC(year, month || 12, 0)];
+};
+
+/** The series by how close their photos are in time, then by name; without a date, by name only. */
+export const nearestSeries = (photo: Photo, series: PhotoSeries[]): PhotoSeries[] => {
+  const own = dateSpan(photo.dateOfPhoto);
+  const distance = ({ photos }: PhotoSeries) => {
+    let closest = Infinity;
+    if (own) for (const { dateOfPhoto } of photos) {
+      const span = dateSpan(dateOfPhoto);
+      if (span) closest = Math.min(closest, Math.max(0, own[0] - span[1], span[0] - own[1]));
+    }
+    return closest;
+  };
+  return series.map(item => ({ item, far: distance(item) }))
+    .sort((a, b) => a.far === b.far ? a.item.name.localeCompare(b.item.name, undefined, { numeric: true }) : a.far - b.far)
+    .map(({ item }) => item);
+};
+
 /** "August 3, 2003 – August 4, 2003", "1988–1990", one date, or nothing when none is known. */
 export const seriesDates = (photos: Photo[], language: Language): string => {
   const known = [...new Set(photos.map(photo => photo.dateOfPhoto).filter(date => /^\d{4}/.test(date || '')))];
