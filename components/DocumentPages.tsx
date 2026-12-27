@@ -46,6 +46,11 @@ export const DocumentPages: React.FC<DocumentPagesProps> = ({ pages, activeId, o
   // Every page gets its unzoomed width, which --doc-zoom multiplies. Pages are no larger than their scan.
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [natural, setNatural] = useState<Record<string, { width: number; height: number }>>({}); // by image address
+  // A page that is restored again later starts with the new version.
+  useEffect(() => setOriginals(current => {
+    const kept = [...current].filter(id => pages.some(item => item.id === id && item.restoredUrl));
+    return kept.length === current.size ? current : new Set(kept);
+  }), [pages]);
   const imageOf = (item: DocumentPage) => item.restoredUrl && !originals.has(item.id) ? item.restoredUrl : item.originalUrl;
 
   const scrollTo = useCallback((id: string, smooth: boolean) => {

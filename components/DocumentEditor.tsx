@@ -1,5 +1,5 @@
 import React, { useId, useRef, useState } from 'react';
-import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import type { ArchiveDocument, Correspondent, DocumentPage, Language } from '../types';
 import { translations } from '../utils/translations';
 import { documentTranslations } from '../utils/documentTranslations';
@@ -7,6 +7,8 @@ import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
 import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { storageService } from '../services/storageService';
+import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
@@ -53,7 +55,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
   useUnsavedInput(Boolean(instructions.notes.trim() || instructions.rotation));
   const page = document.pages.find(item => item.id === pageId) || document.pages[0];
   const pageRestoring = restoringIds.has(page.id);
-  const working = isAnalyzing || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
+  const [removingRestored, setRemovingRestored] = useState(false);
+  const removingRef = useRef(false);
+  const [removal, setRemoval] = useState<{ pageId: string; done: boolean } | null>(null); // how the last one ended
+  const working = isAnalyzing || removingRestored || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
   useEscapeKey(onClose, !isDeleting);
 
   const update = (change: Partial<ArchiveDocument> | ((current: ArchiveDocument) => ArchiveDocument)) =>
@@ -110,6 +115,34 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
     });
   };
 
+  const removeRestored = () => trackWork(async () => {
+    const archive = storageService.archiveKey();
+    if (!archive || removingRef.current || deletingRef.current || pageRestoring) return;
+    if (!window.confirm(d.removeRestoredConfirm(document.pages.indexOf(page) + 1))) return;
+    removingRef.current = true;
+    setRemovingRestored(true);
+    setRemoval(null);
+    try {
+      await api.saveResult(archive, document.id, null, (stored, reference) => {
+        const current = stored.pages.find(item => item.id === page.id);
+        if (!current) throw new AiResultUnused('gone');
+        // Remove only the version that is shown here, not one made meanwhile on another device.
+        if (current.restoredUrl && current.restoredUrl !== reference(page.restoredUrl)) throw new AiResultUnused('newer');
+      }, (target, images) => ({ ...target, pages: target.pages.map(item => {
+        if (item.id !== page.id) return item;
+        const { restoredUrl: _removed, ...original } = item;
+        return { ...original, ...images };
+      }) }), page.originalUrl);
+      setRemoval({ pageId: page.id, done: true });
+    } catch (reason) {
+      console.error('Could not remove the restored version', reason);
+      setRemoval({ pageId: page.id, done: false });
+    } finally {
+      removingRef.current = false;
+      setRemovingRestored(false);
+    }
+  });
+
   const remove = async () => {
     if (deletingRef.current || working || !window.confirm(d.deleteConfirm)) return;
     deletingRef.current = true;
@@ -156,7 +189,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
 
             <EditorSection title={d.pages}>
               <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}
-                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting} language={language} />
+                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored} language={language} />
             </EditorSection>
 
             <EditorSection title={d.sectionPeople}>
@@ -202,7 +235,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </EditorSection>
 
             <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
-              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets, rotation: restoreRotation })} disabled={pageRestoring}
+              <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets, rotation: restoreRotation })} disabled={pageRestoring || removingRestored}
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}
               </button>
@@ -212,6 +245,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
                 notes={restoreNotes} onNotesChange={notes => setInstructions({ ...pageInstructions, notes })}
                 presets={restorePresets} onPresetsChange={presets => setInstructions({ ...pageInstructions, presets })}
                 rotation={restoreRotation} onRotationChange={rotation => setInstructions(current => ({ ...(current.pageId === pageId ? current : pageInstructions), rotation }))} disabled={pageRestoring} />
+              {page.restoredUrl && <div className="space-y-2">
+                <button type="button" onClick={() => { void removeRestored(); }} disabled={pageRestoring || removingRestored}
+                  className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-medium text-ink hover:border-ink-soft disabled:cursor-not-allowed disabled:opacity-60">
+                  {removingRestored ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <Undo2 size={16} aria-hidden="true" />}{removingRestored ? d.removingRestored : d.removeRestored}
+                </button>
+                <p className="text-xs text-ink-soft">{d.removeRestoredHint}</p>
+              </div>}
+              {removal?.pageId === page.id && !removal.done && <p role="alert" className="border border-oxblood bg-paper p-3 text-sm text-oxblood">{d.removeRestoredFailed}</p>}
+              {removal?.pageId === page.id && removal.done && !page.restoredUrl && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.removeRestoredDone}</p>}
             </EditorSection>
 
             <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">

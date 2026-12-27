@@ -104,6 +104,22 @@ test('cloud: a restoration gets a file of its own, and an unused one is removed'
   expect([...server.files]).toEqual(files);
 });
 
+test('cloud: removing the restoration clears its fields and makes a preview of the original', async ({ page }) => {
+  const restored = { ...photo, originalUrl: IMAGE, restoredUrl: 'https://example.invalid/restored', thumbnailUrl: 'https://example.invalid/thumbnail', thumbnailSource: 'restored' };
+  const server = await serve(page, structuredClone(restored), 'photos');
+  server.record.location = 'Trnava'; // saved on another device
+  expect(await page.evaluate(async source => {
+    const { storageService } = await import('/services/storageService.ts');
+    return storageService.removeRestored(storageService.archiveKey(), source, (stored, images) => ({ ...stored, ...images }))
+      .then(() => 'saved', error => error.code || error.message);
+  }, restored)).toBe('saved');
+  const { restoredUrl, thumbnailUrl, thumbnailSource, ...rest } = server.record;
+  expect(rest).toEqual({ ...photo, originalUrl: IMAGE, location: 'Trnava' });
+  expect(restoredUrl).toBeUndefined();
+  expect(thumbnailUrl).toMatch(/photos%2Fone%2Fthumbnail-/);
+  expect(thumbnailSource).toBe('original');
+});
+
 test('cloud: a page added elsewhere stays when a restored page is saved', async ({ page }) => {
   const server = await serve(page, structuredClone(letter), 'documents');
   const added = { id: 'p2', fileName: '2.png', originalUrl: 'https://example.invalid/2' };
@@ -111,6 +127,28 @@ test('cloud: a page added elsewhere stays when a restored page is saved', async 
   expect(await saveDocumentResult(page)).toBe('saved');
   expect(server.record.pages).toEqual([added, { ...letter.pages[0], aspect: 1, restoredUrl: expect.stringContaining('restored_'), thumbnailUrl: expect.stringContaining('thumbnail_') }]);
   expect({ ...server.record, pages: letter.pages }).toEqual(letter);
+});
+
+test('cloud: removing a restored page goes back to its original, keeps other pages and erases the unused files', async ({ page }) => {
+  const other = { id: 'p2', fileName: '2.png', originalUrl: 'https://example.invalid/2', restoredUrl: 'https://example.invalid/2r' };
+  const server = await serve(page, structuredClone(letter), 'documents');
+  server.record.pages = [{ ...letter.pages[0], originalUrl: IMAGE }];
+  expect(await saveDocumentResult(page)).toBe('saved');
+  const before = [...server.files];
+  expect(before).toHaveLength(2);
+  server.record.pages.push(other); // on another device
+  server.version++;
+  expect(await page.evaluate(async image => {
+    const { storageService } = await import('/services/storageService.ts');
+    return storageService.saveDocumentResult(storageService.archiveKey(), 'one', null, () => {}, (document, images) => ({ ...document, pages: document.pages.map(item => {
+      if (item.id !== 'p1') return item;
+      const { restoredUrl, ...original } = item;
+      return { ...original, ...images };
+    }) }), image).then(() => 'saved', error => error.code || error.message);
+  }, IMAGE)).toBe('saved');
+  expect(server.record.pages).toEqual([{ ...letter.pages[0], originalUrl: IMAGE, aspect: 1, thumbnailUrl: expect.stringContaining('thumbnail_') }, other]);
+  expect(server.files.size).toBe(1);
+  expect(before).not.toContain([...server.files][0]);
 });
 
 test('cloud: offline, a result is refused and never written later over what is there by then', async ({ page }) => {

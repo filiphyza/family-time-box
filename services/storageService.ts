@@ -918,18 +918,19 @@ class StorageService {
 
   /**
    * Puts an AI result into the document as it is stored now, in `archive` or nowhere. `restored` is the new image of
-   * a page. `check` gets the stored record and the reference of an image the page shows; it throws to change nothing.
+   * a page, `shown` the one its preview is made of: the original when a restoration is removed. `check` gets the stored record and the reference of an image the page shows; it throws to change nothing.
    * Returns the new images as the page can show them.
    */
   public async saveDocumentResult(
     archive: string, id: string, restored: string | null,
     check: (stored: ArchiveDocument | undefined, reference: (url: string | undefined) => string | undefined) => void, change: ResultChange,
+    shown: string | null = restored,
   ): Promise<Partial<DocumentPage>> {
-    const preview = restored && await pagePreview(restored);
+    const preview = shown && await pagePreview(shown);
     return this.withDocuments(async store => {
       if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
       const images: Partial<DocumentPage> = preview ? {
-        aspect: preview.aspect, restoredUrl: await store.putImage(id, 'restored', restored), thumbnailUrl: await store.putImage(id, 'thumbnail', preview.thumbnail),
+        aspect: preview.aspect, ...(restored ? { restoredUrl: await store.putImage(id, 'restored', restored) } : {}), thumbnailUrl: await store.putImage(id, 'thumbnail', preview.thumbnail),
       } : {};
       await store.saveResult(id, images, stored => check(stored, url => store.reference(url)), change);
       return images;
@@ -1439,15 +1440,29 @@ class StorageService {
    * folder meanwhile, and the other archives have an adapter each. Returns the changes for the page's copy.
    */
   public async saveAiResult(archive: string, id: string, restoredUrl: string | null, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    return this.saveResult(archive, id, restoredUrl ? { restoredUrl } : {}, restoredUrl, decide);
+  }
+
+  /** Takes the enhanced version out of the photo as it is stored now; the preview is made from the original again. */
+  public removeRestored(archive: string, photo: Photo, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+    return this.saveResult(archive, photo.id, { restoredUrl: undefined }, photo.originalUrl, decide);
+  }
+
+  /** `shown` is the picture the photo shows from now on, or null if that stays the same. */
+  private async saveResult(archive: string, id: string, result: Partial<Photo>, shown: string | null, decide: PhotoResultDecision): Promise<PhotoChange[]> {
     const write = this.writeQueue.then(async () => {
       if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
       const adapter = this.adapter;
-      const images: Partial<Photo> = {};
-      if (restoredUrl) {
-        Object.assign(images, { restoredUrl, thumbnailUrl: undefined, thumbnailSource: undefined });
+      const images: Partial<Photo> = { ...result };
+      if (shown) {
+        Object.assign(images, { thumbnailUrl: undefined, thumbnailSource: undefined });
         // A failed preview must not cost the restoration.
-        try { Object.assign(images, { thumbnailUrl: await createThumbnail(restoredUrl), thumbnailSource: 'restored' }); }
-        catch (error) { console.warn(`Could not create thumbnail for ${id}`, error); }
+        try { Object.assign(images, { thumbnailUrl: await createThumbnail(shown), thumbnailSource: result.restoredUrl ? 'restored' : 'original' }); }
+        catch (error) {
+          // Without its original the photo would be left with nothing to show.
+          if (!result.restoredUrl) throw error;
+          console.warn(`Could not create thumbnail for ${id}`, error);
+        }
         if (this.adapter !== adapter) throw new ArchiveNotOpenError('Another archive is open.');
       }
       const changes = (await adapter.saveResult(id, images, decide)).map(change =>

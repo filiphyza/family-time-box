@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson } from '../types';
 import { translations } from '../utils/translations';
 import { collectArchiveLocations } from '../utils/locations';
-import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Upload, ScanFace, EyeOff } from 'lucide-react';
+import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
 import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import { AppPartError } from '../utils/lazyLoad';
@@ -59,6 +59,8 @@ interface PhotoEditorProps {
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
+  /** Removes the AI-enhanced version, so that the original is shown again. */
+  onRemoveRestored: (id: string) => Promise<void>;
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
   tool: PhotoTool;
@@ -93,7 +95,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -105,6 +107,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [replaceSuccess, setReplaceSuccess] = useState(false);
   const replacingRef = useRef(false);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const [removeResult, setRemoveResult] = useState<'done' | 'failed' | null>(null);
+  const removingRef = useRef(false);
   const replacementInputRef = useRef<HTMLInputElement>(null);
   const phone = useMediaQuery(PHONE_QUERY), touch = useMediaQuery(TOUCH_QUERY);
   const visible = useVisibleArea();
@@ -144,7 +149,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const isRecognizingThisPhoto = recognition.running && recognition.currentPhotoId === photo.id;
 
   // Escape cancels a face being named first, then closes the photo.
-  useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !isReplacing);
+  useEscapeKey(() => { if (pendingTag) setPendingTag(null); else onClose(); }, !isDeleting && !isReplacing && !isRemoving);
 
   // Naming faces needs the face boxes, so it brings hidden tags back.
   const startTagging = () => { setNamedTag(null); setIsTaggingMode(true); onShowFaceTagsChange(true); };
@@ -182,12 +187,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   };
 
   const handleReplaceOriginal = (file?: File) => trackWork(async () => {
-    if (!file || replacingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
+    if (!file || replacingRef.current || removingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
     if (!window.confirm(t.replaceOriginalConfirm.replace('{fileName}', photo.fileName))) return;
     replacingRef.current = true;
     setIsReplacing(true);
     setReplaceError(null);
     setReplaceSuccess(false);
+    setRemoveResult(null);
     setPendingTag(null);
     setIsTaggingMode(false);
     try {
@@ -208,8 +214,28 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
     }
   });
 
+  const handleRemoveRestored = () => trackWork(async () => {
+    if (removingRef.current || replacingRef.current || deletingRef.current || isRestoring) return;
+    if (!window.confirm(t.removeEnhancedConfirm.replace('{fileName}', photo.fileName))) return;
+    removingRef.current = true;
+    setIsRemoving(true);
+    setRemoveResult(null);
+    setReplaceSuccess(false);
+    try {
+      await onRemoveRestored(photo.id);
+      setViewOriginal(false); // the next enhancement is shown again
+      setRemoveResult('done');
+    } catch (error) {
+      console.error('Could not remove the enhanced version.', error);
+      setRemoveResult('failed');
+    } finally {
+      removingRef.current = false;
+      setIsRemoving(false);
+    }
+  });
+
   const handleDelete = async () => {
-    if (deletingRef.current || isRestoring || isAnalyzing) return;
+    if (deletingRef.current || removingRef.current || isRestoring || isAnalyzing) return;
     if (!window.confirm(t.deletePhotoConfirm.replace('{fileName}', photo.fileName))) return;
     deletingRef.current = true;
     setIsDeleting(true);
@@ -231,7 +257,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
   const handleImageClick = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target === imageRef.current) setNamedTag(null);
     // Controls and tag labels must never start another face tag through bubbling.
-    if (isDeleting || isReplacing || !isTaggingMode || !imageRef.current || event.target !== imageRef.current) return;
+    if (isDeleting || isReplacing || isRemoving || !isTaggingMode || !imageRef.current || event.target !== imageRef.current) return;
     const rect = imageRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     setPendingTag({
@@ -385,9 +411,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
   return (
     <div role="dialog" aria-modal="true" aria-label={t.photoDetails} className={`fixed inset-0 z-50 flex items-center justify-center ${phone ? '' : 'p-4'} bg-[var(--scrim)] [touch-action:pan-x_pan-y] animate-in fade-in duration-200`}>
-      <PhotoNavigation {...navigation} disabled={isDeleting || isReplacing} />
+      <PhotoNavigation {...navigation} disabled={isDeleting || isReplacing || isRemoving} />
       <div className={`bg-paper border border-hairline shadow-float w-full max-w-6xl flex flex-col md:flex-row md:overflow-hidden border-slate-700 shadow-2xl ${phone ? 'h-[100dvh]' : 'h-[90vh]'} ${large ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-        <fieldset disabled={isDeleting || isReplacing} className="contents" aria-busy={isDeleting || isReplacing}>
+        <fieldset disabled={isDeleting || isReplacing || isRemoving} className="contents" aria-busy={isDeleting || isReplacing || isRemoving}>
 
         {/* Left: the photo, with everything that belongs to it above and below, never over it */}
         <div className={`rk-plate relative flex flex-col items-center bg-black ${large ? 'h-full w-full' : 'shrink-0 md:min-h-0 md:min-w-0 md:flex-1 md:shrink'}`}>
@@ -409,7 +435,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 src={activeImage} alt="Main view" imageRef={imageRef} language={language}
                 className={large || !phone ? 'min-h-0 w-full flex-1' : 'h-[42dvh] w-full landscape:h-[60dvh] md:h-auto md:min-h-0 md:flex-1'}
                 contentClassName={isTaggingMode ? 'cursor-crosshair' : ''} onContentClick={handleImageClick}
-                holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || isReplacing)}
+                holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || isReplacing || isRemoving)}
                 tools={zoom => (
             <div className="flex w-full shrink-0 flex-wrap items-center justify-center gap-1 border-t border-slate-700 bg-slate-900 px-2 py-1.5 sm:gap-2">
                 {photo.restoredUrl && <span className="mr-auto px-2 text-xs font-medium text-white max-sm:hidden">{viewOriginal ? t.originalScan : t.restoredByAi}</span>}
@@ -552,6 +578,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
 
             {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
 
+            {removeResult === 'failed' && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{t.removeEnhancedFailed}</p>}
+
+            {removeResult === 'done' && !photo.restoredUrl && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.removeEnhancedSuccess}</p>}
+
             {reviewOthersLeft !== undefined && <ReviewPanel photo={photo} items={chosenItems} scope={reviewScope(reviewTypes, language)} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
               othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
 
@@ -682,13 +712,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               photo={photo}
               archivePhotos={archivePhotos}
               language={language}
-              disabled={isDeleting || isReplacing || isRestoring || isAnalyzing}
+              disabled={isDeleting || isReplacing || isRemoving || isRestoring || isAnalyzing}
               getCurrentPhoto={getCurrentPhoto}
               onJobChange={onSimilarityJobChange}
               onCountChange={setSimilarCount}
               onApply={(field, value) => {
                 const current = getCurrentPhoto(photo.id);
-                if (current && current.originalUrl === photo.originalUrl && !deletingRef.current && !replacingRef.current) {
+                if (current && current.originalUrl === photo.originalUrl && !deletingRef.current && !replacingRef.current && !removingRef.current) {
                   updateField(field, value);
                 }
               }}
@@ -719,6 +749,18 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               rotation={restoreRotation} onRotationChange={setRestoreRotation}
               disabled={isRestoring}
             />
+
+            {photo.restoredUrl && <div className="space-y-2">
+              <button
+                type="button" onClick={() => { void handleRemoveRestored(); }}
+                disabled={isRestoring}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isRemoving ? <Loader2 size={16} className="animate-spin" /> : <Undo2 size={16} />}
+                {isRemoving ? t.removingEnhanced : t.removeEnhanced}
+              </button>
+              <p className="text-xs text-slate-400">{t.removeEnhancedHint}</p>
+            </div>}
 
             <div className="space-y-2">
               <input
