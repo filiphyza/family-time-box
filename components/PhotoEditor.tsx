@@ -32,6 +32,7 @@ import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceM
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { RotateButtons } from './RotateButtons';
+import { DownloadLink } from './DownloadLink';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
@@ -96,7 +97,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
     {failure.image && <img src={failure.image} alt={t.aiResultImage} className="max-h-60 max-w-full" />}
     <div className="flex flex-wrap gap-4 font-semibold underline">
       {failure.retry && <button type="button" onClick={failure.retry}>{t.aiResultSave}</button>}
-      {failure.image && <a href={failure.image} download="family-time-box-restored.png">{t.download}</a>}
+      {failure.image && <DownloadLink href={failure.image} name="family-time-box-restored">{t.download}</DownloadLink>}
     </div>
   </div>;
 };
@@ -507,14 +508,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                         <ArrowLeftRight size={20} />
                     </button>
                 )}
-                <a 
+                <DownloadLink
                     href={activeImage} 
-                    download={`family-time-box-${photo.id}.png`}
+                    name={`family-time-box-${photo.id}`}
                     className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700"
                     title={t.download}
                 >
                     <Download size={20} />
-                </a>
+                </DownloadLink>
                 {zoom}
                 {phone && !isTaggingMode && <button type="button" onClick={() => onToolChange(large ? null : 'large')} aria-label={large ? t.shrinkPhoto : t.enlargePhoto} title={large ? t.shrinkPhoto : t.enlargePhoto}
                   className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700">{large ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}</button>}
