@@ -51,6 +51,7 @@ interface PhotoEditorProps {
   familyPeople: FamilyTreePerson[];
   recognition: ReturnType<typeof useBackgroundFaceRecognition>;
   onShowJobs: () => void;
+  can: import('../utils/roles').Permissions;
   jobsOpen: boolean;
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
@@ -95,7 +96,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -762,7 +763,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               <p className="text-xs text-slate-400">{t.removeEnhancedHint}</p>
             </div>}
 
-            <div className="space-y-2">
+            {can.remove && <div className="space-y-2">
               <input
                 ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
                 aria-label={t.replaceOriginal} className="hidden" disabled={isRestoring || isAnalyzing}
@@ -782,10 +783,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
               </button>
               <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
               {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
-            </div>
+            </div>}
             </EditorSection>
 
-            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+            {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button
                 type="button" onClick={handleDelete} disabled={isDeleting || isRestoring || isAnalyzing}
                 className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50"
@@ -794,7 +795,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, onClo
                 {isDeleting ? t.deletingPhoto : t.deletePhoto}
               </button>
               {(isRestoring || isAnalyzing) && <p className="text-xs text-slate-400">{t.deleteWaitForAI}</p>}
-            </div>
+            </div>}
         </div>
         </fieldset>
       </div>

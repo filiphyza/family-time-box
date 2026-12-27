@@ -18,7 +18,8 @@ interface ArchiveToolbarProps {
   onEditingChange?: (editing: boolean) => void;
   searchPlaceholder: string;
   addLabel: string;
-  onAdd: () => void;
+  /** Missing for someone who may only look. */
+  onAdd?: () => void;
   sortControl?: React.ReactNode; // shown after the filters
   phoneAction?: React.ReactNode; // on phones, before the edit mode switch
 }
@@ -93,11 +94,11 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
             </span>
             {t.editMode}
           </button>}
-          <button type="button" onClick={onAdd} aria-label={addLabel}
+          {onAdd && <button type="button" onClick={onAdd} aria-label={addLabel}
             className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9">
             <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
             <span className="hidden sm:inline">{addLabel}</span>
-          </button>
+          </button>}
         </div>
       </div>
       {filtersOpen && <div id="gallery-filters" className="flex flex-col gap-2 pb-3 lg:hidden">{filterSelects}</div>}

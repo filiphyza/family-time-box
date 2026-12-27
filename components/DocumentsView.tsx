@@ -17,6 +17,7 @@ import { DocumentEditor } from './DocumentEditor';
 import { LostEdits } from './LostEdits';
 import { DocumentViewer } from './DocumentViewer';
 import { PhotoGallerySkeleton } from './PhotoGallerySkeleton';
+import type { Permissions } from '../utils/roles';
 import type { PhotoNavigationProps } from './PhotoNavigation';
 import { UploadZone } from './UploadZone';
 import './PhotoGrid.css';
@@ -33,6 +34,7 @@ interface DocumentsViewProps {
   onEditingChange: (editing: boolean) => void;
   navigationEdge: PhotoNavigationProps['activeEdge'];
   language: Language;
+  can: Permissions;
 }
 
 const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string; language: Language; onOpen: () => void }> = ({ document, correspondence, language, onOpen }) => {
@@ -63,7 +65,7 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
 };
 
 /** The Documents page: like the photo gallery, for things with several pages. */
-export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language }) => {
+export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language, can }) => {
   const d = documentTranslations[language];
   const [adding, setAdding] = useState(false);
   const [failures, setFailures] = useState<ImportFailure[]>([]);
@@ -137,7 +139,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   });
   const startAdding = () => { setFailures([]); setAdding(true); };
 
-  if (adding) return (
+  if (adding && can.edit) return (
     <div className="mx-auto max-w-3xl space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <button type="button" disabled={Boolean(api.progress)} onClick={() => { setAdding(false); setFailures([]); }} className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink-soft hover:text-ink disabled:opacity-50"><ArrowLeft size={16} aria-hidden="true" />{d.back}</button>
       <div className="space-y-2 text-center"><h1 className="text-3xl font-bold text-ink">{d.addTitle}</h1><p className="text-ink-soft">{d.addDesc}</p></div>
@@ -173,7 +175,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
         </div>
       ) : <>
         <ArchiveToolbar filters={filters} onFiltersChange={onFiltersChange} directory={directory} familyGroups={familyGroups} locations={documentLocations} language={language}
-          isEditing={isEditing} onEditingChange={onEditingChange} searchPlaceholder={d.search} addLabel={d.add} onAdd={startAdding} />
+          isEditing={isEditing} onEditingChange={can.edit ? onEditingChange : undefined} searchPlaceholder={d.search} addLabel={d.add} onAdd={can.edit ? startAdding : undefined} />
         <div className="pt-6 sm:pt-8">
           {api.loading && !api.documents.length ? <PhotoGallerySkeleton label={d.loading} /> : shown.length ? (
             <div className="rk-grid">
@@ -183,14 +185,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
             <div className="flex flex-col items-center gap-4 py-20 text-center">
               <h2 className="text-[26px] leading-8 text-ink">{d.none}</h2>
               {hasFilters(filters) && <button type="button" onClick={() => onFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]"><FilterX size={16} strokeWidth={1.5} aria-hidden="true" />{translations[language].resetFilters}</button>}
-              <button type="button" onClick={startAdding} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]"><PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{d.add}</button>
+              {can.edit && <button type="button" onClick={startAdding} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]"><PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{d.add}</button>}
             </div>
           )}
         </div>
       </>}
       {current && (isEditing
-        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => restore(current, page, options)} />
-        : <DocumentViewer key={current.id} {...pageProps} document={current} onEdit={() => onEditingChange(true)} />)}
+        ? <DocumentEditor key={current.id} {...pageProps} document={current} api={api} can={can} locations={knownLocations} onView={() => onEditingChange(false)} onRestore={(page, options) => restore(current, page, options)} />
+        : <DocumentViewer key={current.id} {...pageProps} document={current} onEdit={can.edit ? () => onEditingChange(true) : undefined} />)}
     </div>
   );
 };

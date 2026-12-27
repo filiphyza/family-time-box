@@ -12,6 +12,7 @@ const messages: Record<FamilyTreeErrorCode, string> = {
   invalidDate: 'Enter a valid date at the selected precision.',
   dateOrder: 'The date of death cannot be before the date of birth.',
   hasChildren: 'People with children cannot be deleted.',
+  hasAccess: 'This person has access to the archive.',
   invalidTarget: 'This person or couple is no longer in the family tree.',
   duplicateRelation: 'This person already has that relationship in the tree.',
   parentLimit: 'This person already has two parents.',

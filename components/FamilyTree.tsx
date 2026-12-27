@@ -18,6 +18,7 @@ import { TreeSuggestionsDialog } from './TreeSuggestions';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { TreeSearch } from './TreeSearch';
 import { TreeNotices } from './TreeNotices';
+import { viewedFrom, type Permissions } from '../utils/roles';
 import type { LostTreeEdit } from '../hooks/useFamilyTree';
 import { fanNeighbour, treeNeighbour, type Direction } from '../utils/familyNavigation';
 import './FamilyTree.css';
@@ -31,6 +32,11 @@ const savedChartView = (): ChartView => { try { return localStorage.getItem(CHAR
 const FAN_FOCUS_WIDTH = 120, FAN_FOCUS_HEIGHT = 60;
 interface Props {
   tree: FamilyTreeData;
+  can: Permissions;
+  /** Who is looking: the tree is shown from their place. What is saved keeps its own starting person. */
+  viewerId?: string;
+  /** Fails when this person must stay in the tree. */
+  checkDelete?: (personId: string) => Promise<void>;
   directory: PeopleDirectory;
   photos: Photo[];
   language: Language;
@@ -57,11 +63,14 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
+export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, directory, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [selectedId, setSelectedId] = useState(tree.rootId);
+  // Editors need a stored starting person before they can add anyone.
+  const seen = useMemo(() => tree.rootId || !can.edit ? viewedFrom(tree, viewerId) : tree, [tree, viewerId, can.edit]);
+  const rootId = seen.rootId;
+  const [selectedId, setSelectedId] = useState(rootId);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On wide screens the details are a column beside the tree: shown at first, hidden once closed.
   const [columnClosed, setColumnClosed] = useState(false);
@@ -105,22 +114,22 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   const [dragging, setDragging] = useState(false);
   const focusAfterSave = useRef<string | null>(null);
   const initializedRoot = useRef<string | null>(null);
-  const layout = useMemo(() => layoutFamilyTree(tree), [tree]);
+  const layout = useMemo(() => layoutFamilyTree(seen), [seen]);
   // Tree or fan chart. The fan shows only the starting person's direct ancestors.
   const [chartView, setChartView] = useState<ChartView>(savedChartView);
   const chartViewRef = useRef(chartView);
   chartViewRef.current = chartView;
-  const fanLayout = useMemo(() => layoutFamilyFan(tree), [tree]);
+  const fanLayout = useMemo(() => layoutFamilyFan(seen), [seen]);
   const fanCenters = useMemo(() => {
     const centers = new Map<string, { x: number; y: number }>();
-    if (tree.rootId) centers.set(tree.rootId, { x: 0, y: 0 });
+    if (rootId) centers.set(rootId, { x: 0, y: 0 });
     for (const segment of fanLayout.segments) if (segment.personId && !centers.has(segment.personId)) centers.set(segment.personId, segment.center);
     return centers;
-  }, [fanLayout, tree.rootId]);
+  }, [fanLayout, rootId]);
   const maidenNames = useMemo(() => getFamilyMaidenNames(tree), [tree]);
-  const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(tree, language), [tree, language]);
+  const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(seen, language), [seen, language]);
   // Father's and mother's lines in two river colours that meet at the starting person (Rieky v3).
-  const branches = useMemo(() => getFamilyBranches(tree), [tree]);
+  const branches = useMemo(() => getFamilyBranches(seen), [seen]);
   const branchLegend = useMemo(() => {
     const present = new Set(branches.values());
     const labels: [FamilyBranch, string][] = [['paternal', t.treeBranchPaternal], ['maternal', t.treeBranchMaternal], ['own', t.treeBranchOwn], ['spouse', t.treeBranchSpouse]];
@@ -141,7 +150,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     : layout.bounds;
   const people = useMemo(() => new Map(tree.people.map(person => [person.id, person])), [tree.people]);
   // Someone who was removed elsewhere stays while their form is open, so that what was typed is not lost.
-  const selected = people.get(selectedId) || formTree?.people.find(person => person.id === selectedId) || people.get(tree.rootId);
+  const selected = people.get(selectedId) || formTree?.people.find(person => person.id === selectedId) || people.get(rootId);
   const parentFamily = tree.families.find(family => family.childIds.includes(selected?.id));
   const ownFamily = tree.families.find(family => family.parentIds.includes(selected?.id));
   const spouse = ownFamily?.parentIds.map(id => people.get(id)).find(person => person.id !== selected?.id);
@@ -177,10 +186,12 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     const next = removeFamilyMember(tree, selected.id);
     saveLock.current = true; setSaving(true);
     try {
+      await checkDelete?.(selected.id);
       await onSave(next, tree);
-      setSelectedId(next.rootId);
+      const { rootId: shown } = next.rootId ? viewedFrom(next, viewerId) : next;
+      setSelectedId(shown);
       setDetailsOpen(false);
-      focusAfterSave.current = next.rootId;
+      focusAfterSave.current = shown;
     } finally { saveLock.current = false; setSaving(false); }
   };
 
@@ -225,7 +236,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     const visible = left >= area.left && left + node.width * scale <= area.right && top >= area.top && top + node.height * scale <= area.bottom;
     if (!visible) centerPerson(id);
   });
-  const centerRoot = () => tree.rootId && centerPerson(tree.rootId, homeScale());
+  const centerRoot = () => rootId && centerPerson(rootId, homeScale());
   const zoom = (factor: number, point?: { x: number; y: number }) => {
     if (!point) {
       // Zoom around the middle of what the user can actually see, not a spot under the details.
@@ -266,14 +277,14 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     });
     observer.observe(canvas.current);
     return () => observer.disconnect();
-  }, [tree.rootId]);
+  }, [rootId]);
 
   useLayoutEffect(() => {
-    if (!tree.rootId || !size.width) return;
-    if (initializedRoot.current !== tree.rootId) {
-      initializedRoot.current = tree.rootId;
+    if (!rootId || !size.width) return;
+    if (initializedRoot.current !== rootId) {
+      initializedRoot.current = rootId;
       // The fan opens as a whole wheel; the tree opens on the starting person.
-      if (chartViewRef.current === 'fan') fitTree(); else centerPerson(tree.rootId, homeScale());
+      if (chartViewRef.current === 'fan') fitTree(); else centerPerson(rootId, homeScale());
     } else if (focusAfterSave.current) {
       centerPerson(focusAfterSave.current);
       focusAfterSave.current = null;
@@ -282,7 +293,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       const { x, y } = shownBox.current, box = personBox(selected.id);
       if (box && (box.x !== x || box.y !== y)) setView(current => ({ ...current, x: current.x + (x - box.x) * current.scale, y: current.y + (y - box.y) * current.scale }));
     }
-  }, [layout, size, tree.rootId]);
+  }, [layout, size, rootId]);
 
   // Where the chosen person was drawn last, in the chart that is shown.
   const shownBox = useRef<{ id: string; x: number; y: number } | null>(null);
@@ -298,7 +309,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     try { localStorage.setItem(CHART_VIEW_KEY, next); } catch { /* private mode: keep the choice for this visit only */ }
     // Show the whole wheel, or return to the chosen person in the tree.
     if (next === 'fan') fitTree();
-    else centerPerson(selected && nodes.has(selected.id) ? selected.id : tree.rootId!, Math.max(viewRef.current.scale, homeScale()));
+    else centerPerson(selected && nodes.has(selected.id) ? selected.id : rootId!, Math.max(viewRef.current.scale, homeScale()));
   };
   // Grandparents' surnames name the four coloured lines of the fan (parents' sides when grandparents are unknown).
   const fanLegend = useMemo(() => {
@@ -319,7 +330,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     };
     element.addEventListener('wheel', wheel, { passive: false });
     return () => element.removeEventListener('wheel', wheel);
-  }, [tree.rootId]);
+  }, [rootId]);
 
   useEffect(() => {
     if (!detailsOpen) setSheetExpanded(false);
@@ -439,11 +450,11 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   // Arrow keys walk through the family; going back the way you came returns to the same person.
   const trail = useRef(new Map<string, string>());
   const walk = (direction: Direction) => {
-    if (!selected || !tree.rootId) return;
+    if (!selected || !rootId) return;
     const from = selected.id;
     const known = trail.current.get(`${direction}:${from}`);
     const next = known && people.has(known) ? known
-      : chartViewRef.current === 'fan' ? fanNeighbour(fanLayout, tree.rootId, from, direction) : treeNeighbour(tree, layout, from, direction);
+      : chartViewRef.current === 'fan' ? fanNeighbour(fanLayout, rootId, from, direction) : treeNeighbour(seen, layout, from, direction);
     if (!next) return;
     if (direction === 'up' || direction === 'down') trail.current.set(`${direction === 'up' ? 'down' : 'up'}:${next}`, from);
     goTo(next);
@@ -455,7 +466,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
     if (event.key === 'Escape') { if (detailsShown) { event.preventDefault(); closeDetails(); } return; }
     const direction = ({ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as Record<string, Direction>)[event.key];
-    if (!direction || !tree.rootId || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+    if (!direction || !rootId || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
     // An open form keeps its unsaved text: arrows would leave the person.
     if (saving || details.current?.querySelector('.ft-person-form')) return;
     event.preventDefault();
@@ -475,7 +486,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
 
   const relativeRow = (id: string, link: FamilyLink) => <div key={id} className="ft-relative">
     {personLink(id)}
-    <button type="button" className="ft-detach" disabled={saving} aria-label={t.treeDetachPerson.replace('{name}', labelOf(id))} title={t.treeDetach} onClick={() => setDetaching(link)}><Unlink size={15} aria-hidden="true" /></button>
+    {can.edit && <button type="button" className="ft-detach" disabled={saving} aria-label={t.treeDetachPerson.replace('{name}', labelOf(id))} title={t.treeDetach} onClick={() => setDetaching(link)}><Unlink size={15} aria-hidden="true" /></button>}
   </div>;
   const detachFamily = detaching && tree.families.find(family => family.id === detaching.familyId && family.parentIds.includes(detaching.parentId) && family.childIds.includes(detaching.childId));
 
@@ -484,7 +495,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
       <div className="rk-titleblock">
         <div className="rk-title-line">
           <h1>{t.familyTree}</h1>
-          {tree.rootId && <span className="rk-title-meta ft-count-meta">{tree.people.length} {t.peopleCount}</span>}
+          {rootId && <span className="rk-title-meta ft-count-meta">{tree.people.length} {t.peopleCount}</span>}
         </div>
       </div>
     </header>
@@ -492,11 +503,11 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
 
   return (<>
     {/* The form is gone when someone else started the tree. */}
-    <TreeNotices refused={tree.rootId && !relation ? error : null} onClose={() => setError(null)} waiting={waiting} lost={lost} onDismiss={onDismissLost} language={language} />
-    <section className={`ft-section ${tree.rootId ? 'ft-section-populated' : ''}`} aria-label={t.familyTree}>
-      {!tree.rootId && heading}
+    <TreeNotices refused={rootId && !relation ? error : null} onClose={() => setError(null)} waiting={waiting} lost={lost} onDismiss={onDismissLost} language={language} />
+    <section className={`ft-section ${rootId ? 'ft-section-populated' : ''}`} aria-label={t.familyTree}>
+      {!rootId && heading}
 
-      {!tree.rootId ? (
+      {!rootId ? !can.edit ? <p className="py-20 text-center text-ink-soft ft-empty">{t.treeEmpty}</p> : (
         <div className="ft-empty">
           <div className="ft-empty-symbol"><GitBranch size={38} strokeWidth={1.4} /></div>
           <h2>{t.treeStart}</h2><p>{t.treeStartDescription}</p>
@@ -523,7 +534,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 <button type="button" aria-pressed={chartView === 'fan'} title={t.treeViewFan} aria-label={t.treeViewFan} onClick={() => switchChartView('fan')} data-testid="tree-view-fan"><ChartPie size={16} /><span>{t.treeViewFan}</span></button>
               </div>
               <div className="ft-view-controls">
-                {onSuggestion && suggestions.length > 0 && <button type="button" className="ft-suggestions-toggle" onClick={() => setSuggestionsOpen(true)} title={ai.treeSuggestionsTitle} aria-label={`${ai.treeSuggestions}: ${suggestions.length}`}><Sparkles size={16} /><span>{ai.treeSuggestions}</span><span className="ft-suggestions-count">{suggestions.length}</span></button>}
+                {can.edit && onSuggestion && suggestions.length > 0 && <button type="button" className="ft-suggestions-toggle" onClick={() => setSuggestionsOpen(true)} title={ai.treeSuggestionsTitle} aria-label={`${ai.treeSuggestions}: ${suggestions.length}`}><Sparkles size={16} /><span>{ai.treeSuggestions}</span><span className="ft-suggestions-count">{suggestions.length}</span></button>}
                 <button type="button" onClick={fitTree} title={t.treeFit} aria-label={t.treeFit}><Maximize size={16} /><span>{t.treeFit}</span></button>
                 <button type="button" onClick={centerRoot} title={t.treeCenter} aria-label={t.treeCenter}><Target size={16} /><span>{t.treeCenter}</span></button>
                 <button type="button" className="ft-details-toggle" onClick={() => { if (detailsShown) { setDetailsOpen(false); setColumnClosed(true); } else if (selected) openDetails(selected.id); }} aria-label={t.treeDetails} title={t.treeDetails} aria-expanded={detailsShown} aria-controls="family-tree-details"><UserRound size={16} /></button>
@@ -588,10 +599,10 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 else if (event.key === '0' || event.key === 'Home') { event.preventDefault(); centerRoot(); }
               }}>
               <div className="ft-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
-                {chartView === 'fan' ? <FamilyFan tree={tree} layout={fanLayout} selectedId={selected?.id} disabled={saving} relationshipLabels={relationshipLabels}
+                {chartView === 'fan' ? <FamilyFan tree={seen} layout={fanLayout} selectedId={selected?.id} disabled={saving} relationshipLabels={relationshipLabels}
                   selectLabel={t.treeSelect} addParentLabel={t.treeFanAddParent}
                   onSelect={id => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; openDetails(id); }}
-                  onAddParent={childId => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(childId); openRelation({ type: 'parent', personId: childId }); }}
+                  onAddParent={can.edit ? childId => { const dragged = cardDragged.current; cardDragged.current = false; if (dragged) return; setSelectedId(childId); openRelation({ type: 'parent', personId: childId }); } : undefined}
                   onFocusPerson={id => centerPerson(id)} /> : <>
                 <svg className="ft-connections" width="1" height="1" aria-hidden="true">
                   {layout.families.map(family => <g key={family.id} data-family-id={family.id} data-route-lane={family.lane} data-route-y={family.y}>
@@ -605,7 +616,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 </svg>
                 {layout.nodes.map(node => {
                   const person = people.get(node.id);
-                  const isRoot = node.id === tree.rootId;
+                  const isRoot = node.id === rootId;
                   const maidenName = maidenNames.get(node.id)?.display;
                   const years = lifeYears(person);
                   const accessibleDescription = [relationshipLabels.get(node.id), years, maidenName ? `${t.treeMaidenName}: ${maidenName}` : ''].filter(Boolean).join(' · ');
@@ -620,7 +631,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 </>}
               </div>
             </div>
-            <p id="tree-canvas-hint" className="ft-canvas-hint">{chartView === 'fan' ? t.treeFanHint : t.treeCanvasHint}</p>
+            <p id="tree-canvas-hint" className="ft-canvas-hint">{chartView === 'fan' ? t.treeFanHint + (can.edit ? ` · ${t.treeFanHintAdd}` : '') : t.treeCanvasHint}</p>
             {chartView === 'fan' ? fanLegend.length > 0 && <ul className="ft-legend ft-fan-legend" aria-label={t.treeFanLegend} data-testid="fan-legend">
               {fanLegend.map(([lineage, label]) => <li key={String(lineage)} className={fanLineageClass(lineage)}><span aria-hidden="true" />{label}</li>)}
             </ul> : branchLegend.length > 1 && <ul className="ft-legend" aria-label={t.treeBranchLegend}>
@@ -635,28 +646,28 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
                 onClick={() => { if (handleDragged.current) handleDragged.current = false; else setSheetExpanded(current => !current); }}><span aria-hidden="true" /></button>
               <button type="button" className="ft-details-close" aria-label={t.close} onClick={closeDetails}><X size={20} /></button>
               <div className="ft-detail-top">
-                <button type="button" className="ft-detail-icon ft-avatar-button" disabled={saving} aria-label={t.treeChangeAvatar.replace('{name}', selected.name)} title={t.treeChangeAvatar.replace('{name}', selected.name)} onClick={() => setAvatarFor(selected)}>
+                {can.edit ? <button type="button" className="ft-detail-icon ft-avatar-button" disabled={saving} aria-label={t.treeChangeAvatar.replace('{name}', selected.name)} title={t.treeChangeAvatar.replace('{name}', selected.name)} onClick={() => setAvatarFor(selected)}>
                   <PersonAvatar person={selected} photo={avatarPhotoFor(selected)} />
                   <span className="ft-avatar-camera" aria-hidden="true"><Camera size={13} /></span>
-                </button>
+                </button> : <span className="ft-detail-icon"><PersonAvatar person={selected} photo={avatarPhotoFor(selected)} /></span>}
                 <span className="ft-node-role">{relationshipLabels.get(selected.id)}</span><h2>{personLabel(selected)}</h2>{maidenNames.get(selected.id)?.display && <p className="ft-detail-maiden">{t.treeMaidenName}: {maidenNames.get(selected.id)!.display}</p>}<p>{photosOf(selected.id).length} {t.treePhotos}</p>
               </div>
             </div>
-            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={savePerson} />
+            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={can.edit ? savePerson : undefined} />
             <div className="ft-detail-section"><h3>{t.treeParents}</h3>
               {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(id => relativeRow(id, { familyId: parentFamily.id, childId: selected.id, parentId: id }))}</div> : <p>{t.treeNoParents}</p>}
-              {(!parentFamily || parentFamily.parentIds.length < 2) && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'parent', personId: selected.id })}><Plus size={16} />{t.treeAddParent}</button>}
+              {can.edit && (!parentFamily || parentFamily.parentIds.length < 2) && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'parent', personId: selected.id })}><Plus size={16} />{t.treeAddParent}</button>}
             </div>
             <div className="ft-detail-section"><h3>{t.treeSpouse}</h3>
-              {spouse ? personLink(spouse.id) : <><p>{t.treeNoSpouse}</p><button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'spouse', personId: selected.id })}><Heart size={15} />{t.treeAddSpouse}</button></>}
+              {spouse ? personLink(spouse.id) : <><p>{t.treeNoSpouse}</p>{can.edit && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'spouse', personId: selected.id })}><Heart size={15} />{t.treeAddSpouse}</button>}</>}
             </div>
             <div className="ft-detail-section">{spouse && <><h3>{t.treeCouple}</h3><p className="ft-couple-names">{ownFamily.parentIds.map(labelOf).join(' & ')}</p></>}
               <h3 className={spouse ? 'ft-children-heading' : undefined}>{t.treeChildren}</h3>
               {ownFamily?.childIds.length ? <div className="ft-name-list">{ownFamily.childIds.map(id => relativeRow(id, { familyId: ownFamily.id, childId: id, parentId: selected.id }))}</div> : <p>{t.treeNoChildren}</p>}
-              <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation(ownFamily ? { type: 'child', familyId: ownFamily.id } : { type: 'child', personId: selected.id })}><UserPlus size={16} />{t.treeAddChild}</button>
+              {can.edit && <button type="button" className="ft-action ft-action-primary" disabled={saving} onClick={() => openRelation(ownFamily ? { type: 'child', familyId: ownFamily.id } : { type: 'child', personId: selected.id })}><UserPlus size={16} />{t.treeAddChild}</button>}
             </div>
-            <p className="ft-detail-hint">{t.treeSelectedHint}</p>
-            <DeleteFamilyMember key={`delete-${selected.id}`} person={selected} language={language} disabled={saving} canDelete={canDeleteFamilyMember(tree, selected.id)} resetsRoot={selected.id === tree.rootId && tree.people.length > 1} onDelete={deletePerson} />
+            {can.edit && <p className="ft-detail-hint">{t.treeSelectedHint}</p>}
+            {can.remove && <DeleteFamilyMember key={`delete-${selected.id}`} person={selected} language={language} disabled={saving} canDelete={canDeleteFamilyMember(tree, selected.id)} resetsRoot={selected.id === tree.rootId && tree.people.length > 1} onDelete={deletePerson} />}
           </aside>}
         </div>
       )}

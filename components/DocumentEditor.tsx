@@ -12,6 +12,7 @@ import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import type { DocumentsApi } from '../hooks/useDocuments';
+import type { Permissions } from '../utils/roles';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
@@ -25,6 +26,7 @@ import { PageOrganizer } from './PageOrganizer';
 interface DocumentEditorProps {
   document: ArchiveDocument;
   api: DocumentsApi;
+  can: Permissions;
   directory: PeopleDirectory;
   locations: string[];
   language: Language;
@@ -37,7 +39,7 @@ interface DocumentEditorProps {
   onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
 }
 
-export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
+export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
   const t = translations[language];
   const d = documentTranslations[language];
   const id = useId();
@@ -188,7 +190,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
             </div>
 
             <EditorSection title={d.pages}>
-              <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={removePage} onAdd={addPages}
+              <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={can.remove ? removePage : undefined} onAdd={addPages}
                 adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored} language={language} />
             </EditorSection>
 
@@ -256,13 +258,13 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, d
               {removal?.pageId === page.id && removal.done && !page.restoredUrl && <p role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.removeRestoredDone}</p>}
             </EditorSection>
 
-            <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
+            {can.remove && <div className="mt-6 space-y-2 border-t-2 border-dashed border-edge pt-6">
               <button type="button" onClick={remove} disabled={isDeleting || working}
                 className="flex min-h-[36px] items-center gap-2 rounded border border-oxblood bg-transparent px-3 text-sm font-medium text-oxblood hover:bg-oxblood hover:text-on-oxblood disabled:cursor-not-allowed disabled:opacity-50">
                 {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}{isDeleting ? d.deleting : d.delete}
               </button>
               {working && <p className="text-xs text-ink-soft">{d.waitForWork}</p>}
-            </div>
+            </div>}
           </div>
         </fieldset>
       </div>

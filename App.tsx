@@ -16,6 +16,7 @@ import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoCha
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
+import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
 import { prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
@@ -302,6 +303,10 @@ const App: React.FC = () => {
   const handleSignOut = async () => {
     const config = storageService.cloudConfig();
     if (await leaveArchive(language, () => config && signOutOfFirebase(config))) loadData();
+  };
+  // Their place in the tree is where they see everything from.
+  const checkDelete = async (personId: string) => {
+    if ((await storageService.listMembers()).some(item => item.personId === personId)) throw new FamilyTreeError('hasAccess');
   };
   // Someone else signed in in another tab: what is on this page, saved or not, is not theirs.
   useEffect(() => {
@@ -939,6 +944,7 @@ const App: React.FC = () => {
     peopleLabels: (photo: Photo) => directory.onPhoto(photo).map(directory.label), showPlaces: storageService.getSettings().showPlaces !== false,
   };
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
+  const upload = can.edit ? () => setViewMode('upload') : undefined;
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
       className={`flex h-10 items-center gap-2 rounded border px-3 text-sm font-semibold lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
@@ -973,8 +979,8 @@ const App: React.FC = () => {
 
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
-            <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
-              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />
+            {can.edit && <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
+              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />}
             <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
@@ -1049,12 +1055,12 @@ const App: React.FC = () => {
               <button type="button" onClick={loadData} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
-            <FamilyTree tree={tree.shown} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
+            <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
-          !archiveBlocked && <DocumentsView api={documents} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
+          !archiveBlocked && <DocumentsView api={documents} can={can} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
             filters={documentFilters} onFiltersChange={setDocumentFilters} isEditing={isEditing} onEditingChange={setIsEditing} navigationEdge={navigationEdge} language={language} />
-        ) : viewMode === 'upload' ? (
+        ) : viewMode === 'upload' && can.edit ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div className="text-center space-y-2">
               <h1 className="text-3xl font-bold text-white">{t.uploadTitle}</h1>
@@ -1087,13 +1093,13 @@ const App: React.FC = () => {
                   <Pencil size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden lg:inline">{t.seriesEdit}</span>
                 </button>}
                 <div className="hidden sm:block">{selectButton}</div>
-                {!galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={can.edit ? setIsEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={() => setViewMode('upload')}
+              isEditing={isEditing} onEditingChange={can.edit ? setIsEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload}
               sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
 
             <div className="pt-6 sm:pt-8">
@@ -1110,9 +1116,9 @@ const App: React.FC = () => {
                     {hasFilters(filters) && <button type="button" onClick={() => handleFiltersChange(emptyFilters)} className="flex min-h-[44px] items-center gap-2 rounded border border-edge bg-paper px-4 text-sm font-semibold text-ink hover:border-ink-soft sm:min-h-[36px]">
                       <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />{t.resetFilters}
                     </button>}
-                    <button type="button" onClick={() => setViewMode('upload')} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
+                    {upload && <button type="button" onClick={upload} className="flex min-h-[44px] items-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover sm:min-h-[36px]">
                       <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />{t.uploadSome}
-                    </button>
+                    </button>}
                 </div>
             ) : (
               <SeriesDrag enabled={groupSeries && isEditing && !dropWork?.saving && bulkResult?.state !== 'undoing'} photos={photos} selection={selection} series={allSeries} language={language} onDrop={dropPhotos}
@@ -1199,7 +1205,7 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal can={member ? can : permissionsOf('owner')} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 
@@ -1208,6 +1214,7 @@ const App: React.FC = () => {
           <>
             {editorOpen ? (
                 <PhotoEditor
+                    can={can}
                     key={selectedPhoto.id}
                     photo={selectedPhoto}
                     language={language}
@@ -1246,7 +1253,7 @@ const App: React.FC = () => {
                     directory={directory}
                     language={language}
                     onClose={() => setSelectedPhoto(null)}
-                    onEdit={() => { setPresenting(false); setIsEditing(true); }}
+                    onEdit={can.edit ? () => { setPresenting(false); setIsEditing(true); } : undefined}
                 />
             )}
           </>

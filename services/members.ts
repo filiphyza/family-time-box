@@ -1,4 +1,4 @@
-import { doc, getDoc, updateDoc, type Firestore } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocsFromServer, updateDoc, type Firestore } from 'firebase/firestore';
 import { memberId, parseMember, type Member } from '../utils/roles';
 import { isPermissionDenied, signedInEmail } from './firebaseApp';
 
@@ -42,6 +42,10 @@ export const readOwnMember = async (db: Firestore): Promise<Member | null> => {
   if (member && !fromCache && Date.now() - (member.lastSeenAt || 0) > VISIT_MS) void updateDoc(record, { lastSeenAt: Date.now() }).catch(() => {});
   return member;
 };
+
+/** Everyone who may open the archive, as the server has it now. Only the owner may ask. */
+export const readMembers = async (db: Firestore): Promise<Member[]> =>
+  (await getDocsFromServer(collection(db, 'members'))).docs.flatMap(entry => parseMember(entry.id, entry.data()) ?? []);
 
 /** Whether the rules refused a save, also inside the errors that stand for it. */
 export const isRefused = (error: unknown): boolean => isPermissionDenied(error) || isPermissionDenied((error as { cause?: unknown } | null)?.cause);

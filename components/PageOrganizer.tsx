@@ -8,7 +8,7 @@ interface PageOrganizerProps {
   activeId: string;
   onSelect: (pageId: string) => void;
   onReorder: (pageIds: string[]) => void;
-  onRemove: (page: DocumentPage, number: number) => void;
+  onRemove?: (page: DocumentPage, number: number) => void;
   onAdd: (files: File[]) => void;
   adding: string | null; // progress text while pages are being added
   busyIds: ReadonlySet<string>; // pages being restored: they stay until that is done
@@ -65,8 +65,8 @@ export const PageOrganizer: React.FC<PageOrganizerProps> = ({ pages, activeId, o
               </button>
               <div className="flex border-t border-hairline">
                 <button type="button" className={action} disabled={position === 0} onClick={() => move(page.id, position - 1)} aria-label={`${d.movePageEarlier}: ${number}`} title={d.movePageEarlier}><ArrowLeft size={14} aria-hidden="true" /></button>
-                <button type="button" className={`${action} hover:text-oxblood`} disabled={pages.length === 1 || busyIds.has(page.id)} onClick={() => onRemove(page, number)}
-                  aria-label={`${d.removePage}: ${number}`} title={pages.length === 1 ? d.lastPage : d.removePage}><Trash2 size={14} aria-hidden="true" /></button>
+                {onRemove && <button type="button" className={`${action} hover:text-oxblood`} disabled={pages.length === 1 || busyIds.has(page.id)} onClick={() => onRemove(page, number)}
+                  aria-label={`${d.removePage}: ${number}`} title={pages.length === 1 ? d.lastPage : d.removePage}><Trash2 size={14} aria-hidden="true" /></button>}
                 <button type="button" className={action} disabled={position === pages.length - 1} onClick={() => move(page.id, position + 2)} aria-label={`${d.movePageLater}: ${number}`} title={d.movePageLater}><ArrowRight size={14} aria-hidden="true" /></button>
               </div>
             </li>

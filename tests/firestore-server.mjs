@@ -23,14 +23,14 @@ const archiveOf = data => {
  * Answers reads from `data[project][collection][id]` the way Firestore streams them, and refuses everything else.
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
  * `role` and `personId`: the member record of whoever signs in, unless `data` has one; without a `role` there is none.
- * `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
+ * `deniedLists`: collections nobody may list. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
  * every request. `files`: the names of the stored images. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
+  const server = { online: true, denied: false, deniedLists: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
   const stamp = count => new Date(Date.UTC(2026, 0, 1) + count * 1000).toISOString();
@@ -138,7 +138,9 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const target = addTarget.targetId, readTime = stamp(archive.count + 1);
         const records = data[database.split('/')[1]] || {};
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
-        const names = collection ? Object.keys(records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
+        if (server.deniedLists.includes(collection)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 7, message: 'Denied' } } }); channel.wake(); continue; }
+        const only = addTarget.query?.structuredQuery.where?.fieldFilter; // one "equal" is all the app asks for
+        const names = collection ? Object.keys(records[collection] || {}).filter(id => !only || records[collection][id][only.field.fieldPath] === decode(only.value)).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
           addMember(name);

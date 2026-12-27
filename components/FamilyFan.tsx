@@ -12,7 +12,8 @@ interface Props {
   selectLabel: string; // "Select"
   addParentLabel: string; // "Add parent of {name}"
   onSelect: (personId: string) => void;
-  onAddParent: (childId: string) => void;
+  /** Missing for someone who may only look. */
+  onAddParent?: (childId: string) => void;
   onFocusPerson: (personId: string) => void;
 }
 
@@ -79,12 +80,16 @@ export const FamilyFan: React.FC<Props> = ({ tree, layout, selectedId, disabled,
           const label = addParentLabel.replace('{name}', child ? personLabel(child) : '');
           const arcLength = (segment.innerRadius + segment.outerRadius) / 2 * (segment.endAngle - segment.startAngle);
           const mark = fanPoint((segment.innerRadius + segment.outerRadius) / 2, (segment.startAngle + segment.endAngle) / 2);
+          const cell = <>
+            <path className="ft-fan-cell" d={segment.path} />
+            {arcLength > 12 && <text className="ft-fan-unknown" textAnchor="middle" x={mark.x.toFixed(2)} y={(mark.y + 5).toFixed(2)} fontSize={14} aria-hidden="true">?</text>}
+          </>;
+          if (!onAddParent) return <g key={segment.key} className={`ft-fan-seg ft-fan-stub ${lineage}`} style={{ pointerEvents: 'none' }} aria-hidden="true">{cell}</g>;
           return <g key={segment.key} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-label={label} title={label}
             className={`ft-fan-seg ft-fan-stub ${lineage}`} data-fan-target="" data-fan-key={segment.key}
             onClick={() => !disabled && onAddParent(segment.childId)} onKeyDown={event => !disabled && activate(event, () => onAddParent(segment.childId))}>
             <title>{label}</title>
-            <path className="ft-fan-cell" d={segment.path} />
-            {arcLength > 12 && <text className="ft-fan-unknown" textAnchor="middle" x={mark.x.toFixed(2)} y={(mark.y + 5).toFixed(2)} fontSize={14} aria-hidden="true">?</text>}
+            {cell}
           </g>;
         }
         const person = people.get(segment.personId)!;
