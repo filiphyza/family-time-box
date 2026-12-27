@@ -59,6 +59,7 @@ jobs:
       - run: npm run test:gemini
       - run: npm run test:claude
       - run: npm run test:flux
+      - run: npm run test:members
       - run: npm run test:connector-remote
       - run: npm run test:rules
 
