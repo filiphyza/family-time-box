@@ -2,14 +2,16 @@
 // suggestions are computed when a photo is added or changed, and caught up daily, without the app open.
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { onDocumentDeleted, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onRequest } from 'firebase-functions/v2/https';
 import { getAuth } from 'firebase-admin/auth';
+import { getStorage } from 'firebase-admin/storage';
 import { createRemoteApp } from '../../mcp/src/remote/app';
 import { analyzePhoto, applyPendingSuggestions, loadIndexedPhoto, pendingPhotoIds, worthARun } from './archive';
 import { analyzeImage } from './browser';
 import { catchUp, recordChange } from './history';
+import { newImageLinks, removeUnused } from './images';
 
 initializeApp();
 const db = getFirestore();
@@ -59,6 +61,14 @@ export const historyOfSuggestions = recording('suggestions/{id}');
 export const checkHistory = onSchedule({ region, memory: '512MiB', schedule: 'every day 02:41', timeZone: 'Europe/Bratislava', timeoutSeconds: 540, maxInstances: 1, retryCount: 1 }, async () => {
   const added = await catchUp(db);
   console.log(`Change history: ${added} missed change(s) added.`);
+});
+
+// The image files (see images.ts). Links that someone copied stop working once they are removed from the archive.
+export const renewImageLinks = onDocumentDeleted({ region, memory: '512MiB', document: 'members/{id}', timeoutSeconds: 540, maxInstances: 1, concurrency: 1, retry: true }, async () => {
+  console.log(`Someone was removed: ${await newImageLinks(db, getStorage().bucket())} image(s) have a new link.`);
+});
+export const cleanUpImages = onSchedule({ region, memory: '512MiB', schedule: 'every day 04:23', timeZone: 'Europe/Bratislava', timeoutSeconds: 540, maxInstances: 1, retryCount: 0 }, async () => {
+  console.log(`${await removeUnused(db, getStorage().bucket())} unused image file(s) deleted.`);
 });
 
 // The Family Time Box connector for Claude (claude.ai custom connector), with OAuth sign-in through
