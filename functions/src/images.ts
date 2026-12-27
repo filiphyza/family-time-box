@@ -1,6 +1,6 @@
 // The image files of the photos and documents. Whoever has the link of one can open it without signing in, so all
-// links are renewed when someone loses access. And files that nothing uses are removed: an editor's app cannot do
-// that after a failed upload, because the rules let only the owner delete originals.
+// links are renewed when someone loses access. And files that nothing uses are removed: restored images and previews
+// that a newer one replaced, and what a failed upload left, which an editor's app may not delete itself.
 import { randomUUID } from 'node:crypto';
 import type { DocumentReference, Firestore } from 'firebase-admin/firestore';
 import type { getStorage } from 'firebase-admin/storage';
@@ -56,18 +56,19 @@ export const newImageLinks = async (db: Firestore, bucket: Bucket, settleMs = 60
 };
 
 const WEEK = 7 * 24 * 3600_000;
-/** More than this at once is no leftover of failed uploads but a mistake somewhere. */
+/** More than this at once, and more than a tenth of all files, is a mistake somewhere: leftovers are few. */
 const MOST = 100;
 /** Files that no photo or document names. New ones may belong to a save that is still under way. */
-export const unusedFiles = async (db: Firestore, bucket: Bucket, now = Date.now()): Promise<StoredFile[]> => {
+export const unusedFiles = async (db: Firestore, bucket: Bucket, now = Date.now()): Promise<StoredFile[]> => (await findUnused(db, bucket, now)).unused;
+const findUnused = async (db: Firestore, bucket: Bucket, now: number) => {
   const files = await allFiles(bucket), used = new Set<string>(), records = await allRecords(db); // in this order: what is saved meanwhile counts
   if (!records.length) throw new Error('No photos or documents could be read, so nothing can be called unused.');
   for (const record of records) mapTexts(record.data(), text => { const path = LINK.exec(text)?.[1]; if (path) used.add(decodeURIComponent(path)); return text; });
-  return files.filter(file => !used.has(file.name) && Date.parse(String(file.metadata.timeCreated)) < now - WEEK);
+  return { unused: files.filter(file => !used.has(file.name) && Date.parse(String(file.metadata.timeCreated)) < now - WEEK), total: files.length };
 };
 export const removeUnused = async (db: Firestore, bucket: Bucket, now = Date.now()): Promise<number> => {
-  const unused = await unusedFiles(db, bucket, now);
-  if (unused.length > MOST) throw new Error(`${unused.length} files seem to be unused, which is too many to be true. Nothing was deleted. Look at them with scripts/unused-files.mjs.`);
+  const { unused, total } = await findUnused(db, bucket, now);
+  if (unused.length > Math.max(MOST, total / 10)) throw new Error(`${unused.length} files seem to be unused, which is too many to be true. Nothing was deleted. Look at them with scripts/unused-files.mjs.`);
   await inParallel(unused, 10, async file => { console.log(`Deleting ${file.name}, which nothing uses.`); await file.delete(); });
   return unused.length;
 };

@@ -88,4 +88,10 @@ describe('files that nothing uses', () => {
     await expect(removeUnused(w.db, w.bucket, NOW)).rejects.toThrow('No photos');
     expect(w.files.size).toBe(104);
   });
+
+  it('in a large archive more may go at once: every new restoration leaves the one before it', async () => {
+    w.records.set('photos/many', { images: Array.from({ length: 2000 }, (_, i) => { w.add(`photos/many/${i}`, 'x'); return link(`photos/many/${i}`, 'x'); }) });
+    for (let i = 0; i < 150; i++) w.add(`photos/many/restored-${i}`, 'x');
+    expect(await removeUnused(w.db, w.bucket, NOW)).toBe(150);
+  });
 });
