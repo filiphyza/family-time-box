@@ -24,11 +24,13 @@ export function treeNeighbour(tree: FamilyTreeData, layout: FamilyTreeLayout, id
   return row[row.findIndex(node => node.id === id) + (direction === 'left' ? -1 : 1)]?.id;
 }
 
-/** The same for the fan chart, where parents lie outward: up is a parent, down a child, sideways the same ring. */
+/** The same for the fan chart, where parents lie outward: up is a parent, down a child, sideways the same ring or the middle. */
 export function fanNeighbour(layout: FanLayout, rootId: string, id: string, direction: Direction): string | undefined {
   const known = layout.segments.filter(segment => segment.personId);
-  if (direction === 'up') return known.find(segment => segment.childId === id)?.personId ?? undefined;
-  if (id === rootId) return undefined;
+  const inCore = layout.core.findIndex(cell => cell.personId === id);
+  // Every child in the middle leads to the starting person; the couple's ring points only at the first child.
+  if (direction === 'up') return inCore >= 0 && known.some(segment => segment.generation === 0) ? rootId : known.find(segment => segment.childId === id)?.personId ?? undefined;
+  if (inCore >= 0) return direction === 'down' ? undefined : layout.core[inCore + (direction === 'left' ? -1 : 1)]?.personId;
   const from = known.find(segment => segment.personId === id);
   if (!from) return undefined;
   if (direction === 'down') return from.childId;

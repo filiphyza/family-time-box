@@ -106,17 +106,17 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   const focusAfterSave = useRef<string | null>(null);
   const initializedRoot = useRef<string | null>(null);
   const layout = useMemo(() => layoutFamilyTree(tree), [tree]);
-  // Tree or fan chart. The fan shows only the starting person's direct ancestors.
+  // Tree or fan chart. The fan shows the starting person's children, the couple and the direct ancestors of both.
   const [chartView, setChartView] = useState<ChartView>(savedChartView);
   const chartViewRef = useRef(chartView);
   chartViewRef.current = chartView;
   const fanLayout = useMemo(() => layoutFamilyFan(tree), [tree]);
   const fanCenters = useMemo(() => {
     const centers = new Map<string, { x: number; y: number }>();
-    if (tree.rootId) centers.set(tree.rootId, { x: 0, y: 0 });
+    for (const cell of fanLayout.core) centers.set(cell.personId, cell.center);
     for (const segment of fanLayout.segments) if (segment.personId && !centers.has(segment.personId)) centers.set(segment.personId, segment.center);
     return centers;
-  }, [fanLayout, tree.rootId]);
+  }, [fanLayout]);
   const maidenNames = useMemo(() => getFamilyMaidenNames(tree), [tree]);
   const relationshipLabels = useMemo(() => getFamilyRelationshipLabels(tree, language), [tree, language]);
   // Father's and mother's lines in two river colours that meet at the starting person (Rieky v3).
@@ -300,13 +300,21 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
     if (next === 'fan') fitTree();
     else centerPerson(selected && nodes.has(selected.id) ? selected.id : tree.rootId!, Math.max(viewRef.current.scale, homeScale()));
   };
-  // Grandparents' surnames name the four coloured lines of the fan (parents' sides when grandparents are unknown).
+  // Grandparents' surnames name the coloured lines of the fan, four for each side (its parents when grandparents are unknown).
   const fanLegend = useMemo(() => {
-    const surname = (id: string) => { const person = people.get(id); return person ? familyName(person) || person.name : ''; };
-    const lines = fanLayout.segments.filter(segment => segment.generation === 2 && segment.personId).map(segment => [segment.lineage, surname(segment.personId!)] as [FanLineage, string]);
-    if (lines.length) return lines;
-    return fanLayout.segments.filter(segment => segment.generation === 1 && segment.personId)
-      .map(segment => [segment.lineage, segment.lineage === 'paternal' ? t.treeBranchPaternal : t.treeBranchMaternal] as [FanLineage, string]);
+    // "Ján Kováč st." belongs to the Kováč line, not to "st.".
+    const surname = (id: string) => {
+      const person = people.get(id);
+      if (!person) return '';
+      const elder = /(^|\s+)(st|ml|sr|jr)\.?$/i, own = familyName(person).replace(elder, '');
+      return own || nameWithoutYears(person).replace(elder, '').split(' ').at(-1) || person.name;
+    };
+    return ['me', 'spouse'].flatMap(side => {
+      const known = fanLayout.segments.filter(segment => segment.personId && segment.key.startsWith(side));
+      const grandparents = known.filter(segment => segment.generation === 2);
+      return (grandparents.length ? grandparents : known.filter(segment => segment.generation === 1)).map(segment => [segment.lineage,
+        segment.lineage === 'paternal' ? t.treeBranchPaternal : segment.lineage === 'maternal' ? t.treeBranchMaternal : surname(segment.personId!)] as [FanLineage, string]);
+    });
   }, [fanLayout, people, t]);
 
   useEffect(() => {
@@ -429,7 +437,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, directory, photos, language,
   };
   // On phones, jumping to a relative zooms back in to a readable size if the tree was zoomed far out.
   const goTo = (id: string) => { setSelectedId(id); centerPerson(id, matches(COMPACT_QUERY) ? Math.max(viewRef.current.scale, homeScale()) : viewRef.current.scale); };
-  // Search shows the person in the chart; the fan has only direct ancestors, so others are shown in the tree.
+  // Search shows the person in the chart; the fan has only the household and its direct ancestors, so others are shown in the tree.
   const findPerson = (id: string) => {
     if (chartViewRef.current === 'fan' && !fanCenters.has(id)) switchChartView('tree');
     openDetails(id);
