@@ -163,7 +163,7 @@ test('a reload lets a save finish, and asks before it would lose an edit', async
   // An edit that could not be saved exists only on the page.
   await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
   editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
-  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.'); await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect(editor.getByRole('alert')).toBeVisible();
   await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await expect.poll(() => dialogs.length).toBe(3);
@@ -188,7 +188,7 @@ test('a reload no longer asks about failed edits that loading the archive again 
   };
   const photo = await openEditor(page);
   await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
-  await photo.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await photo.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.'); await photo.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect(photo.getByRole('alert')).toBeVisible();
   await page.keyboard.press('Escape');
   await loadAgain();
@@ -208,7 +208,7 @@ test('a reload no longer asks about failed edits that loading the archive again 
       return request;
     };
   });
-  await document.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await document.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.'); await document.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await page.waitForFunction(() => window.saving);
   await page.keyboard.press('Escape');
   await loadAgain();
@@ -328,7 +328,7 @@ test('a reload asks while a restored page is being stored, and after an edit of 
   await page.locator('main .rk-tile').first().click();
   await expect(editor.getByRole('button', { name: 'Restore page again', exact: true })).toBeVisible();
   await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
-  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.');
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('Not saved.'); await editor.getByRole('textbox', { name: 'Description', exact: true }).blur();
   await expect(editor.getByRole('alert')).toBeVisible();
   await page.keyboard.press('Escape');
   await reloadAsks(page, dialogs);
