@@ -55,6 +55,7 @@ export const openLocalArchive = async (page, storage = {}) => {
   await page.goto('./');
   await page.getByRole('button', { name: 'Upload Photos', exact: true }).click();
   const buffer = await drawing(page);
+  await expect(page.locator('input[type=file]')).toBeEnabled(); // files given while the archive is loading are not taken
   await page.locator('input[type=file]').setInputFiles({ name: 'house.png', mimeType: 'image/png', buffer });
   await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
   return buffer;
