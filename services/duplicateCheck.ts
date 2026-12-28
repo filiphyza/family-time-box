@@ -10,8 +10,8 @@ const PATIENCE = 60_000;
 /** The preview when it shows the original, otherwise the original. */
 export const comparedPicture = (photo: Photo): string => photo.thumbnailUrl && photo.thumbnailSource === 'original' ? photo.thumbnailUrl : photo.originalUrl;
 
-/** Names the original for the worker, which keeps it, if that is what is compared. A preview is small and loaded again. */
-const originalKey = (photo: Photo) => comparedPicture(photo) === photo.originalUrl ? JSON.stringify([photo.originalUrl, similaritySourceRevision(photo)]) : undefined;
+/** Names the original for the worker, which keeps it, if that is what is compared. A preview is small and loaded again. In a browser archive the address is the picture itself: nothing is loaded, and as a name it would be kept whole. */
+const originalKey = (photo: Photo) => comparedPicture(photo) === photo.originalUrl && !photo.originalUrl.startsWith('data:') ? JSON.stringify([photo.originalUrl, similaritySourceRevision(photo)]) : undefined;
 
 /** Compares pictures in a worker, which starts with the first question. Waits its turn, so no other job reads pictures at the same time. `priority`: above 0 when somebody waits for the answer. */
 export const createDuplicateChecker = (priority = 0) => {

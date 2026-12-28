@@ -8,7 +8,8 @@ import { flipMatch } from '../utils/scanPlacement';
 import { usePhotoQueue, type PhotoQueueOptions } from './usePhotoQueue';
 
 interface Options extends PhotoQueueOptions {
-  onSaveIndex: (photo: Photo, index: DuplicateIndex | null) => Promise<void>;
+  /** `dropped`: the photos whose stored matches are to go; the others stay. */
+  onSaveIndex: (photo: Photo, index: DuplicateIndex | null, dropped?: string[]) => Promise<void>;
   onBrokenOff: (photo: Photo) => Promise<void>;
 }
 /** Photos that were there before are not marked for rescanning. */
@@ -55,7 +56,7 @@ export function useDuplicateCheck({ onSaveIndex, onBrokenOff, ...options }: Opti
         const others = joined(photo);
         matches.push(...check.matches.filter(({ photoId }) => !others.has(photoId)));
         for (const other of new Set<Photo>(others.values())) keep(other, await measure(other));
-        if (isCurrent()) await onSaveIndex(photo, { ...check, matches });
+        if (isCurrent()) await onSaveIndex(photo, { ...check, matches }, [...others.keys()]);
         return;
       }
       // Copies may have been saved after `photos` was last shown.

@@ -82,7 +82,7 @@ export interface StorageAdapter {
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<ScanIndex>;
   /** Returns what is stored now: a finished comparison of the same original stays when only its copy is given. */
-  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string): Promise<ScanIndex>;
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string, dropped?: string[]): Promise<ScanIndex>;
   /**
    * Changes the photo as it is stored now, not as this page knows it. New images get names of their own, so
    * nothing is replaced before the record is. Fails, without writing later, when the archive cannot be reached.
@@ -514,9 +514,9 @@ class FileSystemAdapter implements StorageAdapter {
   }
 
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
-  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision); }
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string, dropped?: string[]) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision, dropped); }
 
-  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<ScanIndex> {
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string, dropped?: string[]): Promise<ScanIndex> {
     const file = this.file('photos');
     const photos = await file.list<Photo>();
     const photo = photos.find(item => item.id === id);
@@ -524,7 +524,7 @@ class FileSystemAdapter implements StorageAdapter {
     if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
       throw new Error('The original photo changed while indexing it.');
     }
-    const kept = keepCompared(photo.duplicateCheck, index);
+    const kept = keepCompared(photo.duplicateCheck, index, dropped);
     putScanIndex(photo, kept);
     await file.write(photos);
     return kept;
@@ -948,9 +948,9 @@ class CloudStorageAdapter implements StorageAdapter {
   }
 
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
-  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision); }
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string, dropped?: string[]) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision, dropped); }
 
-  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<ScanIndex> {
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string, dropped?: string[]): Promise<ScanIndex> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     const reference = doc(this.db, 'photos', id);
     const indexes = doc(this.db, PHOTO_INDEX_COLLECTION, id);
@@ -960,15 +960,14 @@ class CloudStorageAdapter implements StorageAdapter {
       if (originalRevision !== undefined && (snapshot.data().originalRevision || 'legacy-v1') !== originalRevision) {
         throw new Error('The original photo changed while indexing it.');
       }
-      const kept = keepCompared(indexesOf(stored?.data()).duplicateCheck, index);
-      if (kept !== index) return kept;
-      const [[field, value]] = Object.entries(index);
+      const kept = keepCompared(indexesOf(stored?.data()).duplicateCheck, index, dropped);
+      const [[field, value]] = Object.entries(kept);
       // Checked in the same transaction, so search data is never written for a removed or replaced photo.
       // The whole index is replaced: with `merge: true`, parts that the new one leaves out would stay.
       transaction.set(indexes, {
         [field]: value === null ? deleteField() : value, updatedAt: serverTimestamp(),
       }, { mergeFields: [field, 'updatedAt'] });
-      return index;
+      return kept;
     });
   }
 
@@ -1788,12 +1787,13 @@ class StorageService {
     return this.saveScanIndex(photo, { similarityIndex: index });
   }
 
-  public saveDuplicateCheck(photo: Photo, index: DuplicateIndex | null): Promise<ScanIndex> {
-    return this.saveScanIndex(photo, { duplicateCheck: index });
+  /** Matches that are stored already stay, except those with the photos `dropped`. */
+  public saveDuplicateCheck(photo: Photo, index: DuplicateIndex | null, dropped?: string[]): Promise<ScanIndex> {
+    return this.saveScanIndex(photo, { duplicateCheck: index }, dropped);
   }
 
   /** Returns what is stored now, for the page's copy. */
-  private async saveScanIndex(photo: Photo, index: ScanIndex): Promise<ScanIndex> {
+  private async saveScanIndex(photo: Photo, index: ScanIndex, dropped?: string[]): Promise<ScanIndex> {
     const adapter = this.adapter;
     const generation = this.recognitionGeneration;
     const originalUrl = photo.originalUrl;
@@ -1811,7 +1811,7 @@ class StorageService {
         throw new Error('The original photo changed while indexing it.');
       }
       this.indexesTouched.add(photo.id);
-      const stored = 'duplicateCheck' in value ? await adapter.saveDuplicateCheck(photo.id, value.duplicateCheck, originalRevision)
+      const stored = 'duplicateCheck' in value ? await adapter.saveDuplicateCheck(photo.id, value.duplicateCheck, originalRevision, dropped)
         : await adapter.savePhotoSimilarity(photo.id, value.similarityIndex, originalRevision);
       if (this.adapter !== adapter || generation !== this.recognitionGeneration) throw new Error('The archive changed while indexing a photo.');
       const updated = { ...entry.photo };

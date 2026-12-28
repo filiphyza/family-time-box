@@ -73,7 +73,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
     <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
       <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
       <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2 lg:gap-x-2">
-        <label className={`relative min-w-0 flex-1 basis-40 lg:max-w-xs ${rescanFilter ? 'lg:basis-28' : 'lg:basis-32'}`}>
+        <label className={`relative min-w-0 flex-1 basis-40 lg:max-w-xs ${rescanFilter ? 'lg:basis-24' : 'lg:basis-32'}`}>
           <span className="sr-only">{searchPlaceholder}</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
           <input ref={searchInput} type="search" placeholder={searchPlaceholder} value={filters.searchTerm}
@@ -90,7 +90,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
           <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>}
         {/* The view's own actions, at the end of the row */}
-        <div className="ml-auto flex shrink-0 items-center gap-2.5 sm:gap-3">
+        <div className="ml-auto flex shrink-0 items-center gap-2.5 sm:gap-3 lg:gap-2">
           {action}
           {onEditingChange && <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
             className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]">

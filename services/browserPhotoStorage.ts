@@ -190,9 +190,9 @@ export class BrowserPhotoStorage {
   }
 
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
-  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision); }
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string, dropped?: string[]) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision, dropped); }
 
-  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<ScanIndex> {
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string, dropped?: string[]): Promise<ScanIndex> {
     const db = await this.ready();
     let kept = index;
     await new Promise<void>((resolve, reject) => {
@@ -207,7 +207,7 @@ export class BrowserPhotoStorage {
           if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
             throw new Error('The original photo changed while indexing it.');
           }
-          kept = keepCompared(photo.duplicateCheck, index);
+          kept = keepCompared(photo.duplicateCheck, index, dropped);
           putScanIndex(photo, kept);
           store.put(photo);
         } catch (error) { failure = error; transaction.abort(); }

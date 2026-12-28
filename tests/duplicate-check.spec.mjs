@@ -322,6 +322,41 @@ for (const folder of [false, true]) test(`a copy alone does not replace what was
   expect(renewed.matches).toBeUndefined();
 });
 
+for (const folder of [false, true]) test(`a finished comparison adds to what another page found: ${folder ? 'folder' : 'browser'}`, async ({ page }) => {
+  await page.goto('/');
+  const { url } = await paintPhoto(page);
+  await savePainted(page, ['a', 'b', 'c'].map((id, index) => ({ id, fileName: `${id}.png`, originalUrl: url, uploadDate: index + 1 })), { a: { b: 0.9 } }, 'en', folder);
+  const { saved, added, dropped } = await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    const read = async () => (await storageService.loadPhotos()).find(({ id }) => id === 'a');
+    const photo = await read(), check = photo.duplicateCheck, [match] = check.matches;
+    const saved = await storageService.saveDuplicateCheck(photo, { ...check, matches: [] });
+    await storageService.saveDuplicateCheck(await read(), { ...check, matches: [{ ...match, photoId: 'c', similarity: 0.8 }, { ...match, similarity: 0.7 }] });
+    const added = (await read()).duplicateCheck.matches;
+    await storageService.saveDuplicateCheck(await read(), { ...check, matches: [] }, ['b']); // b was joined into another photo
+    return { saved, added, dropped: (await read()).duplicateCheck.matches };
+  });
+  expect(saved.duplicateCheck.matches).toMatchObject([{ photoId: 'b', similarity: 0.9 }]);
+  expect(added.map(({ photoId, similarity }) => [photoId, similarity])).toEqual([['c', 0.8], ['b', 0.7]]);
+  expect(dropped.map(({ photoId }) => photoId)).toEqual(['c']);
+});
+
+test('a picture that is no download is not kept by the worker', async ({ page }) => {
+  await watch(page);
+  await page.goto('/');
+  const originalUrl = await paint(page, { seed: 1 });
+  await page.evaluate(async originalUrl => {
+    const { createDuplicateChecker } = await import('/services/duplicateCheck.ts');
+    const checker = createDuplicateChecker(), photo = { id: 'a', originalUrl };
+    await checker.read(photo);
+    await checker.matchPhotos(photo, { ...photo, id: 'b' });
+    checker.dispose();
+  }, originalUrl);
+  const [read, match] = await page.evaluate(() => window.asked);
+  expect(read.original).toBeUndefined();
+  expect(match.originals.filter(Boolean)).toEqual([]);
+});
+
 test.describe('in the cloud', () => {
   const cloud = async page => {
     await watch(page);
@@ -389,6 +424,24 @@ test.describe('in the cloud', () => {
     await expect.poll(async () => (await asked(page, 'read')).length).toBe(3);
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500))); // the next step would have started
     expect(await asked(page, 'match')).toEqual([]);
+    expect(records.photoIndexes.one.duplicateCheck.matches).toEqual([match]);
+  });
+
+  test('a page that finds nothing keeps the pair another device found meanwhile', async ({ page }) => {
+    const data = await cloud(page), records = Object.values(data)[0];
+    const copyOnly = { version: 1, originalRevision: 'legacy-v1', copy: { width: 1, height: 1, data: 'AAA=' } };
+    records.photoIndexes = { one: { duplicateCheck: copyOnly } };
+    await page.addInitScript(name => localStorage.setItem(name, 'true'), PAUSED);
+    await openCloudApp(page, { role: 'editor', data });
+    await searchDataSettled(page);
+    const match = { photoId: 'later', similarity: 0.9, originalRevision: 'legacy-v1', outer: 'first', frame: { x: 0, y: 0, width: 100, height: 100 } };
+    records.photoIndexes.one = { duplicateCheck: { ...copyOnly, matches: [match] } };
+    const kept = await page.evaluate(async check => {
+      const { storageService } = await import('/services/storageService.ts');
+      const one = (await storageService.loadPhotos()).find(({ id }) => id === 'one');
+      return storageService.saveDuplicateCheck(one, { ...check, matches: [] });
+    }, copyOnly);
+    expect(kept.duplicateCheck.matches).toEqual([match]);
     expect(records.photoIndexes.one.duplicateCheck.matches).toEqual([match]);
   });
 

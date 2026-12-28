@@ -15,12 +15,15 @@ export type PhotoIndexes = Pick<Photo, typeof PHOTO_INDEX_FIELDS[number]>;
 export type ScanIndex = { similarityIndex: PhotoSimilarityIndex | null } | { duplicateCheck: DuplicateIndex | null };
 
 /**
- * What has to be stored instead of `index`. A page that was opened before another device compared the photo knows only
- * that there is no result, and would replace that one with a small copy of the same original.
+ * What has to be stored instead of `index`: with the matches that are stored for the same original already. The page may not
+ * know them, or the photos they are with, when another device compared the photo meanwhile. `dropped`: the photos whose
+ * matches are to go.
  */
-export const keepCompared = (stored: DuplicateIndex | undefined, index: ScanIndex): ScanIndex => {
+export const keepCompared = (stored: DuplicateIndex | undefined, index: ScanIndex, dropped: string[] = []): ScanIndex => {
   const next = 'duplicateCheck' in index ? index.duplicateCheck : null;
-  return next && !next.matches && stored?.matches && stored.version === next.version && stored.originalRevision === next.originalRevision ? { duplicateCheck: stored } : index;
+  if (!next || !stored?.matches || stored.version !== next.version || stored.originalRevision !== next.originalRevision) return index;
+  const known = new Set([...dropped, ...next.matches?.map(({ photoId }) => photoId) ?? []]);
+  return { duplicateCheck: { ...next, matches: [...next.matches ?? [], ...stored.matches.filter(({ photoId }) => !known.has(photoId))] } };
 };
 
 export const putScanIndex = (photo: Photo, index: ScanIndex): void => {

@@ -1147,7 +1147,7 @@ const App: React.FC = () => {
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
-    onSaveIndex: (photo, index) => handleScanIndexSave(photo, () => storageService.saveDuplicateCheck(photo, index)),
+    onSaveIndex: (photo, index, dropped) => handleScanIndexSave(photo, () => storageService.saveDuplicateCheck(photo, index, dropped)),
     onBrokenOff: handleBrokenOff,
   });
 
