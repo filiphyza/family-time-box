@@ -10,7 +10,7 @@ import { emptyFamilyTree, validateFamilyTree } from '../../utils/familyTree';
  */
 export interface DetectedFaceBox { id: string; x: number; y: number; width: number; height: number } // Percent of the image.
 
-export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'isRestoring'> & {
+export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'duplicateCheck' | 'isRestoring'> & {
   detectedFaceCount?: number; // Faces the on-device detector found, named or not.
   detectedFaces?: DetectedFaceBox[]; // Their boxes; the embeddings are dropped.
 };
@@ -57,7 +57,7 @@ export interface ArchiveSource {
 }
 
 export const toArchivePhoto = (raw: Record<string, unknown>): ArchivePhoto => {
-  const { faceRecognition, similarityIndex, isRestoring, ...rest } = raw as Partial<Photo> & Record<string, unknown>;
+  const { faceRecognition, similarityIndex, duplicateCheck, isRestoring, ...rest } = raw as Partial<Photo> & Record<string, unknown>;
   const photo = rest as unknown as ArchivePhoto;
   photo.people = Array.isArray(photo.people) ? photo.people : [];
   photo.tags = Array.isArray(photo.tags) ? photo.tags : [];

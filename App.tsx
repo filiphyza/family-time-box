@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, PhotoSimilarityIndex, QuarterTurns } from './types';
+import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, QuarterTurns } from './types';
 import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, PhotoEditor, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
@@ -44,11 +44,12 @@ import { SeriesDrag } from './components/SeriesDrag';
 import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
+import { useDuplicateCheck } from './hooks/useDuplicateCheck';
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { turn } from './utils/restoredFrame';
-import { withIndexes } from './utils/photoIndexes';
+import { putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
@@ -126,6 +127,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true); // the archive loads on start
   // Cloud search data (face signatures, scene fingerprints) arrives after the gallery; background jobs wait for it.
   const [indexesLoading, setIndexesLoading] = useState(false);
+  const [indexesMissing, setIndexesMissing] = useState(false); // they could not be read
 
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
@@ -311,6 +313,7 @@ const App: React.FC = () => {
   // The gallery is already on screen; merge the search data into it as it arrives.
   const loadPhotoIndexes = async (version: number) => {
     setIndexesLoading(true);
+    setIndexesMissing(false);
     try {
       const indexes = await storageService.loadPhotoIndexes();
       if (version !== loadVersion.current || !indexes?.size) return;
@@ -324,6 +327,7 @@ const App: React.FC = () => {
       setSelectedPhoto(current => current ? merge(current) : current);
     } catch (error) {
       console.error('Failed to load photo search data', error);
+      if (version === loadVersion.current) setIndexesMissing(true);
     } finally {
       if (version === loadVersion.current) setIndexesLoading(false);
     }
@@ -449,7 +453,7 @@ const App: React.FC = () => {
     if (!typing) saveTyped();
     const previous = photosRef.current.find(photo => photo.id === updated.id);
     if (previous && previous.originalUrl === updated.originalUrl) {
-      updated = asManualEdit(previous, { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex });
+      updated = asManualEdit(previous, { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex, duplicateCheck: previous.duplicateCheck });
     }
     if (previous && displaySource(previous) !== displaySource(updated)) {
       updated = { ...updated, thumbnailUrl: undefined, thumbnailSource: undefined };
@@ -546,6 +550,15 @@ const App: React.FC = () => {
     }
   };
 
+  /** Shows what was changed in the stored photos. */
+  const showChanges = (changes: Map<string, PhotoChange[]>) => {
+    const merge = (photo: Photo) => changes.has(photo.id) ? applyPhotoChanges(photo, changes.get(photo.id)!) : photo;
+    for (const id of changes.keys()) { const committed = committedPhotos.current.get(id); if (committed) committedPhotos.current.set(id, merge(committed)); }
+    photosRef.current = photosRef.current.map(merge);
+    setPhotos(current => current.map(merge));
+    setSelectedPhoto(current => current && merge(current));
+  };
+
   /**
    * Changes the stored photos one after another, for edits of many photos at once. It stops at the first one that
    * cannot be saved; `left` are the photos it did not get to, `failure` why. Photos deleted meanwhile are passed over.
@@ -577,13 +590,7 @@ const App: React.FC = () => {
       }
       onProgress(position + 1);
     }
-    if (loadedArchive.current === archive) {
-      const merge = (photo: Photo) => changes.has(photo.id) ? applyPhotoChanges(photo, changes.get(photo.id)!) : photo;
-      for (const id of changes.keys()) { const committed = committedPhotos.current.get(id); if (committed) committedPhotos.current.set(id, merge(committed)); }
-      photosRef.current = photosRef.current.map(merge);
-      setPhotos(current => current.map(merge));
-      setSelectedPhoto(current => current && merge(current));
-    }
+    if (loadedArchive.current === archive) showChanges(changes);
     setPhotoMutations(count => count - 1);
     return { saved, left, failure };
   });
@@ -741,21 +748,32 @@ const App: React.FC = () => {
     } finally { setPhotoMutations(count => count - 1); }
   };
 
-  const handleSimilarityIndexSave = async (source: Photo, index: PhotoSimilarityIndex | null) => {
-    if (renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during similarity indexing');
+  const handleScanIndexSave = async (source: Photo, index: ScanIndex, save: () => Promise<void>) => {
+    if (renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during indexing');
     const before = getCurrentPhoto(source.id);
-    if (!before || before.originalUrl !== source.originalUrl || similaritySourceRevision(before) !== similaritySourceRevision(source)) throw new Error('Photo changed during similarity indexing');
-    await storageService.savePhotoSimilarity(source, index);
+    if (!before || before.originalUrl !== source.originalUrl || similaritySourceRevision(before) !== similaritySourceRevision(source)) throw new Error('Photo changed during indexing');
+    await save();
     if (renderedArchiveVersion !== loadVersion.current) return;
     const merge = (photo: Photo): Photo => {
       if (photo.id !== source.id || photo.originalUrl !== source.originalUrl || similaritySourceRevision(photo) !== similaritySourceRevision(source) || !getCurrentPhoto(source.id)) return photo;
       const next = { ...photo };
-      if (index) next.similarityIndex = index; else delete next.similarityIndex;
+      putScanIndex(next, index);
       return next;
     };
     photosRef.current = photosRef.current.map(merge);
     setPhotos(photos => photos.map(merge));
     setSelectedPhoto(photo => photo ? merge(photo) : photo);
+  };
+
+  /** The background check found that the scan breaks off. Someone may have decided about the mark meanwhile, or replaced the scan. */
+  const handleBrokenOff = async (source: Photo) => {
+    const archive = loadedArchive.current;
+    if (!archive || renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during indexing');
+    const changes = await storageService.changePhoto(archive, source.id, stored => {
+      if (!stored) throw new PhotoGone();
+      return stored.needsRescan === undefined && similaritySourceRevision(stored) === similaritySourceRevision(source) ? { ...stored, needsRescan: true } : stored;
+    });
+    if (loadedArchive.current === archive) showChanges(new Map([[source.id, changes]]));
   };
 
   const handlePhotoDelete = async (id: string) => {
@@ -966,9 +984,10 @@ const App: React.FC = () => {
     return groups.map(group => ({ label: labels[group.key], members: group.members.map(idKey) }));
   }, [familyTree, viewer, t]);
 
+  const jobsAllowed = can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting; // the slideshow gets the device to itself
   const recognition = useBackgroundFaceRecognition({
     photos,
-    enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: jobsAllowed,
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -976,11 +995,22 @@ const App: React.FC = () => {
   });
   const similarityIndexing = useBackgroundPhotoSimilarity({
     photos,
-    enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: jobsAllowed,
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
-    onSaveIndex: handleSimilarityIndexSave,
+    onSaveIndex: (photo, index) => handleScanIndexSave(photo, { similarityIndex: index }, () => storageService.savePhotoSimilarity(photo, index)),
+  });
+  // Last, so that only one job loads pictures.
+  const finished = (job: { paused: boolean; running: boolean; completed: number; failed: number; total: number }) => job.paused || !job.running && job.completed + job.failed >= job.total;
+  const duplicateCheck = useDuplicateCheck({
+    photos,
+    enabled: jobsAllowed && !indexesMissing && finished(recognition) && finished(similarityIndexing),
+    archiveKey: renderedArchiveVersion,
+    priorityPhotoId: selectedPhoto?.id,
+    getCurrentPhoto,
+    onSaveIndex: (photo, index) => handleScanIndexSave(photo, { duplicateCheck: index }, () => storageService.saveDuplicateCheck(photo, index)),
+    onBrokenOff: handleBrokenOff,
   });
 
   const handleAutomaticSuggestions = async (source: Photo, domains: SuggestionDomains, isCurrent: () => boolean) => {
@@ -1204,7 +1234,7 @@ const App: React.FC = () => {
           <div className="app-header-actions ml-auto flex shrink-0 items-center gap-0.5 sm:ml-2">
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             {can.edit && <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
-              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />}
+              active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused) || (duplicateCheck.running && !duplicateCheck.paused))} />}
             <button type="button" onClick={() => setSettingsTab('general')} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
@@ -1491,7 +1521,7 @@ const App: React.FC = () => {
             )}
           </div>
       )}
-      {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing}
+      {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing} duplicateCheck={duplicateCheck} searchDataMissing={indexesMissing}
         waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}
     </div>
   );

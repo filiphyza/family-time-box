@@ -75,7 +75,7 @@ export const mockSignInLibrary = async outside => {
     window[new URL(document.currentScript.src).searchParams.get('onload')]();` }));
   await outside.mock('https://demo-ftb.firebaseapp.com/__/auth/**', () => ({ contentType: 'text/html', body: '<title>auth</title>' }));
 };
-export const PAUSED = { 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true' };
+export const PAUSED = { 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true', 'ancestry-lens-duplicates-paused': 'true' };
 export const openEditor = async page => {
   await page.getByRole('img', { name: 'Family Photo', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });

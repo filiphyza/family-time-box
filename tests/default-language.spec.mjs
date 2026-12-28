@@ -5,7 +5,7 @@ const EMPTY = { en: 'No photos found', sk: 'Nenašli sa žiadne fotky' };
 
 const visit = async (browser, baseURL, locale, storage = {}) => {
   const context = await browser.newContext({ locale, baseURL, storageState: { cookies: [], origins: [{ origin: baseURL, localStorage:
-    Object.entries({ 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true', ...storage }).map(([name, value]) => ({ name, value })) }] } });
+    Object.entries({ 'ancestry-lens-recognition-paused': 'true', 'ancestry-lens-similarity-paused': 'true', 'ancestry-lens-duplicates-paused': 'true', ...storage }).map(([name, value]) => ({ name, value })) }] } });
   const page = await context.newPage();
   await page.goto('/');
   return page;

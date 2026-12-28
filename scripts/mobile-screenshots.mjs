@@ -16,7 +16,7 @@ const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePa
 const viewports = [['iphone13', devices['iPhone 13']], ['pixel5', devices['Pixel 5']], ['iphone-se-landscape', devices['iPhone SE landscape']], ['iphone-se', devices['iPhone SE']]];
 for (const [name, device] of viewports) {
   const context = await browser.newContext({ ...device, storageState: { cookies: [], origins: [{ origin: baseURL, localStorage: [
-    { name: 'ancestry-lens-recognition-paused', value: 'true' }, { name: 'ancestry-lens-similarity-paused', value: 'true' },
+    { name: 'ancestry-lens-recognition-paused', value: 'true' }, { name: 'ancestry-lens-similarity-paused', value: 'true' }, { name: 'ancestry-lens-duplicates-paused', value: 'true' },
   ] }] } });
   const page = await context.newPage();
   await page.goto(baseURL);

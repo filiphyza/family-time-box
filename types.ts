@@ -102,9 +102,12 @@ export interface Photo {
   rejectedFaces?: { x: number; y: number; name: string; personId?: string }[]; // The face at this point is not this person.
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
   similarityIndex?: PhotoSimilarityIndex;
+  duplicateCheck?: DuplicateIndex;
   dateOfPhoto: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
   
   needsRescan?: boolean; // About the shown scan. False: switched off by hand, so the app does not set it again.
+  separateFrom?: string[]; // Ids of photos the family called different ones; written on one photo of the pair.
+  mergedIds?: string[]; // Ids of photos that were joined into this one.
 
   // What the family is not sure about; set by hand, unlike aiMetadata.
   unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };

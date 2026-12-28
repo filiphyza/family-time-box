@@ -1,5 +1,6 @@
-import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
+import { putScanIndex, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
@@ -183,7 +184,10 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void> {
+  savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision); }
+
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
@@ -195,15 +199,14 @@ export class BrowserPhotoStorage {
           if (!request.result) throw new Error('The photo is no longer in this archive.');
           const photo: Photo = { ...request.result };
           if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
-            throw new Error('The original photo changed while indexing similarity.');
+            throw new Error('The original photo changed while indexing it.');
           }
-          if (index === null) delete photo.similarityIndex;
-          else photo.similarityIndex = index;
+          putScanIndex(photo, index);
           store.put(photo);
         } catch (error) { failure = error; transaction.abort(); }
       };
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save photo similarity data.'));
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save what was computed for a photo.'));
       transaction.onerror = () => {};
     });
   }

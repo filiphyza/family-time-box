@@ -76,7 +76,8 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const [target, from, name] = key ? [record[field] ||= {}, next[field] || {}, key] : [record, next, field];
         if (name in from) target[name] = from[name]; else delete target[name];
       }
-      for (const { fieldPath, appendMissingElements: added, removeAllFromArray: gone } of updateTransforms) {
+      for (const { fieldPath, appendMissingElements: added, removeAllFromArray: gone, setToServerValue } of updateTransforms) {
+        if (setToServerValue) { record[fieldPath] = stamp(archive.count); continue; }
         const values = (added || gone).values.map(decode), has = (array, value) => array.some(item => JSON.stringify(item) === JSON.stringify(value));
         const before = record[fieldPath] || [];
         record[fieldPath] = added ? [...before, ...values.filter(value => !has(before, value))] : before.filter(item => !has(values, item));

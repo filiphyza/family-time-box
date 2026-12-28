@@ -25,7 +25,7 @@ export type NewHistoryEntry = Omit<HistoryEntry, 'at' | 'late'>;
 export interface HistoryObject { kind: HistoryKind; targetId: string; label: string; targets: string[]; record: Record<string, unknown> }
 
 /** Computed, or about the save itself. */
-export const HISTORY_IGNORED: readonly string[] = ['thumbnailUrl', 'thumbnailSource', 'serverAnalysis', 'autoSuggestions', 'isRestoring', 'taggedAt', 'faceRecognition', 'similarityIndex',
+export const HISTORY_IGNORED: readonly string[] = ['thumbnailUrl', 'thumbnailSource', 'serverAnalysis', 'autoSuggestions', 'isRestoring', 'taggedAt', 'faceRecognition', 'similarityIndex', 'duplicateCheck',
   'lastSeenAt', 'changedBy', 'changedVia', 'deletingBy'];
 /** The entry about the starting person belongs to no family of the tree. */
 export const WHOLE_TREE = 'tree';

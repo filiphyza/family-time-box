@@ -16,7 +16,7 @@ describe('what goes into the history', () => {
   });
 
   it('nothing for previews, search data, who saved it or the mark before a deletion', () => {
-    expect(historyEntries('photos/p1', photo, { ...photo, thumbnailUrl: 't2', serverAnalysis: { attempts: 1 }, faceRecognition: {}, similarityIndex: {}, taggedAt: { x: 1 }, isRestoring: false, deletingBy: 'x', ...EVA })).toEqual([]);
+    expect(historyEntries('photos/p1', photo, { ...photo, thumbnailUrl: 't2', serverAnalysis: { attempts: 1 }, faceRecognition: {}, similarityIndex: {}, duplicateCheck: {}, taggedAt: { x: 1 }, isRestoring: false, deletingBy: 'x', ...EVA })).toEqual([]);
     expect(historyEntries('photos/p1', { ...photo, location: { b: 1, a: [1] } }, { ...photo, location: { a: [1], b: 1 } })).toEqual([]); // in any order
     expect(historyEntries('photoIndexes/p1', undefined, { x: 1 })).toEqual([]);
     expect(historyEntries('members/eva@example.com', { role: 'editor', personId: 'a' }, { role: 'editor', personId: 'a', lastSeenAt: 5 })).toEqual([]);
