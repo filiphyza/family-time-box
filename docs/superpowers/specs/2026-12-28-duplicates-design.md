@@ -58,7 +58,7 @@ Same picture?                                   3 of 36
 
 **A better scan.** Today's *Replace original* becomes *Add a better scan*. It keeps the old scan and its enhanced version under *Scans*, shows the new one, and moves the face tags to where the faces are on it. If the two pictures cannot be lined up, it says so before saving and offers: keep the positions as they are, or cancel.
 
-**Needs rescanning.** It belongs to a scan, and a photo has the mark of the scan it shows. A switch in the photo editor, with a small mark on the tile in edit mode and a filter in the toolbar, which the address keeps. The app sets it by itself on a new photo whose scan breaks off, says so in the upload notice, and never sets it again on that scan once someone switched it off. It does not go through the photos that are there already. A better scan starts without the mark, and the old one keeps its own.
+**Needs rescanning.** It belongs to a scan, and a photo has the mark of the scan it shows. A switch in the photo editor, with a small mark on the tile in edit mode and a filter in the toolbar, which the address keeps. A closed series shows the same mark when at least one of its photos has it; like the number on the tile, that counts the photos that the filters show. The app sets it by itself on a new photo whose scan breaks off, says so in the upload notice, and never sets it again on that scan once someone switched it off. It does not go through the photos that are there already. A better scan starts without the mark, and the old one keeps its own.
 
 ## Rules for joining
 

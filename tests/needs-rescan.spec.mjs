@@ -202,3 +202,40 @@ test('an editor has the filter, the mark and the switch', async ({ page }) => {
   await tile(page, 'one').click();
   await expect(checkbox(page)).toBeChecked();
 });
+
+const inSeries = () => archive({ photos: Object.fromEntries([['one', 'Garden', true], ['two', 'Lake', false], ['three', 'Hill']].map(([id, description, needsRescan]) =>
+  [id, photo(id, { description, series: { id: 'trip', name: 'Trip' }, ...(needsRescan === undefined ? {} : { needsRescan }) })])) });
+const series = page => page.locator('[data-series="trip"]:visible');
+
+for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 375, height: 812 }]])
+  test(`a closed series has the mark of its photos while editing: ${device}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openCloudApp(page, { role: 'editor', data: inSeries() });
+    await page.goto('/?page=photos');
+    await expect(series(page)).toBeVisible();
+    await expect(series(page)).not.toHaveAccessibleName(new RegExp(MARK));
+    await expect(series(page).getByTitle(MARK, { exact: true })).toHaveCount(0);
+
+    await page.goto('/?page=photos&edit');
+    await expect(series(page)).toHaveAccessibleName(new RegExp(`^Trip, .*3, ${MARK}$`));
+    const mark = series(page).getByTitle(MARK, { exact: true }), badges = series(page).locator('.rk-badges > *');
+    await expect(mark).toBeVisible();
+    await expect(badges).toHaveCount(2);
+    const [one, two] = await badges.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+    expect(one.right <= two.left || two.right <= one.left || one.bottom <= two.top || two.bottom <= one.top).toBe(true);
+    const frame = await series(page).locator('.rk-frame').boundingBox();
+    for (const { left, right, top } of [one, two]) expect([left >= frame.x, right <= frame.x + frame.width, top >= frame.y]).toEqual([true, true, true]);
+
+    // The tile stands for the photos that the filters show, as its number does.
+    await page.goto('/?page=photos&edit&q=Lake');
+    await expect(series(page)).toHaveAccessibleName(/^Trip, .*1$/);
+    await expect(mark).toHaveCount(0);
+  });
+
+test('a relative sees no mark on a closed series', async ({ page }) => {
+  await openCloudApp(page, { role: 'relative', data: inSeries() });
+  await page.goto('/?page=photos&edit');
+  await expect(series(page)).toBeVisible();
+  await expect(series(page)).not.toHaveAccessibleName(new RegExp(MARK));
+  await expect(page.getByTitle(MARK, { exact: true })).toHaveCount(0);
+});
