@@ -200,12 +200,68 @@ test('without a place the person stays and the position is dropped', async ({ pa
   const removed = photo('b', { people: ['Boris'], faceTags: [tag('r1', 'Boris', 50, 50), tag('r2', 'Cyril', 5, 5, { personId: 'p3' })], rejectedFaces: [{ x: 5, y: 5, name: 'Anna' }] });
   const kept = photo('a', { people: ['Anna'], faceTags: [tag('k', 'Anna', 20, 20)] });
   const apart = await join(page, kept, removed, { match: null });
-  expect(apart.questions).toEqual({ fields: [], faces: [], unplaced: removed.faceTags });
+  expect(apart.questions).toEqual({ fields: [], faces: [], unplaced: removed.faceTags, unplacedRejections: 1 });
   expect(apart.result).toMatchObject({ people: ['Anna', 'Boris', 'Cyril'], personIds: ['p3'], faceTags: kept.faceTags });
   const outside = await join(page, kept, removed, { match: NARROWER });
   expect(outside.questions.unplaced.map(({ id }) => id)).toEqual(['r2']);
+  expect(outside.questions.unplacedRejections).toBe(1);
+  expect((await join(page, kept, removed)).questions.unplacedRejections).toBe(0);
   expect(outside.result.people).toEqual(['Anna', 'Boris', 'Cyril']);
   expect(names(outside.result)).toEqual(['Anna', 'Boris']);
+});
+
+test('nobody is told about a dropped position of someone tagged on the kept photo anyway', async ({ page }) => {
+  const kept = photo('a', { people: ['Anna'], faceTags: [tag('k1', 'Anna', 20, 20), tag('k2', 'Boris', 40, 40, ai)] });
+  const removed = photo('b', { people: ['Anna', 'Boris', 'Cyril'], faceTags: [tag('r1', 'Anna', 50, 50), tag('r2', 'Boris', 60, 60), tag('r3', 'Cyril', 70, 70)] });
+  // For Boris the kept photo has only a guess.
+  expect((await join(page, kept, removed, { match: null })).questions.unplaced.map(({ id }) => id)).toEqual(['r2', 'r3']);
+});
+
+test('a suggested tree id never becomes the identity of someone entered by hand', async ({ page }) => {
+  const hand = id => photo(id, { people: ['Anna'], faceTags: [tag(`${id}1`, 'Anna', 50, 50)] });
+  const guess = id => photo(id, { people: ['Anna'], faceTags: [tag(`${id}1`, 'Anna', 51, 50, { ...ai, personId: 'p1' })] });
+  // On one face, either way round.
+  for (const [kept, removed] of [[hand('a'), guess('b')], [guess('a'), hand('b')]]) {
+    const { questions, result } = await join(page, kept, removed);
+    expect(questions.faces).toEqual([]);
+    expect(result.faceTags).toEqual([tag('a1', 'Anna', kept.faceTags[0].x, 50)]);
+    expect(result).not.toHaveProperty('personIds');
+  }
+  // An id that was chosen by hand does count.
+  const chosen = photo('b', { people: ['Anna'], personIds: ['p1'], faceTags: [tag('b1', 'Anna', 50, 50, { personId: 'p1' })] });
+  expect((await join(page, guess('a'), chosen)).result.faceTags).toEqual([tag('a1', 'Anna', 51, 50, { personId: 'p1' })]);
+  // Not lined up, also beside someone else who has an id.
+  for (const more of [{}, { people: ['Anna', 'Boris'], personIds: ['p5'] }]) {
+    const { result } = await join(page, { ...hand('a'), ...more }, guess('b'), { match: null });
+    expect(result.personIds).toEqual(more.personIds);
+    expect(result).not.toHaveProperty('unconfirmed');
+  }
+  // Somebody who was only suggested keeps the id, as a guess.
+  expect((await join(page, photo('a'), guess('b'), { match: null })).result).toMatchObject({ personIds: ['p1'], unconfirmed: { people: [{ name: 'Anna', personId: 'p1' }] } });
+  // Within one photo.
+  const both = photo('a', { people: ['Anna'], faceTags: [tag('k', 'Anna', 20, 20), tag('s', 'Anna', 80, 80, { aiSuggested: true, personId: 'p1' })] });
+  expect((await join(page, both, photo('b'))).result.faceTags).toEqual(both.faceTags);
+});
+
+test('a tree id is not given to somebody with another name', async ({ page }) => {
+  // The second id is of another Anna, who was chosen without a tag; Boris has none.
+  const kept = photo('a', { people: ['Anna', 'Boris'], personIds: ['p1', 'p2'], faceTags: [tag('k1', 'Anna', 20, 20, { personId: 'p1' }), tag('k2', 'Boris', 50, 50)] });
+  const { result } = await join(page, kept, photo('b', { people: ['Anna'], personIds: ['p2'], faceTags: [tag('r', 'Anna', 80, 80, { personId: 'p2' })] }));
+  expect(result.people).toEqual(['Anna', 'Boris']);
+  expect(result.faceTags).toEqual([...kept.faceTags, tag('r', 'Anna', 80, 80, { personId: 'p2' })]);
+});
+
+test('a suggested tag gives way when the other photo says that it is not this person', async ({ page }) => {
+  const guess = id => photo(id, { people: ['Anna'], faceTags: [tag(`${id}1`, 'Anna', 50, 50, ai)] });
+  const rejected = (id, x, more = {}) => photo(id, { rejectedFaces: [{ x, y: 50, name: 'Anna' }], ...more });
+  for (const [kept, removed] of [[guess('a'), rejected('b', 51)], [rejected('a', 51), guess('b')]]) {
+    expect((await join(page, kept, removed)).result).toMatchObject({ people: [], faceTags: [], rejectedFaces: [{ name: 'Anna' }] });
+  }
+  expect(names((await join(page, guess('a'), rejected('b', 80))).result)).toEqual(['Anna']); // another face
+  expect(names((await join(page, photo('a', { faceTags: [tag('k', 'Anna', 50, 50)] }), rejected('b', 51))).result)).toEqual(['Anna']); // set by hand
+  // Nothing to ask when only one of two suggestions is left.
+  const other = await join(page, guess('a'), rejected('b', 51, { people: ['Boris'], faceTags: [tag('r', 'Boris', 50, 50, ai)] }));
+  expect([other.questions.faces, names(other.result), other.result.people]).toEqual([[], ['Boris'], ['Boris']]);
 });
 
 test('a suggested person whose position is dropped does not become certain', async ({ page }) => {
@@ -254,7 +310,7 @@ test('joining again changes nothing', async ({ page }) => {
   const { result } = await join(page, photo('a', { dateOfPhoto: '1967', description: 'One', people: ['Anna'], faceTags: [tag('k', 'Anna', 50, 50)], series: { id: 't', name: 'Trip' } }), removed);
   const again = await join(page, result, removed);
   expect(again.result).toEqual(result);
-  expect(again.questions).toEqual({ fields: [], faces: [], unplaced: [] });
+  expect(again.questions).toEqual({ fields: [], faces: [], unplaced: [], unplacedRejections: 0 });
 });
 
 test('positions follow when another scan is shown', async ({ page }) => {
