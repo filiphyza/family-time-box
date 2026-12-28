@@ -808,7 +808,7 @@ const App: React.FC = () => {
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
 
   // Photo series: one item each in the gallery; an open one narrows the page to its photos.
-  const groupSeries = storageService.getSettings().groupSeries === true;
+  const groupSeries = storageService.getSettings().groupSeries !== false;
   // A series opened by its address is shown also when the gallery does not group them.
   const withSeries = groupSeries || openSeriesId !== null;
   const allSeries = useMemo(() => withSeries ? collectSeries(photos) : [], [photos, withSeries]);

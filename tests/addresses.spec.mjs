@@ -19,7 +19,7 @@ const start = async (page, address = '', { language = 'en', settings = {} } = {}
   await page.goto('/');
   await page.evaluate(async ({ PHOTOS, DOCUMENTS, TREE, language, settings }) => {
     const { storageService } = await import('/services/storageService.ts');
-    storageService.saveSettings({ language, storageType: 'local', ...settings });
+    storageService.saveSettings({ language, storageType: 'local', groupSeries: false, ...settings });
     const canvas = document.createElement('canvas');
     canvas.width = 60; canvas.height = 40;
     canvas.getContext('2d').fillRect(0, 0, 60, 40);
