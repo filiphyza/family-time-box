@@ -4,9 +4,8 @@ import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
-import type { ReviewItem } from '../utils/photoReview';
+import { reviewFace, type ReviewItem } from '../utils/photoReview';
 import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
-import { faceCenter } from '../utils/recognizedFaces';
 import { AiSuggestionBadge } from './AiSuggestionBadge';
 import { FaceCutout } from './FaceCutout';
 import { FamilySuggestionList } from './lazyDialogs';
@@ -48,10 +47,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
       <p className="text-xs text-ink-soft">{t.reviewHelp}</p>
       <ul className="divide-y divide-hairline">
         {items.map(item => {
-          const { label, value } = describe(item);
+          const { label, value } = describe(item), face = reviewFace(photo, item, directory.index);
           return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' ? 'flex-wrap' : ''}`}>
-            {item.field === 'face' && <FaceCutout src={photo.originalUrl} {...faceCenter(item.face)} face={item.face} side={72} />}
-            <div className={`min-w-0 space-y-1 ${item.field === 'face' ? 'flex-1' : ''}`}>
+            {face && <FaceCutout src={photo.originalUrl} {...face} side={72} />}
+            <div className={`min-w-0 space-y-1 ${face ? 'flex-1' : ''}`}>
               <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge language={language} compact /> : <UnconfirmedBadge language={language} />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>

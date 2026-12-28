@@ -1,8 +1,8 @@
 import type { Photo } from '../types';
 import { isAiMetadata, isAiPerson } from '../components/AiSuggestionBadge';
-import { isUnconfirmedPerson, resolvePhotoPeople, type PeopleIndex, type PhotoPerson } from './personDirectory';
+import { isUnconfirmedPerson, resolveFaceTag, resolvePhotoPeople, type PeopleIndex, type PhotoPerson } from './personDirectory';
 import type { FamilySuggestion } from './familySuggestions';
-import type { FaceSuggester, RecognizedFace } from './recognizedFaces';
+import { faceAt, faceCenter, type FaceSuggester, type RecognizedFace } from './recognizedFaces';
 
 /** The waiting suggestions of relatives for a photo; undefined where there are no relatives. */
 export type SuggestedFor = ((photo: Photo) => FamilySuggestion[]) | undefined;
@@ -29,6 +29,17 @@ export const reviewItems = (photo: Photo, index: PeopleIndex, recognized: FaceSu
   for (const face of recognized(photo)) items.push({ field: 'face', source: 'ai', ...face });
   if (isAiMetadata(photo, 'description')) items.push({ field: 'description', source: 'ai' });
   return items;
+};
+
+/** Where on the photo the face of a review item is; undefined for other details, and for people whose face nobody marked. */
+export const reviewFace = (photo: Photo, item: ReviewItem, index: PeopleIndex) => {
+  if (item.field === 'face') return { ...faceCenter(item.face), face: item.face };
+  if (item.field !== 'person') return undefined;
+  const tags = (photo.faceTags || []).filter(tag => resolveFaceTag(tag, photo, index).key === item.person.key);
+  const tag = item.source === 'ai' ? tags.find(tag => tag.aiSuggested) : tags[0];
+  if (!tag) return undefined;
+  const face = faceAt(photo, tag);
+  return face ? { ...faceCenter(face), face } : { x: tag.x, y: tag.y };
 };
 
 /** What can be reviewed on its own. The family's marks have no description. */
