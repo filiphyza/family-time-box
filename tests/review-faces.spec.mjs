@@ -211,3 +211,23 @@ test('nobody is suggested on a photo taken before their birth or after their dea
   expect(result.names).toEqual([['Ján'], ['Pavol'], ['Pavol'], []]);
   expect(result.automatic).toEqual([['Ján'], ['Pavol'], []]);
 });
+
+test('named people show their face too, next to other things to review', async ({ page }) => {
+  await seed(page, [{ id: 'mixed', dateOfPhoto: '1961', location: 'Senica', people: ['Anna', 'Peter', 'Eva', 'Jana'],
+    unconfirmed: { date: true, location: true, people: [{ name: 'Anna' }, { name: 'Eva' }, { name: 'Jana' }] },
+    faceTags: [tag('a', 'Anna', 16), tag('p', 'Peter', 45, { aiSuggested: true }), tag('e', 'Eva', 75)],
+    // Anna's tag lies in two detected faces, nearer to the middle of the first; nothing was detected at Eva's.
+    faceRecognition: faces(face('2', 14, STRANGER), face('1', 5, ANNA), face('3', 35, PETER)) }]);
+  await start(page).click();
+  const row = text => panel(page).getByRole('listitem').filter({ hasText: text });
+  await expect(panel(page).getByRole('listitem')).toHaveCount(6);
+  // Which point of the photo, in percent of its width, is in the middle of the cutout.
+  const middle = text => row(text).locator('img').evaluate(image => {
+    const frame = image.parentElement.getBoundingClientRect(), whole = image.getBoundingClientRect();
+    return Math.round((frame.x + frame.width / 2 - whole.x) / whole.width * 100);
+  });
+  await expect.poll(() => middle('Anna')).toBe(15);
+  await expect.poll(() => middle('Peter')).toBe(45);
+  await expect.poll(() => middle('Eva')).toBe(75);
+  for (const text of ['Jana', '1961', 'Senica']) await expect(row(text).locator('img')).toHaveCount(0); // nobody marked where Jana is
+});
