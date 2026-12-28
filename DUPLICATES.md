@@ -8,15 +8,26 @@ The app looks for prints that were scanned more than once and proposes the pairs
 2. The copies are compared at 16 x 16 pixels, in four turns and also with parts of each other. The 3 most similar photos with at least 0.70 are the shortlist of a photo.
 3. Those are lined up with `alignImages`, at 384 pixels. Pairs from 0.55 are saved with the place of one scan in the other, and shown.
 
-A result belongs to the revisions of both originals and to `DUPLICATE_VERSION`. Raise that number when the method changes, and everything is compared again. No limit separates duplicates from look-alikes: different photos reached 0.856. The similarity therefore only decides what is shown and in what order. Below 0.86 the app also asks before it moves face tags to another scan.
+The first run loads the original of every photo with an enhanced version. The worker keeps up to 100 of them as they are compared (about 45 MB at most, until the run ends), so each is loaded about once. A page that was opened earlier does not replace what another device has compared meanwhile.
+
+A result belongs to the revisions of both originals and to `DUPLICATE_VERSION`. Raise that number when the method changes, and everything is compared again. No limit separates duplicates from look-alikes: different photos reached 0.856. The similarity therefore only decides what is shown and in what order. Below 0.86, *Add a better scan* and *Show this one* also ask before they move face tags to the other scan. Joining does not ask: somebody has just compared the two pictures.
 
 **Joining** is decided in `utils/joinPhotos.ts` (what two photos become, what has to be asked) and carried out in `services/scanStorage.ts`. The order is fixed: copy the pictures to the kept photo, save the kept photo, move portraits in the family tree, delete the other photo last. If it stops on the way, both photos are still there, and joining them again finishes it. Every step works on the record as it is stored, and stops when a photo was changed elsewhere. *Add a better scan*, *Show this one*, *Make it a photo of its own* and *Delete this scan* use the same steps.
 
-**Fields of a photo:** `otherScans` (the scans that are not shown; the shown one stays in `originalUrl`), `mergedIds` (photos joined into this one; their old addresses open it), `separateFrom` (photos that are separate shots, written on one of the two) and `needsRescan` (about the shown scan; `false` when somebody switched the mark off, so that the app does not set it again).
+A third scan may have been found similar only to the photo that is gone. The background check then compares it with the kept photo, this one pair only, and it is offered if the two reach 0.55. If not, for example because the two scans show different parts of the print, it is not offered. Pairs that were called separate shots stay separate, also when that was said about the photo that is gone.
+
+**Fields of a photo:** `otherScans` (the scans that are not shown; the shown one stays in `originalUrl`), `mergedIds` (photos joined into this one; their old addresses open it), `separateFrom` (photos that are separate shots, written on one of the two) and `needsRescan` (about the shown scan; `false` when somebody switched the mark off, so that the app does not set it again). In edit mode the tile of a marked photo shows the mark, and so does a closed series when one of its photos that the filters show has it.
 
 **Scans that break off** have a band of one colour, at least 5 % deep, along a whole edge (`utils/brokenScan.ts`). TIFFs are checked at upload on their exact pixels. Other files are checked in the background, where only black counts. Photos uploaded before December 29, 2026 are not marked.
 
-**Releasing it:** publish the Firestore rules before the app. The app works with the old rules, but they do not stop an editor from changing `otherScans` or `mergedIds`, and a lost entry means a lost scan. Merging to `main` publishes the app, so do this first:
+**Releasing it**, in this order:
+
+1. Publish the Firestore rules (command below).
+2. Publish the app.
+3. The owner reloads the app on every own device before joining anything. A page that is still open from before has the old *Replace original*, which saves the whole photo as that page knows it and can undo what was joined.
+4. Let the first run finish on a computer: it goes through the whole archive.
+
+The app works with the old rules, but they do not stop an editor from changing `otherScans` or `mergedIds`, and a lost entry means a lost scan. Merging to `main` publishes the app, so do this first:
 
 ```powershell
 npx firebase-tools deploy --only firestore:rules --project <projectId>
