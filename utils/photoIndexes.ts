@@ -22,8 +22,10 @@ export type ScanIndex = { similarityIndex: PhotoSimilarityIndex | null } | { dup
 export const keepCompared = (stored: DuplicateIndex | undefined, index: ScanIndex, dropped: string[] = []): ScanIndex => {
   const next = 'duplicateCheck' in index ? index.duplicateCheck : null;
   if (!next || !stored?.matches || stored.version !== next.version || stored.originalRevision !== next.originalRevision) return index;
-  const known = new Set([...dropped, ...next.matches?.map(({ photoId }) => photoId) ?? []]);
-  return { duplicateCheck: { ...next, matches: [...next.matches ?? [], ...stored.matches.filter(({ photoId }) => !known.has(photoId))] } };
+  const matches = next.matches ?? [], gone = new Set(dropped);
+  // With another scan of the same photo it is another match.
+  const kept = stored.matches.filter(one => !gone.has(one.photoId) && !matches.some(match => match.photoId === one.photoId && match.originalRevision === one.originalRevision));
+  return { duplicateCheck: { ...next, matches: [...matches, ...kept] } };
 };
 
 export const putScanIndex = (photo: Photo, index: ScanIndex): void => {

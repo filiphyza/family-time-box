@@ -326,7 +326,7 @@ for (const folder of [false, true]) test(`a finished comparison adds to what ano
   await page.goto('/');
   const { url } = await paintPhoto(page);
   await savePainted(page, ['a', 'b', 'c'].map((id, index) => ({ id, fileName: `${id}.png`, originalUrl: url, uploadDate: index + 1 })), { a: { b: 0.9 } }, 'en', folder);
-  const { saved, added, dropped } = await page.evaluate(async () => {
+  const { saved, added, dropped, late } = await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
     const read = async () => (await storageService.loadPhotos()).find(({ id }) => id === 'a');
     const photo = await read(), check = photo.duplicateCheck, [match] = check.matches;
@@ -334,11 +334,14 @@ for (const folder of [false, true]) test(`a finished comparison adds to what ano
     await storageService.saveDuplicateCheck(await read(), { ...check, matches: [{ ...match, photoId: 'c', similarity: 0.8 }, { ...match, similarity: 0.7 }] });
     const added = (await read()).duplicateCheck.matches;
     await storageService.saveDuplicateCheck(await read(), { ...check, matches: [] }, ['b']); // b was joined into another photo
-    return { saved, added, dropped: (await read()).duplicateCheck.matches };
+    const dropped = (await read()).duplicateCheck.matches;
+    await storageService.saveDuplicateCheck(await read(), { ...check, matches: [{ ...match, photoId: 'c', originalRevision: 'older' }] });
+    return { saved, added, dropped, late: (await read()).duplicateCheck.matches };
   });
   expect(saved.duplicateCheck.matches).toMatchObject([{ photoId: 'b', similarity: 0.9 }]);
   expect(added.map(({ photoId, similarity }) => [photoId, similarity])).toEqual([['c', 0.8], ['b', 0.7]]);
   expect(dropped.map(({ photoId }) => photoId)).toEqual(['c']);
+  expect(late.map(({ originalRevision }) => originalRevision)).toEqual(['older', dropped[0].originalRevision]); // compared with an older scan of c
 });
 
 test('a picture that is no download is not kept by the worker', async ({ page }) => {

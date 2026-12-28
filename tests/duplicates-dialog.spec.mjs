@@ -419,7 +419,7 @@ test.describe('in the cloud', () => {
 });
 
 for (const language of ['en', 'sk']) test(`the title band and the toolbar stay in one row at 1280 px (${language})`, async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 1272, height: 800 }); // 8 px are for the scrollbar, which tests do not show
   await start(page, { language, changes: { a: { needsRescan: true, unconfirmed: { date: true }, dateOfPhoto: '1950' } }, address: '?page=photos&edit&from=1900&rescan' });
   await expect(page.getByRole('button', { name: /^(Duplicates|Duplikáty) \(2\)$/ })).toBeVisible();
   await expect(tile(page, 'a')).toBeVisible();
