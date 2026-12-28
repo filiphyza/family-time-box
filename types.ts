@@ -25,6 +25,18 @@ export interface RestoredFrame {
   turns?: QuarterTurns;
 }
 
+/** Another scan of the same print, with its own enhanced version. The addresses are the stored ones, not those a page shows. */
+export interface ScanRef {
+  id: string;
+  originalUrl: string;
+  fileName: string;
+  width: number;
+  height: number;
+  needsRescan?: boolean;
+  restoredUrl?: string;
+  restoredFrame?: RestoredFrame;
+}
+
 /** A tiny grayscale copy of an original, for finding likely duplicates. */
 export interface GrayCopy { width: number; height: number; data: string } // base64, one byte a pixel, longest side 64
 
@@ -108,6 +120,7 @@ export interface Photo {
   needsRescan?: boolean; // About the shown scan. False: switched off by hand, so the app does not set it again.
   separateFrom?: string[]; // Ids of photos the family called different ones; written on one photo of the pair.
   mergedIds?: string[]; // Ids of photos that were joined into this one.
+  otherScans?: ScanRef[]; // The shown scan is in originalUrl and restoredUrl.
 
   // What the family is not sure about; set by hand, unlike aiMetadata.
   unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };

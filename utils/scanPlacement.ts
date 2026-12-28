@@ -14,11 +14,11 @@ export const placePoint = (point: Point, { outer, frame }: ScanMatch, from: 'fir
 
 /** The box around a face, as the background recognition saves it: its corner and its size. */
 export interface FaceBox extends Point { width: number; height: number }
-const middleOf = ({ x, y, width, height }: FaceBox): Point => ({ x: x + width / 2, y: y + height / 2 });
-const holds = ({ x, y, width, height }: FaceBox, point: Point) => point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
+export const middleOf = ({ x, y, width, height }: FaceBox): Point => ({ x: x + width / 2, y: y + height / 2 });
+export const holds = ({ x, y, width, height }: FaceBox, point: Point) => point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
 
 /** Null when the middle of the box lies outside the other scan. */
-const placeBox = (box: FaceBox, match: ScanMatch, from: 'first' | 'second'): FaceBox | null => {
+export const placeBox = (box: FaceBox, match: ScanMatch, from: 'first' | 'second'): FaceBox | null => {
   const middle = placePoint(middleOf(box), match, from);
   if (!middle) return null;
   const [one, other] = [box, { x: box.x + box.width, y: box.y + box.height }].map(corner => from === match.outer ? intoFrame(corner, match.frame) : outOfFrame(corner, match.frame));

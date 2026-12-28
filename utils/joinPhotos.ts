@@ -1,0 +1,276 @@
+import type { AiMetadataValue, FaceTag, Photo, ScanMatch, ScanRef } from '../types';
+import { isAiMetadata } from '../components/AiSuggestionBadge';
+import { isPartialDate } from './partialDates';
+import { isSamePerson, isUnconfirmedPerson, personNameKey } from './people';
+import type { Point } from './restoredFrame';
+import { holds, middleOf, placeBox, placePoint, type FaceBox } from './scanPlacement';
+
+// What two photos of one print become. `kept` is the photo whose scan is shown; it is 'first' in the match.
+// Nothing may be lost here that no rule drops and the owner was not shown.
+
+export type JoinField = 'dateOfPhoto' | 'location' | 'description' | 'notes' | 'series';
+export interface FaceConflict { keptTagId: string; removedTagId: string }
+export interface JoinQuestions { fields: JoinField[]; faces: FaceConflict[]; unplaced: FaceTag[] }
+/** Faces by the removed photo's tag. 'both' is for description and notes. */
+export interface JoinChoices { fields: Partial<Record<JoinField, 'kept' | 'removed' | 'both'>>; faces: Record<string, 'kept' | 'removed'> }
+
+type Person = { name: string; personId?: string };
+type Rejected = NonNullable<Photo['rejectedFaces']>[number];
+/** The first of each. */
+const unique = <T>(items: T[], key: (item: T) => unknown = item => item): T[] => {
+  const seen = new Set<unknown>();
+  return items.filter(item => !seen.has(key(item)) && seen.add(key(item)));
+};
+const alreadyJoined = (kept: Photo, removed: Photo) => Boolean(kept.mergedIds?.includes(removed.id));
+
+// --- Date, place, description, notes, series
+
+const TEXT_FIELDS = ['dateOfPhoto', 'location', 'description', 'notes'] as const;
+type TextField = typeof TEXT_FIELDS[number];
+const plain = (value?: string) => (value || '').normalize('NFC').trim();
+const isSuggested = (photo: Photo, field: TextField) => field !== 'notes' && isAiMetadata(photo, field);
+
+/** Whose value stays; 'ask' when both have one and neither rule decides. */
+const decide = (kept: Photo, removed: Photo, field: JoinField): 'kept' | 'removed' | 'ask' => {
+  if (field === 'series') return !removed.series || kept.series?.id === removed.series.id ? 'kept' : kept.series ? 'ask' : 'removed';
+  const [mine, other] = [plain(kept[field]), plain(removed[field])];
+  if (!mine || !other) return other ? 'removed' : 'kept';
+  // What the family entered goes before what an AI suggested, also when both say the same.
+  if (isSuggested(kept, field) !== isSuggested(removed, field)) return isSuggested(kept, field) ? 'removed' : 'kept';
+  return mine === other ? 'kept' : 'ask';
+};
+
+const isMorePrecise = (date: string, than: string) => isPartialDate(date) && isPartialDate(than) && date.startsWith(`${than}-`);
+
+export const preselected = (kept: Photo, removed: Photo, fields: JoinField[]): JoinChoices['fields'] => Object.fromEntries(fields.map(field => [field,
+  field === 'description' || field === 'notes' ? 'both' : field === 'dateOfPhoto' && isMorePrecise(plain(removed.dateOfPhoto), plain(kept.dateOfPhoto)) ? 'removed' : 'kept']));
+
+const joinSuggestions = (value: string, one: AiMetadataValue, other: AiMetadataValue): AiMetadataValue => {
+  const reason = unique([one.reason, other.reason].filter(Boolean)).join('\n'), suggestedBy = one.suggestedBy || other.suggestedBy;
+  return { value, sourcePhotoIds: unique([...one.sourcePhotoIds || [], ...other.sourcePhotoIds || []]), ...(suggestedBy ? { suggestedBy } : {}), ...(reason ? { reason } : {}) };
+};
+
+const joinTexts = (kept: Photo, removed: Photo, choices: JoinChoices['fields']): Pick<Photo, TextField | 'aiMetadata'> => {
+  const result: Pick<Photo, TextField | 'aiMetadata'> = { dateOfPhoto: kept.dateOfPhoto, description: kept.description };
+  const aiMetadata: NonNullable<Photo['aiMetadata']> = {};
+  for (const field of TEXT_FIELDS) {
+    const rule = decide(kept, removed, field), side = rule === 'ask' ? choices[field] ?? preselected(kept, removed, [field])[field] : rule;
+    const both = side === 'both' && (field === 'description' || field === 'notes'), from = side === 'removed' ? removed : kept;
+    const value = both ? `${plain(kept[field])}\n\n${plain(removed[field])}` : from[field];
+    if (value !== undefined) result[field] = value;
+    if (field === 'notes') continue;
+    const [mine, other] = [kept.aiMetadata?.[field], removed.aiMetadata?.[field]];
+    // Two suggestions that were put together were still not read by anybody.
+    const suggestion = !plain(value) ? mine ?? other : !isSuggested(from, field) ? undefined : both ? joinSuggestions(value!, mine!, other!) : from.aiMetadata![field];
+    if (suggestion) aiMetadata[field] = suggestion;
+  }
+  return Object.keys(aiMetadata).length ? { ...result, aiMetadata } : result;
+};
+
+/** A value is uncertain when everybody who entered it was unsure. */
+const isUnsure = (value: string | undefined, field: 'dateOfPhoto' | 'location', photos: Photo[]): boolean => {
+  const holders = photos.filter(photo => plain(value) && plain(photo[field]) === plain(value)), entered = holders.filter(photo => !isSuggested(photo, field));
+  const sources = entered.length ? entered : holders;
+  return sources.length > 0 && sources.every(photo => photo.unconfirmed?.[field === 'dateOfPhoto' ? 'date' : 'location']);
+};
+
+const joinSeries = (kept: Photo, removed: Photo, choice: JoinChoices['fields']['series']): Photo['series'] => {
+  const rule = decide(kept, removed, 'series');
+  if ((rule === 'ask' ? choice : rule) === 'removed') return removed.series;
+  return kept.series && removed.series?.id === kept.series.id && removed.series.cover ? { ...kept.series, cover: true } : kept.series;
+};
+
+// --- People
+
+const tagsOf = (photo: Photo) => photo.faceTags || [];
+/** Entries that may carry a tree id themselves. */
+const entriesOf = (photo: Photo): Person[] => [...tagsOf(photo), ...(photo.unconfirmed?.people || [])];
+const idsOf = (photo: Photo, name: string) => unique(entriesOf(photo).filter(entry => entry.personId && personNameKey(entry.name) === personNameKey(name)).map(entry => entry.personId!));
+/** Tree ids of which the photo does not say whose name they belong to. */
+const looseIds = (photo: Photo) => (photo.personIds || []).filter(id => !entriesOf(photo).some(entry => entry.personId === id));
+
+/**
+ * Writes tree ids on the tags and marks without one where the photo leaves no doubt. Between the ids
+ * of both photos, a bare name could no longer be told from a namesake.
+ */
+const withKnownIds = (photo: Photo): Photo => {
+  const loose = looseIds(photo), names = unique([...(photo.people || []), ...entriesOf(photo).map(({ name }) => name)].map(personNameKey));
+  const bare = names.filter(name => !idsOf(photo, name).length);
+  const known = <T extends Person>(entry: T): T => {
+    const ids = idsOf(photo, entry.name), possible = ids.length ? [...ids, ...loose] : bare.length === 1 ? loose : [];
+    return entry.personId || possible.length !== 1 ? entry : { ...entry, personId: possible[0] };
+  };
+  return { ...photo, faceTags: tagsOf(photo).map(known), ...(photo.unconfirmed?.people ? { unconfirmed: { ...photo.unconfirmed, people: photo.unconfirmed.people.map(known) } } : {}) };
+};
+
+/** Someone who was renamed on one of the photos only gets the kept photo's name, or they would count twice. */
+const withNamesOf = (kept: Photo, photo: Photo): Photo => {
+  const names = new Map(entriesOf(kept).filter(entry => entry.personId).map(entry => [entry.personId!, entry.name]));
+  const rename = <T extends Person>(entry: T): T => ({ ...entry, name: entry.personId && names.get(entry.personId) || entry.name });
+  const people = (photo.people || []).map(name => { const ids = idsOf(photo, name); return ids.length === 1 && names.get(ids[0]) || name; });
+  return { ...photo, people, faceTags: tagsOf(photo).map(rename), ...(photo.unconfirmed?.people ? { unconfirmed: { ...photo.unconfirmed, people: photo.unconfirmed.people.map(rename) } } : {}) };
+};
+
+/** Name keys of the people that are there by hand, not only because of a suggested tag. */
+const confirmedNames = (photo: Photo): Set<string> => {
+  const suggested = new Set(tagsOf(photo).filter(tag => tag.aiSuggested && tag.aiAddedPerson).map(tag => personNameKey(tag.name)));
+  return new Set([...(photo.people || []).map(personNameKey).filter(name => !suggested.has(name)), ...tagsOf(photo).filter(tag => !tag.aiSuggested).map(tag => personNameKey(tag.name))]);
+};
+
+/** Whether the photo has this person by hand and without a doubt. */
+const isCertain = (photo: Photo, person: Person): boolean => {
+  if (isUnconfirmedPerson(photo, person)) return false;
+  if (person.personId && photo.personIds?.includes(person.personId) || tagsOf(photo).some(tag => !tag.aiSuggested && isSamePerson(tag, person))) return true;
+  // The name alone may mean a namesake.
+  return confirmedNames(photo).has(personNameKey(person.name)) && !(person.personId && (idsOf(photo, person.name).length || looseIds(photo).length));
+};
+
+const joinPeople = (kept: Photo, removed: Photo, faceTags: FaceTag[], unplaced: FaceTag[]): Pick<Photo, 'people' | 'personIds' | 'taggedAt'> & { unsure: Person[] } => {
+  const confirmed = new Set([...confirmedNames(kept), ...confirmedNames(removed)]), byHand = [...tagsOf(kept), ...tagsOf(removed)].filter(tag => !tag.aiSuggested);
+  const suggested = unplaced.filter(tag => tag.aiSuggested), stays = new Set([...faceTags, ...suggested].map(tag => personNameKey(tag.name)));
+  // A suggested name goes with its tag; everybody else stays, also when their tag does not.
+  const people = unique([...(kept.people || []), ...(removed.people || []), ...byHand.map(({ name }) => name), ...suggested.map(({ name }) => name)], personNameKey)
+    .filter(name => confirmed.has(personNameKey(name)) || stays.has(personNameKey(name)));
+  const personIds = unique([...(kept.personIds || []), ...(removed.personIds || []), ...[...byHand, ...suggested].flatMap(tag => tag.personId || [])]);
+
+  const unsure: Person[] = [];
+  const add = ({ name, personId }: Person) => {
+    const known = unsure.findIndex(entry => isSamePerson(entry, { name, personId }));
+    if (known < 0) unsure.push({ name, ...(personId ? { personId } : {}) }); else if (personId) unsure[known] = { ...unsure[known], personId };
+  };
+  for (const [photo, other] of [[kept, removed], [removed, kept]]) for (const person of photo.unconfirmed?.people || []) if (!isCertain(other, person)) add(person);
+  // Without its tag, nothing else would say that this person was only suggested.
+  for (const tag of suggested) if (![kept, removed].some(photo => isCertain(photo, tag)) && !faceTags.some(other => isSamePerson(other, tag))) add(tag);
+
+  const taggedAt = { ...kept.taggedAt };
+  for (const [key, time] of Object.entries(removed.taggedAt || {})) taggedAt[key] = Math.max(time, taggedAt[key] ?? 0);
+  return { people, ...(personIds.length ? { personIds } : {}), ...(Object.keys(taggedAt).length ? { taggedAt } : {}), unsure };
+};
+
+// --- Faces
+
+/** faceTags and rejectedFaces after the shown scan changed; those without a place are left out. */
+export const movePhotoPositions = (photo: Photo, match: ScanMatch, from: 'first' | 'second'): Pick<Photo, 'faceTags' | 'rejectedFaces'> => {
+  const move = <T extends Point>(items: T[]): T[] => items.flatMap(item => { const point = placePoint(item, match, from); return point ? [{ ...item, ...point }] : []; });
+  return { faceTags: move(tagsOf(photo)), ...(photo.rejectedFaces ? { rejectedFaces: move(photo.rejectedFaces) } : {}) };
+};
+
+const NEAR = 4; // percent; for a face that was not detected
+const faceAt = (faces: FaceBox[], point: Point): FaceBox | undefined => {
+  const far = (face: FaceBox) => { const { x, y } = middleOf(face); return Math.hypot((x - point.x) / face.width, (y - point.y) / face.height); };
+  return faces.filter(face => holds(face, point)).sort((a, b) => far(a) - far(b))[0];
+};
+/** How far apart two points on one face are, 0 to 1; null when they are on different faces. The first list that knows a face there counts. */
+const distanceOnFace = (one: Point, other: Point, detected: FaceBox[][]): number | null => {
+  let distance = Math.hypot(one.x - other.x, one.y - other.y) / NEAR;
+  for (const faces of detected) {
+    const [a, b] = [faceAt(faces, one), faceAt(faces, other)], face = a ?? b;
+    if (!face) continue;
+    if (a && b && a !== b) return null;
+    // Percent of the width and of the height are different lengths, so each is compared with its own side of the face.
+    distance = 2 * Math.hypot((one.x - other.x) / face.width, (one.y - other.y) / face.height);
+    break;
+  }
+  return distance < 1 ? distance : null;
+};
+
+interface PlacedFaces { tags: FaceTag[]; rejected: Rejected[]; unplaced: FaceTag[]; detected: FaceBox[][] }
+/** The removed photo's faces on the kept scan. */
+const placeFaces = (kept: Photo, removed: Photo, match: ScanMatch | null): PlacedFaces => {
+  if (!match) return { tags: [], rejected: [], unplaced: tagsOf(removed), detected: [] };
+  const { faceTags: tags, rejectedFaces: rejected = [] } = movePhotoPositions(removed, match, 'second');
+  const detected = [kept.faceRecognition?.faces || [], (removed.faceRecognition?.faces || []).flatMap(face => placeBox(face, match, 'second') || [])];
+  return { tags, rejected, unplaced: tagsOf(removed).filter(tag => !placePoint(tag, match, 'second')), detected };
+};
+
+interface SharedFace { kept: FaceTag; removed: FaceTag; same: boolean }
+/** Which tags of the two photos are on one face: first those that agree, then the closest. A face with different people is in one pair at most. */
+const sharedFaces = (kept: Photo, { tags, detected }: PlacedFaces): SharedFace[] => {
+  const close = tagsOf(kept).flatMap(mine => tags.flatMap(other => {
+    const distance = distanceOnFace(mine, other, detected);
+    return distance === null ? [] : [{ kept: mine, removed: other, same: isSamePerson(mine, other), distance }];
+  })).sort((a, b) => Number(b.same) - Number(a.same) || a.distance - b.distance);
+  const pairs: SharedFace[] = [];
+  for (const { distance: _, ...pair } of close) {
+    // A tag without a tree id agrees with every namesake, but is only one of them.
+    const taken = pairs.some(({ kept, removed }) => removed === pair.removed || kept === pair.kept && !(pair.same && isSamePerson(removed, pair.removed)));
+    if (!taken) pairs.push(pair);
+  }
+  return pairs;
+};
+const isConflict = ({ kept, removed, same }: SharedFace) => !same && Boolean(kept.aiSuggested) === Boolean(removed.aiSuggested);
+
+const joinFaceTags = (kept: Photo, removed: Photo, placed: PlacedFaces, choices: JoinChoices['faces']): FaceTag[] => {
+  const mine = new Map(tagsOf(kept).map(tag => [tag, tag] as const)), others = new Set(placed.tags);
+  for (const pair of sharedFaces(kept, placed)) {
+    if (pair.same) {
+      // The kept photo's position was set on this very scan.
+      const { aiSuggested, aiAddedPerson, suggestedBy, ...tag } = mine.get(pair.kept)!, personId = tag.personId || pair.removed.personId;
+      const suggestion = { ...(aiSuggested ? { aiSuggested } : {}), ...(aiAddedPerson ? { aiAddedPerson } : {}), ...(suggestedBy ? { suggestedBy } : {}) };
+      mine.set(pair.kept, { ...tag, ...(personId ? { personId } : {}), ...(pair.removed.aiSuggested ? suggestion : {}) });
+      others.delete(pair.removed);
+      continue;
+    }
+    // Without an answer both stay: better two tags on a face than a name that nobody saw go.
+    const winner = isConflict(pair) ? choices[pair.removed.id] : pair.kept.aiSuggested ? 'removed' : 'kept';
+    if (winner === 'kept') others.delete(pair.removed); else if (winner === 'removed') mine.delete(pair.kept);
+  }
+  const used = new Set(tagsOf(kept).map(tag => tag.id)), confirmed = new Set([...confirmedNames(kept), ...confirmedNames(removed)]);
+  // A scan that was once made a photo of its own has tags with the same ids.
+  return [...mine.values(), ...[...others].map(tag => used.has(tag.id) ? { ...tag, id: `${tag.id}-${removed.id}` } : tag)].map(tag => {
+    if (!tag.aiAddedPerson || !confirmed.has(personNameKey(tag.name))) return tag;
+    // Taking the suggestion back must not take away someone the family entered.
+    const { aiAddedPerson: _, ...rest } = tag;
+    return rest;
+  });
+};
+
+const joinRejected = (kept: Photo, { rejected, detected }: PlacedFaces): Rejected[] => {
+  const mine = kept.rejectedFaces || [];
+  return [...mine, ...rejected.filter(face => !mine.some(other => isSamePerson(other, face) && distanceOnFace(other, face, detected) !== null))];
+};
+
+// --- The whole photo
+
+/** Both photos with their people written the same way. */
+const comparable = (kept: Photo, removed: Photo): [Photo, Photo] => {
+  const first = withKnownIds(kept);
+  return [first, withNamesOf(first, withKnownIds(removed))];
+};
+
+export const joinQuestions = (kept: Photo, removed: Photo, match: ScanMatch | null): JoinQuestions => {
+  if (alreadyJoined(kept, removed)) return { fields: [], faces: [], unplaced: [] };
+  const [first, second] = comparable(kept, removed), placed = placeFaces(first, second, match), unplaced = new Set(placed.unplaced.map(tag => tag.id));
+  return {
+    fields: ([...TEXT_FIELDS, 'series'] as const).filter(field => decide(kept, removed, field) === 'ask'),
+    faces: sharedFaces(first, placed).filter(isConflict).map(pair => ({ keptTagId: pair.kept.id, removedTagId: pair.removed.id })),
+    unplaced: tagsOf(removed).filter(tag => unplaced.has(tag.id)),
+  };
+};
+
+/** `scans`: the removed photo's scan and its other ones, already with their addresses in the kept photo. Joining the same photo again changes nothing. */
+export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, scans: ScanRef[]): Photo => {
+  if (alreadyJoined(kept, removed)) return kept;
+  const [first, second] = comparable(kept, removed), placed = placeFaces(first, second, match);
+  const faceTags = joinFaceTags(first, second, placed, choices.faces), rejectedFaces = joinRejected(first, placed);
+  const { unsure, ...people } = joinPeople(first, second, faceTags, placed.unplaced);
+  const texts = joinTexts(kept, removed, choices.fields), series = joinSeries(kept, removed, choices.fields.series);
+  const unconfirmed: Photo['unconfirmed'] = {
+    ...(isUnsure(texts.dateOfPhoto, 'dateOfPhoto', [kept, removed]) ? { date: true } : {}),
+    ...(isUnsure(texts.location, 'location', [kept, removed]) ? { location: true } : {}), ...(unsure.length ? { people: unsure } : {}),
+  };
+  const separateFrom = unique([...(kept.separateFrom || []), ...(removed.separateFrom || [])]).filter(id => id !== kept.id && id !== removed.id);
+  const otherScans = unique([...(kept.otherScans || []), ...scans], scan => scan.id);
+
+  // Everything about the shown scan stays the kept photo's: images, file name, revision, enhanced version, needsRescan, and what was computed from it.
+  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, ...own } = kept;
+  return {
+    ...own, ...texts, ...people, faceTags,
+    ...(kept.rejectedFaces || rejectedFaces.length ? { rejectedFaces } : {}),
+    tags: unique([...(kept.tags || []), ...(removed.tags || [])]),
+    uploadDate: Math.min(kept.uploadDate, removed.uploadDate),
+    mergedIds: unique([...(kept.mergedIds || []), ...(removed.mergedIds || []), removed.id]).filter(id => id !== kept.id),
+    ...(series ? { series } : {}), ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
+    ...(separateFrom.length ? { separateFrom } : {}), ...(otherScans.length ? { otherScans } : {}),
+  };
+};
