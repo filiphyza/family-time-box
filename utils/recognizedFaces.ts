@@ -11,6 +11,12 @@ export type FaceSuggester = (photo: Photo) => RecognizedFace[];
 export const faceCenter = (face: Pick<IndexedFace, 'x' | 'y' | 'width' | 'height'>) => ({ x: face.x + face.width / 2, y: face.y + face.height / 2 });
 const inFace = (face: IndexedFace, { x, y }: { x: number; y: number }) => x >= face.x && x <= face.x + face.width && y >= face.y && y <= face.y + face.height;
 
+/** The detected face that a tag marks: where faces overlap, the one whose middle is nearest. */
+export const faceAt = (photo: Pick<Photo, 'faceRecognition'>, point: { x: number; y: number }): IndexedFace | undefined => {
+  const distance = (face: IndexedFace) => Math.hypot(faceCenter(face).x - point.x, faceCenter(face).y - point.y);
+  return photo.faceRecognition?.faces.filter(face => inFace(face, point)).sort((a, b) => distance(a) - distance(b))[0];
+};
+
 /** The family said that this face is not this person. */
 export const isRejectedFace = (photo: Pick<Photo, 'rejectedFaces'>, face: IndexedFace, person: Person) =>
   (photo.rejectedFaces || []).some(entry => inFace(face, entry) && isSamePerson(entry, person));

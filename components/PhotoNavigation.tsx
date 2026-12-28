@@ -66,7 +66,7 @@ export const PhotoNavigation: React.FC<PhotoNavigationProps> = ({ index, total, 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (disabled || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target;
-      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="combobox"], [role="slider"], [role="spinbutton"]')) return;
+      if (target instanceof Element && target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="combobox"], [role="slider"], [role="spinbutton"]')) return;
       if (event.key === 'ArrowLeft' && hasPrevious) {
         event.preventDefault();
         onPrevious();

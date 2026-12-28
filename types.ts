@@ -196,7 +196,7 @@ export interface AppSettings {
   storageType?: StorageType; // Missing: the saved settings could not be read, so no archive may be opened until one is chosen.
   slideSeconds?: number; // Slideshow: seconds per photo (default 10).
   showPlaces?: boolean; // Photos: place next to the date under each photo (default on).
-  groupSeries?: boolean; // Photos: one item per photo series (default off).
+  groupSeries?: boolean; // Photos: one item per photo series (default on).
   firebaseConfig?: FirebaseConfig;
 }
 export interface AvatarCrop {

@@ -292,3 +292,41 @@ test('editing reveals only the arrow near the matching viewport edge', async ({ 
   await page.mouse.up();
   await expect(position(page)).toHaveText('3 / 3');
 });
+
+test('the panel header with Close stays in view while the details scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await seed(page);
+  await open(page, 3);
+  const close = editor(page).getByRole('button', { name: 'Close', exact: true });
+  const before = await close.boundingBox();
+  const remove = editor(page).getByRole('button', { name: 'Delete photo', exact: true });
+  await remove.scrollIntoViewIfNeeded();
+  await expect(remove).toBeInViewport();
+  const after = await close.boundingBox();
+  expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+  // Nothing shows through between the panel's top edge and the header.
+  const gap = await editor(page).getByRole('heading', { name: 'Photo Details', exact: true }).evaluate(heading => {
+    const header = heading.closest('.sticky');
+    return header.getBoundingClientRect().top - header.parentElement.getBoundingClientRect().top;
+  });
+  expect(Math.abs(gap)).toBeLessThan(1);
+  await close.click(); // fails if anything scrolled over it
+  await expect(editor(page)).toHaveCount(0);
+});
+
+test('arrow keys and Escape work after ticking a checkbox and after typing, once the photo is clicked', async ({ page }) => {
+  await seed(page);
+  await open(page, 3);
+  await editor(page).getByRole('checkbox').first().click();
+  await page.keyboard.press('ArrowRight');
+  await expect(position(page)).toHaveText('2 / 3');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Typed text');
+  await editor(page).getByRole('img', { name: 'Main view', exact: true }).click();
+  await page.keyboard.press('ArrowLeft');
+  await expect(position(page)).toHaveText('1 / 3');
+  await page.keyboard.press('ArrowRight');
+  await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Typed and closed');
+  await page.keyboard.press('Escape');
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(async () => (await stored(page, 2)).description).toBe('Typed and closed');
+});

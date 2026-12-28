@@ -948,7 +948,7 @@ const App: React.FC = () => {
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
 
   // Photo series: one item each in the gallery; an open one narrows the page to its photos.
-  const groupSeries = storageService.getSettings().groupSeries === true;
+  const groupSeries = storageService.getSettings().groupSeries !== false;
   // A series opened by its address is shown also when the gallery does not group them.
   const withSeries = groupSeries || openSeriesId !== null;
   const allSeries = useMemo(() => withSeries ? collectSeries(photos) : [], [photos, withSeries]);
@@ -1320,15 +1320,14 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [archiveShown]);
 
-  // Facts under the gallery title: how many photos the filters show, the years they span, and how many people the archive knows.
+  // Facts under the gallery title: how many photos the filters show, the years they span, and how many people are on them.
   // Loading the archive (not an upload, which keeps the gallery on screen) with nothing to show yet.
   const galleryLoading = isLoading && !uploadProgress && photos.length === 0;
   const galleryMeta = useMemo(() => {
     const span = openSeries ? seriesDates(shownPhotos, language) : yearSpan(shownPhotos.map(photo => photo.dateOfPhoto));
-    const peopleTotal = openSeries ? 0 : familyTree?.people.length || directory.people.length;
+    const peopleTotal = openSeries ? 0 : new Set(shownPhotos.flatMap(photo => directory.onPhoto(photo).map(person => person.key))).size;
     return [`${shownPhotos.length} ${t.photosCount}`, span, peopleTotal ? `${peopleTotal} ${t.peopleCount}` : ''].filter(Boolean).join(' · ');
-  }, [shownPhotos, openSeries, familyTree, directory, language, t]);
-
+  }, [shownPhotos, openSeries, directory, language, t]);
 
   const photosUnavailable = (
     <div role="alert" className="space-y-4 border border-oxblood bg-vellum p-6 text-ink">

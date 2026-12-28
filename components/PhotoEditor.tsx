@@ -586,7 +586,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
         </div>
         {/* Right: Controls & Metadata */}
         <div hidden={large} className={`${large ? 'hidden' : 'flex'} w-full md:w-[400px] shrink-0 bg-slate-800 p-4 sm:p-6 md:overflow-y-auto flex-col gap-6 border-l border-slate-700`}>
-            <div className="space-y-3 max-md:sticky max-md:top-0 max-md:z-30 max-md:-mx-4 max-md:-mt-4 max-md:border-b max-md:border-hairline max-md:bg-slate-800 max-md:px-4 max-md:py-2 sm:max-md:-mx-6 sm:max-md:-mt-6 sm:max-md:px-6">
+            <div className="sticky top-0 md:-top-6 z-30 -mx-4 -mt-4 border-b border-hairline bg-slate-800 px-4 py-2 sm:-mx-6 sm:-mt-6 sm:px-6">
               <div className="flex justify-between items-center gap-2">
                 <h2 className="text-xl font-semibold text-white">{t.photoDetails}</h2>
                 <div className="flex items-center gap-1">
