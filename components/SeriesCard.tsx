@@ -4,6 +4,8 @@ import type { Language } from '../types';
 import { seriesDates, type PhotoSeries } from '../utils/photoSeries';
 import { hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
+import { formatRoute } from '../utils/route';
+import { AddressLink } from './AddressLink';
 import './Documents.css';
 
 interface Props {
@@ -11,20 +13,21 @@ interface Props {
   onClick: (series: PhotoSeries, event: React.MouseEvent) => void;
   /** Given while photos are being selected: whether all, some or none of its photos are. */
   selected?: boolean | 'mixed';
+  isEditing: boolean;
   language: Language;
   aspect: number;
   onAspect: (photoId: string, aspect: number) => void;
 }
 
 /** A photo series as one item of the gallery: a stack of prints, like a document with several pages. */
-export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, language, aspect, onAspect }) => {
+export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, isEditing, language, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const { cover, photos, name } = series;
   const dates = seriesDates(photos, language);
   const label = [name, dates, `${t.seriesPhotos}: ${photos.length}`].filter(Boolean).join(', ');
   return (
-    <button type="button" data-series={series.id} onClick={event => onClick(series, event)} aria-label={label} aria-pressed={selected} title={name}
+    <AddressLink to={formatRoute({ page: 'photos', series: series.id, edit: isEditing })} data-series={series.id} onOpen={event => onClick(series, event)} aria-label={label} pressed={selected} title={name}
       className={`rk-tile doc-tile group ${selected === true ? 'is-selected' : ''}`} style={{ '--ar': aspect } as React.CSSProperties}>
       <span className="rk-frame">
         {photos.length > 2 && <span aria-hidden="true" className="doc-sheet doc-sheet-2" />}
@@ -48,6 +51,6 @@ export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, languag
       </span>
       <span className="mt-1.5 max-w-full break-words font-serif text-base font-semibold leading-5 text-ink">{name}</span>
       {dates && <span className="rk-tile-meta !mt-0">{dates}</span>}
-    </button>
+    </AddressLink>
   );
 };

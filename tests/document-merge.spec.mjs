@@ -231,7 +231,7 @@ test.describe('in the app', () => {
     await act(one, 'create', 'letter', 2, { senders: [{ name: 'Anna', personId: 'a' }] });
     await act(two, 'load');
     await one.reload();
-    await one.getByRole('button', { name: 'Documents', exact: true }).first().click();
+    await one.getByRole('link', { name: 'Documents', exact: true }).first().click();
     await one.locator('.doc-tile').click();
     const editor = one.getByRole('dialog', { name: 'Document details', exact: true });
     return { ...archive, editor, pages: editor.getByRole('list', { name: 'Pages' }).getByRole('listitem'), move: () => editor.getByRole('button', { name: 'Move page later: 1', exact: true }).click() };
@@ -297,7 +297,7 @@ test.describe('in the app, in the cloud', () => {
     await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
   }, user);
   const openLetter = async page => {
-    await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
     await page.locator('.doc-tile').click();
   };
   /** The editor open on a document with the pages 1 2 3, and another device that knows it too. */

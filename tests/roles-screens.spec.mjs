@@ -6,11 +6,11 @@ const filled = () => archive({
   photos: { one: photo('one', { description: 'Garden', dateOfPhoto: '1950', people: ['Me Novák'], personIds: ['me'], restoredUrl: photo('x').originalUrl }), two: photo('two', { description: 'Lake', series: SERIES }), three: photo('three', { description: 'Hill', series: SERIES }) },
   archive: { familyTree: structuredClone(TREE), treeSuggestions: { suggestions: [] } },
 });
-const page1 = page => page.getByRole('button', { name: 'Photos', exact: true }).first().click();
-const openTree = async (page, title = 'Family tree') => { await page.getByRole('button', { name: title, exact: true }).first().click(); await page.getByTestId('family-tree-canvas').or(page.locator('.ft-empty')).waitFor(); };
-const openDocuments = page => page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+const page1 = page => page.getByRole('link', { name: 'Photos', exact: true }).first().click();
+const openTree = async (page, title = 'Family tree') => { await page.getByRole('link', { name: title, exact: true }).first().click(); await page.getByTestId('family-tree-canvas').or(page.locator('.ft-empty')).waitFor(); };
+const openDocuments = page => page.getByRole('link', { name: 'Documents', exact: true }).first().click();
 const none = async (page, names) => { for (const name of names) await expect(page.getByRole('button', { name }), String(name)).toHaveCount(0); };
-const openPhoto = (page, name = /Garden/) => page.getByRole('button', { name }).first().click();
+const openPhoto = (page, name = /Garden/) => page.getByRole('link', { name }).first().click();
 const card = (page, name) => page.getByRole('button', { name: `Select ${name}`, exact: true });
 
 test.describe('a relative', () => {

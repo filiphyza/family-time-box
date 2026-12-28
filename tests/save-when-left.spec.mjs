@@ -6,7 +6,7 @@ const data = () => archive({ photos: { one: photo('one', { description: 'Garden'
 const savesOf = (server, path, field) => server.written.filter(item => item.path.endsWith(path) && item.fields && field in item.fields);
 const openPhoto = async page => {
   const { server } = await openCloudApp(page, { data: data() });
-  await page.getByRole('button', { name: /Garden/ }).first().click();
+  await page.getByRole('link', { name: /Garden/ }).first().click();
   const place = page.getByRole('combobox', { name: 'Location', exact: true });
   await place.waitFor();
   server.written.length = 0;
@@ -82,7 +82,7 @@ test('a long text is saved every minute while it is typed', async ({ page }) => 
 
 test('a document field is saved once, when it is left', async ({ page }) => {
   const { server } = await openCloudApp(page, { data: data() });
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   const notes = page.getByRole('textbox', { name: 'Internal notes', exact: true });
   await notes.waitFor();

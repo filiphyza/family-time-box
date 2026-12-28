@@ -13,7 +13,7 @@ const seed = async (page, language = 'en') => {
     await storageService.saveFamilyTree(TREE);
   }, { TREE, language });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).first().click();
 };
 /** The saved families, as "Boris+Cyrila: Anna, Dušan". */
 const families = page => page.evaluate(async () => {

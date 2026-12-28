@@ -66,7 +66,7 @@ async function seed(page, storageType = 'local', language = 'en', knownFather = 
     await storageService.savePhoto({ id: 'portrait', fileName: 'portrait.png', originalUrl: canvas.toDataURL(), description: 'Test family photo', uploadDate: 1, people: ['Anna Smith'], faceTags: [{ id: 'face', name: 'Anna Smith', x: 40, y: 40 }], tags: [], dateOfPhoto: '', isRestoring: false });
     await storageService.saveFamilyTree(tree);
   }, { tree, storageType, language });
-  await page.reload(); await page.getByRole('button', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 }
 async function stored(page) {
@@ -109,7 +109,7 @@ for (const storageType of ['local', 'filesystem']) test(`first, last and maiden 
   expect(state.tree.people).toHaveLength(5);
   expect(state.photos[0].people).toEqual(['Anne Marie de Silva']);
   expect(state.photos[0].faceTags).toEqual([{ id: 'face', name: 'Anne Marie de Silva', x: 40, y: 40 }]);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.goto('/'); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(renamed.locator('.ft-maiden-name')).toHaveText('(van Dijk)');
   const reopened = await edit(page, 'Anne Marie de Silva');
   await expect(reopened.getByRole('textbox', { name: 'First name', exact: true })).toHaveValue('Anne Marie');
@@ -136,7 +136,7 @@ test('automatic maiden names track father edits while manual values persist and 
   expect((await stored(page)).tree.people.find(person => person.id === 'anna')).not.toHaveProperty('maidenName');
   form = await edit(page); await form.getByRole('textbox', { name: 'Maiden name', exact: true }).fill(''); await save(form);
   await expect(anna.locator('.ft-maiden-name')).toHaveCount(0);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.goto('/'); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   expect((await stored(page)).tree.people.find(person => person.id === 'anna').maidenName).toBe('');
   form = await edit(page); await expect(form.getByRole('textbox', { name: 'Maiden name', exact: true })).toHaveValue('');
 });

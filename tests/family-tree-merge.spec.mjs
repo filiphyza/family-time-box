@@ -575,7 +575,7 @@ test.describe('in the app, in the cloud', () => {
     const auth = await import((await (await fetch('/services/firebaseApp.ts')).text()).match(/"([^"]*firebase_auth[^"]*)"/)[1]);
     await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
   }, user);
-  const openTree = page => page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  const openTree = page => page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   /** The tree open on the first device, and a second one that knows the same tree. */
   const setUp = async ({ context, browser, baseURL }, content = ARCHIVE) => {
     const archive = await devices.cloud({ context, browser, baseURL });
@@ -632,7 +632,7 @@ test.describe('in the app, in the cloud', () => {
     expect([after.x, after.y].map(Math.round)).toEqual([before.x, before.y].map(Math.round));
     expect(await tree()).toBe('Anna*, Bruno 1941-, Cyril, Dana, Emil, Gita, Hana | Anna+Bruno: Cyril Gita Hana');
     // The names on the photos follow the other device's new name as well.
-    await one.getByRole('button', { name: 'Photos', exact: true }).first().click();
+    await one.getByRole('link', { name: 'Photos', exact: true }).first().click();
     const search = one.getByPlaceholder('Search memories, people, places...');
     await search.fill('Bruno');
     await expect(one.getByText(/^1 photos/)).toBeVisible();

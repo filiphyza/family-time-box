@@ -35,7 +35,15 @@ const CHART_VIEW_KEY = 'ftb-tree-view';
 const savedChartView = (): ChartView => { try { return localStorage.getItem(CHART_VIEW_KEY) === 'fan' ? 'fan' : 'tree'; } catch { return 'tree'; } };
 // Box used to centre the view on a fan cell (the cell's middle; cells vary in size).
 const FAN_FOCUS_WIDTH = 120, FAN_FOCUS_HEIGHT = 60;
+/** What is open in the tree: a person's details or their form, and the kind of chart. */
+export interface TreePlace { person?: string; edit?: boolean; chart?: ChartView }
+
 interface Props {
+  /** Where to start. */
+  place: TreePlace;
+  /** Where to go, once for each new object. */
+  goal: TreePlace | null;
+  onPlaceChange: (place: TreePlace) => void;
   tree: FamilyTreeData;
   can: Permissions;
   /** Who is looking: the tree is shown from their place. What is saved keeps its own starting person. */
@@ -72,15 +80,16 @@ const DRAWER_QUERY = '(max-width: 850px), (orientation: landscape) and (max-heig
 const matches = (query: string) => typeof window !== 'undefined' && window.matchMedia(query).matches;
 const homeScale = () => matches(COMPACT_QUERY) ? 0.7 : 0.9;
 
-export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, directory, family, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
+export const FamilyTree: React.FC<Props> = ({ place, goal, onPlaceChange, tree, can, viewerId, checkDelete, directory, family, photos, language, onSave, suggestions = [], onSuggestion, waiting, lost = [], onDismissLost }) => {
   const t = translations[language];
   const ai = aiSuggestionTranslations[language];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   // Whoever is signed in is the starting person; the stored one is for archives without sign-in.
   const seen = useMemo(() => viewedFrom(tree, viewerId), [tree, viewerId]);
   const rootId = seen.rootId;
-  const [selectedId, setSelectedId] = useState(rootId);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState(place.person || rootId);
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(place.person));
+  const [editRequest, setEditRequest] = useState(place.person && place.edit ? { person: place.person, edit: true } : null);
   // On wide screens the details are a column beside the tree: shown at first, hidden once closed.
   const [columnClosed, setColumnClosed] = useState(false);
   const [sheetExpanded, setSheetExpanded] = useState(false);
@@ -125,7 +134,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
   const initializedRoot = useRef<string | null>(null);
   const layout = useMemo(() => layoutFamilyTree(seen), [seen]);
   // Tree or fan chart. The fan shows the starting person's children, the couple and the direct ancestors of both.
-  const [chartView, setChartView] = useState<ChartView>(savedChartView);
+  const [chartView, setChartView] = useState<ChartView>(() => place.chart || savedChartView());
   const chartViewRef = useRef(chartView);
   chartViewRef.current = chartView;
   const fanLayout = useMemo(() => layoutFamilyFan(seen), [seen]);
@@ -293,7 +302,8 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
     if (initializedRoot.current !== rootId) {
       initializedRoot.current = rootId;
       // The fan opens as a whole wheel; the tree opens on the starting person.
-      if (chartViewRef.current === 'fan') fitTree(); else centerPerson(rootId, homeScale());
+      if (place.person && personBox(selectedId)) centerPerson(selectedId, homeScale());
+      else if (chartViewRef.current === 'fan') fitTree(); else centerPerson(rootId, homeScale());
     } else if (focusAfterSave.current) {
       centerPerson(focusAfterSave.current);
       focusAfterSave.current = null;
@@ -423,6 +433,22 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
     setDetailsOpen(false); setColumnClosed(true);
     if (selected) canvas.current?.querySelector<HTMLElement>(`[data-person-id="${CSS.escape(selected.id)}"]`)?.focus({ preventScroll: true });
   };
+  const chosen = selected && detailsShown && (detailsOpen || Boolean(formTree) || selected.id !== rootId) ? selected.id : undefined;
+  const editingForm = Boolean(chosen && formTree);
+  // Layout effects: a passive one could still be waiting when Back or Forward arrives, and would report the old place.
+  useLayoutEffect(() => { onPlaceChange({ person: chosen, edit: editingForm, chart: chartView }); }, [chosen, editingForm, chartView]);
+  const reachedGoal = useRef(goal);
+  useLayoutEffect(() => {
+    if (!goal || goal === reachedGoal.current) return;
+    reachedGoal.current = goal;
+    const { person, edit, chart } = goal;
+    if (chart) { chartViewRef.current = chart; setChartView(chart); }
+    if (!edit || person !== selected?.id) setFormTree(null); // or the next person would count as being edited
+    setSelectedId(person || rootId); setColumnClosed(false);
+    detailsOpenRef.current = Boolean(person); setDetailsOpen(Boolean(person));
+    setEditRequest({ person: person || rootId!, edit: Boolean(edit) });
+    if (person) requestAnimationFrame(() => centerPerson(person));
+  }, [goal]);
   // Bottom sheet handle: tap to expand or shrink, swipe down to put the sheet away.
   const dragSheet = (offset: number | null) => {
     const panel = details.current;
@@ -672,7 +698,7 @@ export const FamilyTree: React.FC<Props> = ({ tree, can, viewerId, checkDelete, 
             </div>
             {family && <SuggestButton key={`suggest-${selected.id}`} family={family} kind="person" targetId={selected.id} language={language} className="-ml-3 text-ink-soft" />}
             {family?.canDecide && <FamilySuggestionList key={`family-${selected.id}`} family={family} suggestions={family.waiting('person', selected.id)} language={language} />}
-            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} onEditing={editing => setFormTree(editing ? tree : null)} onSave={can.edit ? savePerson : undefined} />
+            <PersonDetailsEditor key={selected.id} person={selected} maidenNameInfo={(maidenNames.get(selected.id) || getFamilyMaidenNames(formTree!).get(selected.id))!} language={language} disabled={saving} request={editRequest?.person === selected.id ? editRequest : null} onEditing={editing => { setFormTree(editing ? tree : null); if (editing) setEditRequest(null); }} onSave={can.edit ? savePerson : undefined} />
             <div className="ft-detail-section"><h3>{t.treeParents}</h3>
               {parentFamily?.parentIds.length ? <div className="ft-name-list">{parentFamily.parentIds.map(id => relativeRow(id, { familyId: parentFamily.id, childId: selected.id, parentId: id }))}</div> : <p>{t.treeNoParents}</p>}
               {can.edit && (!parentFamily || parentFamily.parentIds.length < 2) && <button type="button" className="ft-action" disabled={saving} onClick={() => openRelation({ type: 'parent', personId: selected.id })}><Plus size={16} />{t.treeAddParent}</button>}

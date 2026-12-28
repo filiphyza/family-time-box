@@ -115,7 +115,7 @@ test('a stretched restoration gets its proportions back and the tag stays on the
   await expectOnFace(dot(editor), mainView(editor));
   await toggle.click();
   // Also after a reload, in the viewer.
-  await page.reload();
+  await page.goto('/');
   await page.getByRole('img', { name: 'Anna at home', exact: true }).click();
   await expectOnFace(dot(editor), mainView(editor));
 });
@@ -163,7 +163,7 @@ test('a face tagged on the restored photo is stored for the original scan', asyn
 test('the viewer shows the name under the face of the restored photo', async ({ page }) => {
   const { editor } = await open(page, CROPPED);
   await restore(editor);
-  await page.reload();
+  await page.goto('/');
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
   const viewer = page.getByRole('dialog', { name: 'Slideshow', exact: true });
   await viewer.getByRole('button', { name: 'Show people', exact: true }).click();

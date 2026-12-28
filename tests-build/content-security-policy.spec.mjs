@@ -105,14 +105,14 @@ test('a local archive works: upload, on-device analysis, tree, documents', async
   // An archive in a folder has blob: images, and the analysis and captions read them with fetch().
   expect(await page.evaluate(() => fetch(URL.createObjectURL(new Blob(['image']))).then(response => response.text()))).toBe('image');
 
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await page.getByRole('combobox', { name: 'Your name', exact: true }).fill('Anna');
   await page.getByRole('button', { name: 'Start my tree', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select Anna', exact: true })).toBeVisible();
 
   // Playwright's WebKit pages are private windows, where WebKit cannot store the page files in IndexedDB.
   if (test.info().project.name === 'webkit') return;
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.getByRole('button', { name: 'Add document', exact: true }).first().click();
   await page.locator('input[type=file]').setInputFiles({ name: 'letter.png', mimeType: 'image/png', buffer });
   const document = page.getByRole('dialog', { name: 'Document details', exact: true });
@@ -139,7 +139,7 @@ test('captions and restoration reach Gemini, Claude and fal.ai', async ({ page, 
     await page.evaluate(([caption, restoration]) => {
       localStorage.setItem('ancestry-lens-caption-provider', caption); localStorage.setItem('ancestry-lens-restoration-provider', restoration);
     }, [caption, restoration]);
-    await page.reload();
+    await page.goto('./');
     await page.locator('main img').first().click();
     const editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
     await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('');

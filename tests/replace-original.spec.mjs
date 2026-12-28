@@ -228,7 +228,7 @@ test('Slovak replacement action works on mobile', async ({ page }, testInfo) => 
     storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' });
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.reload();
+  await page.goto('/');
   await page.getByRole('img', { name: metadata.description, exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Detaily fotky', exact: true });
   await editor.getByRole('button', { name: 'Nahradiť originál', exact: true }).scrollIntoViewIfNeeded();

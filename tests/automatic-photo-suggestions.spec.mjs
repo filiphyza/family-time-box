@@ -170,11 +170,13 @@ test('setting persists and only affects subsequent uploads', async ({ page }) =>
   await page.screenshot({ path: test.info().outputPath('automatic-suggestions-settings.png') });
   await page.getByRole('button', { name: 'Save Configuration', exact: true }).click();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ancestry-lens-settings')).suggestionMode)).toBe('automatic');
+  await expect.poll(() => new URL(page.url()).search).toBe(''); // Settings is closed
   await page.reload();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('radio', { name: 'Apply automatically on upload', exact: true })).toBeChecked();
   await page.getByRole('radio', { name: 'Manual review', exact: true }).check();
   await page.getByRole('button', { name: 'Save Configuration', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).search).toBe(''); // Settings is closed
   await page.reload();
   const uploaded = await upload(page, image);
   expect(uploaded.faceTags).toEqual([]);
@@ -194,7 +196,7 @@ test('confirming or editing AI values clears their tentative markers permanently
     const photo = (await stored(page)).find(item => item.fileName === 'new-upload.png');
     return { date: photo.dateOfPhoto, location: photo.location, dateAI: Boolean(photo.aiMetadata?.dateOfPhoto), placeAI: Boolean(photo.aiMetadata?.location), faceAI: Boolean(photo.faceTags[0]?.aiSuggested) };
   }).toEqual({ date: '1970-06', location: 'Prague', dateAI: false, placeAI: false, faceAI: false });
-  await page.reload();
+  await page.goto('/');
   await openUploaded(page);
   await expect(editor(page).getByRole('button', { name: 'Confirm date', exact: true })).toHaveCount(0);
   await expect(editor(page).getByRole('button', { name: 'Confirm place', exact: true })).toHaveCount(0);
@@ -337,7 +339,7 @@ for (const held of [false, true]) {
       return { description: photo.description, location: photo.location };
     }).toEqual({ description: 'Recovered caption', location: 'Prague' });
     await expect(details.getByRole('alert')).toHaveCount(0);
-    await page.reload();
+    await page.goto('/');
     await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'Recovered caption', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true })).toContainText('Prague');
@@ -383,7 +385,7 @@ test('an explicit revert is retained when an earlier successful save is still qu
   await page.evaluate(() => window.releaseFirstEditorSave());
   await expect.poll(async () => (await stored(page)).find(photo => photo.id === 'existing-blank').location).toBe('Prague');
   await expect(location).toHaveValue('Prague');
-  await page.reload();
+  await page.goto('/');
   await page.getByRole('img', { name: 'Existing blank photo', exact: true }).click();
   await expect(editor(page).getByPlaceholder("e.g. Grandma's Garden, Paris")).toHaveValue('Prague');
 });

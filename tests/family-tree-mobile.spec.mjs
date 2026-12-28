@@ -26,7 +26,7 @@ test.describe('on a touch phone', () => {
       await storageService.saveFamilyTree(tree);
     }, familyTreeWithCousins());
     await page.reload();
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
   }
   const touch = (client, type, points) => client.send('Input.dispatchTouchEvent', { type, touchPoints: points });

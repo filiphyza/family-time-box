@@ -7,13 +7,13 @@ const kept = () => archive({
 });
 const clean = data => JSON.parse(JSON.stringify(data));
 
-const openPhoto = (page, name) => page.getByRole('button', { name }).first().click();
+const openPhoto = (page, name) => page.getByRole('link', { name }).first().click();
 const notes = page => page.getByRole('dialog').getByRole('textbox', { name: 'Internal notes', exact: true });
 const by = { changedBy: addressOf('anna'), changedVia: 'app' };
 
 test('a relative does not even ask for the internal notes', async ({ page }) => {
   const { server } = await openCloudApp(page, { role: 'relative', data: clean(kept()) });
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await expect(page.locator('.doc-tile')).toHaveCount(1);
   expect(server.sent.join()).toContain('"documents"');
   expect(server.sent.join()).not.toMatch(/photoNotes|documentNotes/);
@@ -41,7 +41,7 @@ test('notes that were not moved yet are shown, and move when they are changed', 
 
 test('the notes of a document are kept apart, too, also when they are changed with its pages', async ({ page }) => {
   const { records } = await openCloudApp(page, { role: 'editor', data: clean(kept()) });
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   await expect(notes(page)).toHaveValue('Found in the attic');
   await notes(page).fill('In the cellar');

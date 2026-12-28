@@ -4,6 +4,8 @@ import { translations } from '../utils/translations';
 import { aiTarget, useAiRequests } from '../services/aiRequests';
 import { hasThumbnail } from '../utils/thumbnails';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
+import { formatRoute } from '../utils/route';
+import { AddressLink } from './AddressLink';
 import { Check, Loader2, Sparkles } from 'lucide-react';
 import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
 
@@ -11,6 +13,7 @@ interface PhotoCardProps {
   photo: Photo;
   onClick: (photo: Photo, event: React.MouseEvent) => void;
   selected?: boolean; // given while photos are being selected
+  isEditing: boolean;
   language: Language;
   people: string[]; // as shown: with years
   showPlace: boolean;
@@ -20,7 +23,7 @@ interface PhotoCardProps {
 }
 
 /** One print in the justified PhotoGrid (Rieky v2): uncropped, captioned only when there is something to say. */
-export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, language, people, showPlace, aspect, onAspect }) => {
+export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, isEditing, language, people, showPlace, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const isRestoring = useAiRequests().isRunning(aiTarget('restore', photo.id));
@@ -28,11 +31,11 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
   const date = photo.dateOfPhoto && markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date);
   const place = showPlace && markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
   return (
-    <button
-      type="button"
+    <AddressLink
+      to={formatRoute({ page: 'photos', photo: photo.id, edit: isEditing })}
       data-photo={photo.id}
-      onClick={event => onClick(photo, event)}
-      aria-pressed={selected}
+      onOpen={event => onClick(photo, event)}
+      pressed={selected}
       title={label}
       className={`rk-tile group ${selected ? 'is-selected' : ''}`}
       style={{ '--ar': aspect } as React.CSSProperties}
@@ -85,6 +88,6 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
         </span>
       )}
       {photo.description && <span className="rk-tile-caption">{photo.description}</span>}
-    </button>
+    </AddressLink>
   );
 };

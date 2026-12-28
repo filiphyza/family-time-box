@@ -39,7 +39,7 @@ const editor = page => page.getByRole('dialog', { name: 'Photo Details', exact: 
 const viewer = page => page.getByRole('dialog', { name: 'Photo viewer', exact: true });
 const openPhoto = (page, name) => page.getByRole('img', { name, exact: true }).click();
 const openTree = async page => {
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 };
 const details = page => page.locator('#family-tree-details');
@@ -306,7 +306,7 @@ test('Escape closes the person beside the tree, and choosing someone brings the 
 test('the tree search fits phones without covering the controls', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await seed(page);
-  await page.locator('nav').getByRole('button', { name: 'Family tree', exact: true }).last().click();
+  await page.locator('nav').getByRole('link', { name: 'Family tree', exact: true }).last().click();
   const search = page.getByRole('combobox', { name: 'Find a person', exact: true });
   await expect(search).toBeVisible();
   const box = await search.boundingBox();

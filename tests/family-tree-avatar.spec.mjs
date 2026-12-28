@@ -29,7 +29,7 @@ async function seed(page, storageType = 'local', language = 'en') {
     await storageService.saveFamilyTree(tree);
   }, { storageType, language });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 }
 
@@ -90,7 +90,7 @@ for (const storageType of ['local', 'filesystem']) {
     });
     expect(verification).toEqual({ people: [], faceTags: [{ id: 'anna-face', name: ' ANNA ', x: 92, y: 8 }] });
     await page.reload();
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     await expect(rootCard.locator('.ft-portrait')).toHaveAttribute('data-photo-id', 'face-only');
     await expect.poll(async () => rootCard.locator('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
     if (storageType === 'filesystem') expect(await rootCard.locator('img').getAttribute('src')).not.toBe(originalSource);
@@ -154,7 +154,7 @@ test('removing an avatar photo keeps the tree usable and falls back to initials'
     await storageService.deletePhoto('face-only');
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   const rootCard = page.getByRole('button', { name: 'Select Anna', exact: true });
   await expect(rootCard.locator('.ft-portrait')).toHaveText('A');
   await expect(rootCard.locator('img')).toHaveCount(0);
@@ -183,7 +183,7 @@ for (const storageType of ['local', 'filesystem']) {
     let person = (await stored(page)).people.find(person => person.name === 'Anna');
     expect(person.avatarCrop).toEqual({ x: 87, y: 12, zoom: 8 });
     await page.reload();
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     const avatar = page.getByRole('button', { name: 'Select Anna', exact: true }).locator('img');
     await expect(avatar).toHaveAttribute('style', previewStyle);
     dialog = await openPicker(page);

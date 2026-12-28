@@ -17,7 +17,7 @@ async function seedPhoto(page) {
 }
 
 async function openTree(page) {
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
 }
 
 async function startTree(page, name = 'Mária') {
@@ -63,7 +63,7 @@ test('photo tags can start the tree and new tree names are available when taggin
   await expect(page.getByRole('button', { name: 'Select Mária', exact: true })).toBeVisible();
   await addRelative(page, 'Mária', 'Add spouse', 'Peter');
 
-  await page.getByRole('button', { name: 'Photos', exact: true }).click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).click();
   await page.getByRole('img', { name: 'Family tree test memory', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Photo Details', exact: true });
   await editor.getByRole('combobox', { name: 'Person name', exact: true }).fill('Pet');
@@ -75,7 +75,7 @@ test('photo tags can start the tree and new tree names are available when taggin
   });
   expect(photo.people).toEqual(['Anna', 'Peter']);
   expect(photo.faceTags.map(tag => tag.name)).toEqual(['Mária']);
-  await page.reload();
+  await page.goto('/');
   await openTree(page);
   expect((await storedTree(page)).people.map(person => person.name)).toEqual(['Mária', 'Peter']);
 });
@@ -116,7 +116,7 @@ test('initial view is centered on me and zoom, drag, and recenter work after rel
   await startTree(page);
   await addRelative(page, 'Mária', 'Add spouse', 'Peter');
   await addRelative(page, 'Mária', 'Add parent', 'Anna');
-  await page.reload();
+  await page.goto('/');
   await openTree(page);
   const canvas = page.getByTestId('family-tree-canvas');
   const me = page.getByRole('button', { name: 'Select Mária', exact: true });
@@ -292,7 +292,7 @@ test('a corrupt saved tree blocks editing, reports load failure, and survives re
     } finally { db.close(); }
   });
   expect(stillStored).toEqual(corrupt);
-  await page.getByRole('button', { name: 'Photos', exact: true }).click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Family tree test memory', exact: true })).toBeVisible();
 });
 
@@ -303,7 +303,7 @@ test('the tree setup, relationship dialog, and zoom controls work in Slovak', as
     storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' });
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Rodokmeň', exact: true }).click();
+  await page.getByRole('link', { name: 'Rodokmeň', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Začnite sebou', exact: true })).toBeVisible();
   await page.getByRole('combobox', { name: 'Vaše meno', exact: true }).fill('Filip');
   await page.getByRole('button', { name: 'Vytvoriť môj rodokmeň', exact: true }).click();

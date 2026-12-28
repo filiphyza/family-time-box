@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { addressOf, archive, openCloudApp, PROJECT, photo } from './cloud-app.mjs';
 
 const editSwitch = page => page.getByRole('switch', { name: 'Edit mode', exact: true });
-const openPhoto = page => page.getByRole('button', { name: /Garden|one\.png/ }).first().click();
+const openPhoto = page => page.getByRole('link', { name: /Garden|one\.png/ }).first().click();
 const NO_PERMISSION = 'You no longer have permission to change this. Reload the page.';
 
 test('a relative sees the photos and no Edit switch', async ({ page }) => {
@@ -116,7 +116,7 @@ test('every save is signed, and what is deleted is marked first', async ({ page 
 
 test('in an open document or person, too, it says that the role was changed', async ({ page }) => {
   const { server, records } = await openCloudApp(page, { role: 'editor' });
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   const editor = page.getByRole('dialog', { name: 'Document details', exact: true });
   await expect(editor).toBeVisible();
@@ -129,7 +129,7 @@ test('in an open document or person, too, it says that the role was changed', as
 
 test('a person refused after a role change says why in their form', async ({ page }) => {
   const { server } = await openCloudApp(page, { role: 'editor' });
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   const details = page.locator('#family-tree-details');
   await details.getByRole('button', { name: 'Edit details', exact: true }).click();
   server.denied = true;

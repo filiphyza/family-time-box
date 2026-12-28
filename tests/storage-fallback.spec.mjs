@@ -76,7 +76,7 @@ for (const [name, [settings, hosted]] of Object.entries(unusable)) test(`${name}
   await expect(notOpen(page)).toBeVisible();
   await expect(page.getByText('No photos found')).toHaveCount(0);
   for (const view of ['Documents', 'Family tree', 'Photos']) {
-    await page.getByRole('button', { name: view, exact: true }).first().click();
+    await page.getByRole('link', { name: view, exact: true }).first().click();
     await expect(notOpen(page)).toBeVisible();
     await expect(page.locator('input[type=file]')).toHaveCount(0);
   }
@@ -280,7 +280,7 @@ test('Try again also takes over the language of the repaired settings', async ({
   await start(page, '{broken');
   await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, '{"language":"sk","storageType":"local"}']);
   await notOpen(page).getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Dokumenty', exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Dokumenty', exact: true }).first()).toBeVisible();
 });
 
 test('no part of the saved settings is printed to the console', async ({ page }) => {

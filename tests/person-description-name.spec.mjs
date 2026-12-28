@@ -38,7 +38,7 @@ async function seed(page, storageType = 'local', language = 'en') {
     await storageService.saveFamilyTree({ rootId: 'anna', people: [{ id: 'anna', name: 'Anna Smith', firstName: 'Anna', lastName: 'Smith', maidenName: 'Jones', birthDate: '1940', relationshipGender: 'female', avatarPhotoId: 'portrait' }], families: [] });
   }, { storageType, language });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 }
 async function stored(page) {
@@ -79,7 +79,7 @@ for (const storageType of ['local', 'filesystem']) test(`preferred photo-descrip
   expect(state.photos[0].description).toBe(before.photos[0].description);
   expect(state.photos[0].people).toEqual(before.photos[0].people);
   expect(state.photos[0].faceTags).toEqual(before.photos[0].faceTags);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   form = await edit(page);
   await expect(form.getByRole('textbox', { name: 'Name in photo descriptions', exact: true })).toHaveValue('Grandma Anna');
   await form.getByRole('textbox', { name: 'Last name', exact: true }).fill('Brown'); await save(form);
@@ -153,7 +153,7 @@ const requestContext = body => {
   return JSON.parse(part.text.slice(part.text.indexOf('\n') + 1));
 };
 async function openPhotoEditor(page) {
-  await page.getByRole('button', { name: 'Photos', exact: true }).click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).click();
   await page.getByRole('img', { name: 'Anna Smith in the garden.', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 }

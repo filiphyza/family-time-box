@@ -25,7 +25,7 @@ const VIEWS = /^(FamilyTree|DocumentsView|PhotoEditor)-/;
 const missing = route => route.fulfill({ status: 404, contentType: 'text/html', body: 'Not found' });
 const TIFF = Buffer.from('49492a000800000000000000', 'hex'); // its header is enough to ask for the decoder
 const TREE = '**/assets/FamilyTree-*.js';
-const openTree = page => page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+const openTree = page => page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
 const treeStart = page => page.getByRole('combobox', { name: 'Your name', exact: true });
 /** Only the script with the Gemini SDK is missing; its name says nothing about its content. */
 const withoutGemini = async page => {
@@ -78,7 +78,7 @@ test('a page whose script is missing says so, leaves the rest working and can be
   await openTree(page);
   const alert = page.getByRole('alert');
   await expect(alert).toContainText('This part of the app could not be loaded.');
-  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
   await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
   await openTree(page);
 
@@ -105,7 +105,7 @@ test('after a deploy removed the script, Reload opens the new version; nothing r
   await page.reload();
   let loads = 0;
   page.on('load', () => { loads++; });
-  await page.getByRole('button', { name: 'Rodokmeň', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Rodokmeň', exact: true }).first().click();
   const alert = page.getByRole('alert');
   await expect(alert).toContainText('Túto časť aplikácie sa nepodarilo načítať.');
   await page.waitForTimeout(1000);
@@ -113,7 +113,7 @@ test('after a deploy removed the script, Reload opens the new version; nothing r
   await page.unroute(TREE);
   await alert.getByRole('button', { name: 'Načítať aplikáciu odznova', exact: true }).click();
   await expect.poll(() => loads).toBe(1);
-  await page.getByRole('button', { name: 'Rodokmeň', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Rodokmeň', exact: true }).first().click();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('combobox')).toBeVisible();
 });
@@ -123,7 +123,7 @@ test('an error inside a page does not take down the app', async ({ page }) => {
   await openLocalArchive(page, PAUSED);
   await openTree(page);
   await expect(page.getByRole('alert')).toContainText('This part of the app could not be loaded.');
-  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
   await expect(page.getByRole('img', { name: 'Family Photo', exact: true })).toBeVisible();
 });
 
@@ -158,7 +158,7 @@ test('a reload lets a save finish, and asks before it would lose an edit', async
   await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
   await reloaded;
   expect(dialogs).toHaveLength(1);
-  await page.getByRole('img', { name: 'Saved before the reload.', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Photo Details', exact: true })).toBeVisible(); // the address brings the photo back
 
   // An edit that could not be saved exists only on the page.
   await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
@@ -225,7 +225,7 @@ test('a TIFF whose decoder is missing is not called damaged', async ({ page }) =
   await expect(page.getByRole('alert')).toContainText('scan.tif: This part of the app could not be loaded.');
 
   // The same file as the new original of a photo.
-  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
   const editor = await openEditor(page);
   answerDialogs(page, true);
   await editor.locator('input[type=file]').setInputFiles({ name: 'scan.tif', mimeType: 'image/tiff', buffer: TIFF });
@@ -242,7 +242,7 @@ const reloadAsks = async (page, dialogs) => {
   expect(dialogs.at(-1)).toContain(LOSE);
 };
 const addDocument = async page => {
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.getByRole('button', { name: 'Add document', exact: true }).first().click();
   await page.locator('input[type=file]').setInputFiles({ name: 'letter.png', mimeType: 'image/png', buffer: await drawing(page) });
   const editor = page.getByRole('dialog', { name: 'Document details', exact: true });
@@ -281,7 +281,7 @@ for (const kind of ['photo', 'document']) for (const action of ['describe', 'res
 
     // The page is still there, and the result arrives.
     finish();
-    await page.getByRole('button', { name: kind === 'photo' ? 'Photos' : 'Documents', exact: true }).first().click();
+    await page.getByRole('link', { name: kind === 'photo' ? 'Photos' : 'Documents', exact: true }).first().click();
     const item = page.locator('main .rk-tile');
     if (action === 'describe') await expect(item.getByRole('img', { name: 'Paid for.' })).toBeVisible();
     else {
@@ -324,7 +324,7 @@ test('a reload asks while a restored page is being stored, and after an edit of 
   await reloadAsks(page, dialogs);
   await page.evaluate(() => { window.released = true; });
 
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.locator('main .rk-tile').first().click();
   await expect(editor.getByRole('button', { name: 'Restore page again', exact: true })).toBeVisible();
   await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });

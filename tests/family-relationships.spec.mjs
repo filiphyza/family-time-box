@@ -97,7 +97,7 @@ async function seed(page) {
     const { storageService } = await import('/services/storageService.ts');
     await storageService.saveFamilyTree(tree);
   }, tree);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
   return tree;
 }
@@ -118,7 +118,7 @@ test('cards and drawer show relationships to me even after selecting another per
   const bounds = await longCard.boundingBox();
   const lastLine = await longCard.locator('.ft-photo-count').boundingBox();
   expect(lastLine.y + lastLine.height).toBeLessThan(bounds.y + bounds.height);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(granddad.locator('.ft-node-role')).toHaveText('Grandfather');
 });
 
@@ -133,7 +133,7 @@ test('title preferences save from the drawer and can be reset without changing d
   await drawer.getByRole('button', { name: 'Save person', exact: true }).click();
   await expect(parent.locator('.ft-node-role')).toHaveText('Father');
   await expect(drawer.locator('.ft-detail-top .ft-node-role')).toHaveText('Father');
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.goto('/'); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(parent.locator('.ft-node-role')).toHaveText('Father');
   await page.getByRole('button', { name: 'Fit tree', exact: true }).click(); await parent.click();
   await drawer.getByRole('button', { name: 'Edit details', exact: true }).click();
@@ -164,7 +164,7 @@ test('linking an existing person updates their title immediately and labels loca
     const { storageService } = await import('/services/storageService.ts');
     storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' });
   });
-  await page.reload(); await page.getByRole('button', { name: 'Rodokmeň', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Rodokmeň', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Vybrať grandfather', exact: true }).locator('.ft-node-role')).toHaveText('Starý otec');
   await expect(page.getByRole('button', { name: 'Vybrať cousin', exact: true }).locator('.ft-node-role')).toHaveText('Sesternica');
 });

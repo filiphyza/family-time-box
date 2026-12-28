@@ -50,7 +50,7 @@ async function stored(page) {
 for (const storageType of ['local', 'filesystem']) {
   test(`tree suggestions wait for review and apply only when confirmed (${storageType})`, async ({ page }) => {
     await seed(page, storageType);
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
     // Pending suggestions are not part of the tree.
     await expect(page.getByRole('button', { name: 'Select Maria', exact: true })).toHaveCount(0);
@@ -85,7 +85,7 @@ for (const storageType of ['local', 'filesystem']) {
 
     // Saving the tree in the app keeps the remaining suggestion.
     await page.reload();
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Suggestions: 1', exact: true })).toBeVisible();
     expect((await stored(page)).suggestions).toHaveLength(1);
   });
@@ -106,7 +106,7 @@ for (const storageType of ['local', 'filesystem']) {
       ] });
     });
     await page.reload();
-    await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).click();
     await page.getByRole('button', { name: 'Suggestions: 5', exact: true }).click();
     const rows = page.getByRole('dialog', { name: 'Suggested changes to the family tree', exact: true }).getByTestId('tree-suggestion');
     // Each generation follows the one it builds on, not the order of arrival.
@@ -140,7 +140,7 @@ test('the Suggestions button stays hidden when nothing is waiting', async ({ pag
     await storageService.saveTreeSuggestions({ suggestions: [] });
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Suggestions/ })).toHaveCount(0);
 });

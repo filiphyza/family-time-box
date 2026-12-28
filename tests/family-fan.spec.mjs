@@ -181,7 +181,7 @@ async function seed(page, language = 'en') {
     await storageService.saveFamilyTree(tree);
   }, { tree: familyTreeWithCousins(), language });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Rodokmeň' : 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 }
 
@@ -226,7 +226,7 @@ test('the toolbar switches between tree and fan; the fan shows the household and
 
   // The choice is remembered; switching back shows the full tree again.
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-fan')).toBeVisible();
   await page.getByRole('button', { name: 'Tree', exact: true }).click();
   await expect(page.getByTestId('family-fan')).toHaveCount(0);
@@ -242,7 +242,7 @@ test('the legend names a line by its surname, not by "st."', async ({ page }) =>
     await storageService.saveFamilyTree(tree);
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await page.getByRole('button', { name: 'Fan chart', exact: true }).click();
   await expect(page.getByTestId('fan-legend').getByRole('listitem').nth(4)).toHaveText('Morgan');
 });

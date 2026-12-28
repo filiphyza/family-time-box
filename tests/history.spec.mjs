@@ -51,13 +51,13 @@ test('a photo shows who changed what, and when, newest first', async ({ page }) 
 
 test('a document and a person have theirs', async ({ page }) => {
   await openCloudApp(page, { data: data(), role: 'editor' });
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await page.locator('[data-person-id="uncle"], .ft-node').filter({ hasText: 'Uncle' }).first().click();
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await expect(items(page)).toHaveCount(1);
   await expect(items(page)).toContainText('Children: nothing → Cousin Novák');
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.getByRole('switch', { name: 'Edit mode', exact: true }).check();
   await page.locator('.doc-tile').click();
   await page.getByRole('button', { name: 'History', exact: true }).click();

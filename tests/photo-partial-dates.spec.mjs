@@ -41,7 +41,7 @@ for (const folder of [false, true]) {
     await precision.selectOption('year');
     await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).fill('1984'); await editor.getByRole('spinbutton', { name: 'Date Taken year', exact: true }).blur();
     await expect.poll(() => savedDate(page)).toBe('1984');
-    await page.reload();
+    await page.goto('/');
     await page.getByRole('switch', { name: 'Edit mode', exact: true }).setChecked(false);
     await page.getByRole('img', { name: 'A dated family photo', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Photo viewer', exact: true }).getByText('1984', { exact: true })).toBeVisible();
