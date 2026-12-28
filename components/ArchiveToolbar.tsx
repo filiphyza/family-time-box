@@ -21,11 +21,11 @@ interface ArchiveToolbarProps {
   /** Missing for someone who may only look. */
   onAdd?: () => void;
   sortControl?: React.ReactNode; // shown after the filters
-  phoneAction?: React.ReactNode; // on phones, before the edit mode switch
+  action?: React.ReactNode; // before the edit mode switch
 }
 
 /** Toolbar (Rieky v2) of the photo and document pages: thin, sticky under the header. */
-export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl, phoneAction }) => {
+export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl, action }) => {
   const t = translations[language];
   const searchInput = useRef<HTMLInputElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -67,8 +67,8 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
   return (
     <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
       <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
-      <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2">
-        <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs">
+      <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2 lg:gap-x-2">
+        <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs lg:basis-32">
           <span className="sr-only">{searchPlaceholder}</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
           <input ref={searchInput} type="search" placeholder={searchPlaceholder} value={filters.searchTerm}
@@ -84,9 +84,9 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-edge bg-paper text-oxblood hover:border-ink-soft lg:h-9 lg:w-9">
           <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>}
-        {phoneAction && <div className="sm:hidden">{phoneAction}</div>}
         {/* The view's own actions, at the end of the row */}
-        <div className="ml-auto flex shrink-0 items-center gap-4">
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          {action}
           {onEditingChange && <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
             className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]">
             <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>
@@ -95,7 +95,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
             {t.editMode}
           </button>}
           {onAdd && <button type="button" onClick={onAdd} aria-label={addLabel}
-            className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9">
+            className="flex h-10 items-center justify-center gap-2 rounded bg-action px-4 text-sm font-semibold text-on-action transition-colors hover:bg-action-hover lg:h-9 lg:px-3">
             <PlusCircle size={16} strokeWidth={1.5} aria-hidden="true" />
             <span className="hidden sm:inline">{addLabel}</span>
           </button>}

@@ -4,6 +4,7 @@ import { translations } from '../utils/translations';
 import { groupPhotos, type GalleryItem, type PhotoSeries } from '../utils/photoSeries';
 import { PhotoCard } from './PhotoCard';
 import { SeriesCard } from './SeriesCard';
+import { TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import './PhotoGrid.css';
 
 const BATCH_SIZE = 24;
@@ -57,17 +58,21 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
 
   // Shift + click takes everything between the last clicked photo and this one.
   const lastClicked = useRef<string | null>(null);
+  const selecting = Boolean(selection);
+  useEffect(() => { if (!selecting) lastClicked.current = null; }, [selecting]);
   const idsOf = (item: GalleryItem) => item.series ? item.series.photos.map(photo => photo.id) : [item.photo.id];
   const selectItem = (key: string, event: React.MouseEvent) => {
     const position = (id: string | null) => items.findIndex(item => (item.series || item.photo).id === id);
     const from = event.shiftKey ? position(lastClicked.current) : -1, to = position(key);
     const ids = idsOf(items[to]);
-    if (from < 0) onSelect(ids, !ids.every(id => selection!.has(id)));
+    if (from < 0) onSelect(ids, !ids.every(id => selection?.has(id)));
     else onSelect(items.slice(Math.min(from, to), Math.max(from, to) + 1).flatMap(idsOf), true);
     lastClicked.current = key;
   };
   const handleClick = (photo: Photo, event: React.MouseEvent) => selection ? selectItem(photo.id, event) : onPhotoClick(photo);
   const handleSeriesClick = (series: PhotoSeries, event: React.MouseEvent) => selection ? selectItem(series.id, event) : onSeriesClick?.(series);
+  // With a mouse every print carries its mark all the time; a click on it starts selecting.
+  const marked = !useMediaQuery(TOUCH_QUERY) && isEditing;
   const seriesSelected = ({ photos }: PhotoSeries) => {
     if (!selection) return undefined;
     const count = photos.filter(photo => selection.has(photo.id)).length;
@@ -119,9 +124,9 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
         {items.slice(0, shownCount).map(({ photo, series }) => series ? (
-          <SeriesCard key={`series-${series.id}`} series={series} onClick={handleSeriesClick} selected={seriesSelected(series)} isEditing={isEditing} language={language} aspect={aspectOf(series.cover)} onAspect={handleAspect} />
+          <SeriesCard key={`series-${series.id}`} series={series} onClick={handleSeriesClick} selected={seriesSelected(series)} onStartSelecting={marked ? (item, event) => selectItem(item.id, event) : undefined} isEditing={isEditing} language={language} aspect={aspectOf(series.cover)} onAspect={handleAspect} />
         ) : (
-          <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} isEditing={isEditing} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
+          <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} onStartSelecting={marked ? (item, event) => selectItem(item.id, event) : undefined} isEditing={isEditing} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">

@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Check, Images } from 'lucide-react';
+import { Images } from 'lucide-react';
 import type { Language } from '../types';
 import { seriesDates, type PhotoSeries } from '../utils/photoSeries';
 import { hasThumbnail } from '../utils/thumbnails';
 import { translations } from '../utils/translations';
 import { formatRoute } from '../utils/route';
 import { AddressLink } from './AddressLink';
+import { SelectMark } from './SelectMark';
 import './Documents.css';
 
 interface Props {
@@ -13,6 +14,8 @@ interface Props {
   onClick: (series: PhotoSeries, event: React.MouseEvent) => void;
   /** Given while photos are being selected: whether all, some or none of its photos are. */
   selected?: boolean | 'mixed';
+  /** Given where the mark is shown all the time. */
+  onStartSelecting?: (series: PhotoSeries, event: React.MouseEvent) => void;
   isEditing: boolean;
   language: Language;
   aspect: number;
@@ -20,7 +23,7 @@ interface Props {
 }
 
 /** A photo series as one item of the gallery: a stack of prints, like a document with several pages. */
-export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, isEditing, language, aspect, onAspect }) => {
+export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, onStartSelecting, isEditing, language, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const { cover, photos, name } = series;
@@ -44,7 +47,7 @@ export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, isEditi
             if (event.currentTarget.src !== fullImage) event.currentTarget.src = fullImage;
           }}
           className={loaded ? 'is-loaded' : ''} />
-        {selected !== undefined && <span aria-hidden="true" className="rk-check">{selected === true ? <Check size={16} strokeWidth={3} /> : selected === 'mixed' && <span className="h-0.5 w-3 bg-ink" />}</span>}
+        <SelectMark selected={selected} onStart={onStartSelecting && (event => onStartSelecting(series, event))} language={language} />
         <span className="rk-badges">
           <span className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold leading-none tabular-nums text-ink"><Images size={12} aria-hidden="true" />{photos.length}</span>
         </span>
