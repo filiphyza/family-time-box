@@ -6,13 +6,15 @@ import { hasThumbnail } from '../utils/thumbnails';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { formatRoute } from '../utils/route';
 import { AddressLink } from './AddressLink';
-import { Check, Loader2, Sparkles } from 'lucide-react';
+import { Loader2, Sparkles } from 'lucide-react';
+import { SelectMark } from './SelectMark';
 import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
 
 interface PhotoCardProps {
   photo: Photo;
   onClick: (photo: Photo, event: React.MouseEvent) => void;
   selected?: boolean; // given while photos are being selected
+  onStartSelecting?: (photo: Photo, event: React.MouseEvent) => void; // given where the mark is shown all the time
   isEditing: boolean;
   language: Language;
   people: string[]; // as shown: with years
@@ -23,7 +25,7 @@ interface PhotoCardProps {
 }
 
 /** One print in the justified PhotoGrid (Rieky v2): uncropped, captioned only when there is something to say. */
-export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, isEditing, language, people, showPlace, aspect, onAspect }) => {
+export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, onStartSelecting, isEditing, language, people, showPlace, aspect, onAspect }) => {
   const t = translations[language];
   const [loaded, setLoaded] = useState(false);
   const isRestoring = useAiRequests().isRunning(aiTarget('restore', photo.id));
@@ -57,7 +59,7 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
           alt={photo.description || "Family Photo"}
           className={`${loaded ? 'is-loaded' : ''} ${isRestoring ? 'is-busy' : ''}`}
         />
-        {selected !== undefined && <span aria-hidden="true" className="rk-check">{selected && <Check size={16} strokeWidth={3} />}</span>}
+        <SelectMark selected={selected} onStart={onStartSelecting && (event => onStartSelecting(photo, event))} language={language} />
         <span className="rk-badges">
           {hasAiSuggestions(photo) && <AiSuggestionBadge language={language} compact />}
           {isRestoring && (
