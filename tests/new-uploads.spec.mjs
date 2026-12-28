@@ -70,3 +70,64 @@ test('searching leaves the new photos and finds photos by file name', async ({ p
   await page.getByRole('searchbox').fill('');
   await expect(page.getByText(`/ ${DATED + 2}`)).toBeVisible();
 });
+
+const query = page => new URL(page.url()).search;
+const UPLOAD = /^\?page=photos&edit&uploaded=[0-9a-z]+-[0-9a-z]+$/;
+
+test('new uploads have an address: a reload, a new tab, an opened photo and Back keep them', async ({ page, context }) => {
+  await openArchive(page);
+  await upload(page, ['img901.png', 'img902.png']);
+  await expect.poll(() => query(page)).toMatch(UPLOAD);
+  const address = query(page);
+  await page.reload();
+  await expect(page.getByText('Newly uploaded photos: 2')).toBeVisible();
+  await expect(cards(page)).toHaveCount(2);
+
+  // A photo opened from here moves among the new ones, also after a reload.
+  await cards(page).first().click();
+  await expect.poll(() => query(page)).toMatch(/^\?photo=[^&]+&edit&uploaded=/);
+  const first = query(page);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Delete photo' }).first()).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => query(page)).not.toBe(first);
+  await page.keyboard.press('ArrowRight'); // the second is the last one
+  await page.waitForTimeout(600);
+  expect(query(page)).toMatch(/&uploaded=/);
+  await page.goBack();
+  await expect.poll(() => query(page)).toBe(address);
+  await expect(cards(page)).toHaveCount(2);
+
+  const other = await context.newPage();
+  await other.goto(`/${address}`);
+  await expect(other.getByText('Newly uploaded photos: 2')).toBeVisible();
+  await other.close();
+
+  await showAll(page).click();
+  await expect.poll(() => query(page)).toBe('');
+  await expect(page.getByText(`/ ${DATED + 2}`)).toBeVisible();
+});
+
+test('the address of an earlier upload still shows that one', async ({ page }) => {
+  await openArchive(page);
+  await upload(page, ['img901.png', 'img902.png']);
+  await expect.poll(() => query(page)).toMatch(UPLOAD);
+  const earlier = query(page);
+  await upload(page, ['img903.png']);
+  await expect(page.getByText('Newly uploaded photos: 1')).toBeVisible();
+  await expect.poll(() => query(page)).not.toBe(earlier);
+  expect(query(page)).toMatch(UPLOAD);
+  await page.goto(`/${earlier}`);
+  await expect(page.getByText('Newly uploaded photos: 2')).toBeVisible();
+  await expect(cards(page)).toHaveCount(2);
+});
+
+test('an upload that is no longer there is said, and all photos are shown', async ({ page }) => {
+  await openArchive(page);
+  for (const code of ['zzz-zzz', 'nonsense']) {
+    await page.goto(`/?page=photos&edit&uploaded=${code}`);
+    await expect(page.getByRole('status').filter({ hasText: 'no longer in the archive' }), code).toBeVisible();
+    await expect(showAll(page)).toHaveCount(0);
+    await expect.poll(() => query(page)).toBe('');
+  }
+});

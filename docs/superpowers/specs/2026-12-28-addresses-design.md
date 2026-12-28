@@ -15,6 +15,7 @@
 | `&chart=tree` / `fan` | on the tree; without it the reader's own last choice |
 | `&settings=general` / `people` / `history` / `storage` | Settings over the page |
 | `&q=text&people=…&places=…&from=1950&to=1960` | search and filters of the photos or documents page |
+| `?page=photos&uploaded=FROM-TO` | the photos of one upload: the times the first and the last were saved. The app opens this after an upload; searching or filtering leaves it |
 
 **Filter ids** (the user: option ids instead of values)
 - A person in the family tree: their tree id. Anyone else: `~` + a code made from the name.

@@ -23,7 +23,7 @@ import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations } from './utils/locations';
-import { filterIds, filtersFromIds, type FilterOptions } from './utils/filterIds';
+import { filterIds, filtersFromIds, uploadFromId, uploadId, type FilterOptions, type UploadTime } from './utils/filterIds';
 import { formatRoute, parseRoute, type Route, type SettingsTab } from './utils/route';
 import { clearAddress, useAddress } from './hooks/useAddress';
 import { AddressLink } from './components/AddressLink';
@@ -166,7 +166,7 @@ const App: React.FC = () => {
   const [photoSort, setPhotoSort] = useState<PhotoSort>(loadPhotoSort);
   // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
   // otherwise land after every dated photo, far below the screen.
-  const [newUploadIds, setNewUploadIds] = useState<ReadonlySet<string> | null>(null);
+  const [newUpload, setNewUpload] = useState<UploadTime | null>(null);
   // Selecting photos in the gallery, to change them together; null when not selecting.
   const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
   const [bulkIds, setBulkIds] = useState<string[] | null>(null); // the photos in the open dialog
@@ -228,7 +228,7 @@ const App: React.FC = () => {
           // Names, places and files of the archive before.
           openedArchive.current = opened;
           setMember(null);
-          setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUploadIds(null);
+          setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUpload(null);
           setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); setOpenSeriesId(null); setOpening(null);
         }
         if (problem) {
@@ -389,7 +389,7 @@ const App: React.FC = () => {
     setUploadSummary(null);
     const failures: string[] = [];
     let imported = 0;
-    const importedIds = new Set<string>();
+    let upload: UploadTime | null = null;
     setUploadProgress({ total: selectedFiles.length, completed: 0, saved: 0, failed: 0, currentFile: selectedFiles[0].name, phase: 'reading' });
     try {
       for (const [index, file] of selectedFiles.entries()) {
@@ -401,14 +401,14 @@ const App: React.FC = () => {
           stage = 'storage';
           setUploadProgress(current => current && ({ ...current, phase: 'saving' }));
           await new Promise<void>(resolve => setTimeout(resolve, 0));
-          const id = generateId();
+          const id = generateId(), uploadDate = Date.now();
           await storageService.savePhoto({
             id, originalUrl: prepared.dataUrl, fileName: prepared.fileName,
-            uploadDate: Date.now(), description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
+            uploadDate, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
             ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}),
           });
           imported++;
-          importedIds.add(id);
+          upload = { from: Math.min(upload?.from ?? uploadDate, uploadDate), to: Math.max(upload?.to ?? uploadDate, uploadDate) };
         } catch (error) {
           console.error('Photo import failed', file.name, error);
           const name = (error as { name?: string })?.name;
@@ -423,7 +423,7 @@ const App: React.FC = () => {
         setUploadProgress(current => current && ({ ...current, currentFile: '', phase: 'refreshing' }));
         // Filters set before the import would hide photos that have no details yet.
         setFilters(emptyFilters);
-        setNewUploadIds(importedIds);
+        setNewUpload(upload);
         setOpenSeriesId(null);
         await loadData();
         setViewMode('gallery');
@@ -795,12 +795,12 @@ const App: React.FC = () => {
   const familyPeople = useMemo(() => familyTree?.people || [], [familyTree]);
   const recognized = useRecognizedFaces({ photos, familyPeople, enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
 
-  const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
+  const newUploads = useMemo(() => newUpload ? photos.filter(({ uploadDate }) => uploadDate >= newUpload.from && uploadDate <= newUpload.to) : [], [photos, newUpload]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
   // Searching or filtering is about the whole archive, so it leaves the new uploads.
   // Chosen while a link is still waiting for its data: this counts, not what the link says about it.
   const chosenMeanwhile = (what: 'filters' | 'edit') => setLinkTo(current => current && { ...current, chosen: { ...current.chosen, [what]: true } });
-  const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUploadIds(null); setFilters(next); galleryPlace.current.scroll = 0; };
+  const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUpload(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
     texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
@@ -1039,7 +1039,7 @@ const App: React.FC = () => {
       add: documentPlace.adding && can.edit && !openDocument, edit: isEditing, filters: documentFilterIds,
     } : viewMode === 'tree' ? { page: 'tree', ...treePlace } : onUploadPage ? { page: 'upload' } : {
       page: 'photos', photo: selectedPhoto?.id, series: seriesShown, mode: selectedPhoto && (presenting ? 'play' : reviewing ? 'review' : undefined),
-      edit: isEditing, filters: photoFilterIds,
+      edit: isEditing, filters: photoFilterIds, uploaded: showingNewUploads && newUpload ? uploadId(newUpload) : undefined,
     }),
     settings: settingsTab ?? undefined,
   };
@@ -1055,13 +1055,13 @@ const App: React.FC = () => {
   useLayoutEffect(() => {
     if (!linkTo || !archiveOpen) return;
     const next: Route = { ...(linkTo.route || { page: 'photos', edit: true }) }, { chosen } = linkTo;
-    if (chosen?.filters) next.filters = next.page === 'documents' ? documentFilterIds : photoFilterIds;
+    if (chosen?.filters) { next.filters = next.page === 'documents' ? documentFilterIds : photoFilterIds; next.uploaded = newUpload ? uploadId(newUpload) : undefined; }
     if (chosen?.edit) next.edit = editingChosen;
     const view = VIEW_OF_PAGE[next.page];
     if (view !== viewMode) { setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); setViewMode(view); }
     // What it needs may still be loading, or could not be read; the page then says so, and "Try again" comes back here.
     const documentsReady = !documents.loading && !documents.loadError;
-    if (next.page === 'photos' && photoLoadError && (next.photo || next.series || next.filters)) return;
+    if (next.page === 'photos' && photoLoadError && (next.photo || next.series || next.filters || next.uploaded)) return;
     if (next.page === 'documents' && !documentsReady && (next.document || next.filters)) return;
     const people = next.filters?.people || [], inDocuments = people.some(id => id.startsWith('~'));
     if (inDocuments && documents.loading) return;
@@ -1087,6 +1087,10 @@ const App: React.FC = () => {
       const seriesThere = !next.series || collectSeries(photos).some(series => series.id === next.series);
       if (!seriesThere) problem = 'gone';
       setOpenSeriesId(seriesThere && next.series || null);
+      const upload = next.uploaded ? uploadFromId(next.uploaded) : null;
+      const uploadThere = upload && photos.some(({ uploadDate }) => uploadDate >= upload.from && uploadDate <= upload.to);
+      if (next.uploaded && !uploadThere) problem = 'gone';
+      setNewUpload(uploadThere ? upload : null);
       if (!next.photo) setSelectedPhoto(null);
       else setOpening(next);
     } else setSelectedPhoto(null);
@@ -1324,7 +1328,7 @@ const App: React.FC = () => {
             {showingNewUploads && (
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded border border-hairline bg-vellum px-4 py-2.5 text-sm text-ink">
                 <span>{t.newUploads}: <span className="tabular-nums">{newUploads.length}</span></span>
-                <button type="button" onClick={() => { setNewUploadIds(null); window.scrollTo(0, 0); }} className="min-h-[44px] rounded border border-edge bg-paper px-4 font-semibold hover:border-ink-soft sm:min-h-[36px]">{t.showAllPhotos}</button>
+                <button type="button" onClick={() => { chosenMeanwhile('filters'); setNewUpload(null); window.scrollTo(0, 0); }} className="min-h-[44px] rounded border border-edge bg-paper px-4 font-semibold hover:border-ink-soft sm:min-h-[36px]">{t.showAllPhotos}</button>
               </div>
             )}
             {/* Gallery Grid: a skeleton while the archive loads, then the prints */}
@@ -1344,7 +1348,7 @@ const App: React.FC = () => {
                 {openSeries && <PhotoGallery key={`${openSeries.id}${JSON.stringify([filters, photoSort])}`} photos={shownPhotos} {...galleryProps} />}
                 {/* Stays behind an open series, so that coming back finds it as it was. */}
                 <div hidden={Boolean(openSeries)}>
-                  <PhotoGallery key={`${showingNewUploads}${JSON.stringify([filters, photoSort])}`} photos={filteredPhotos} onSeriesClick={groupSeries ? handleSeriesClick : undefined} {...galleryProps} />
+                  <PhotoGallery key={JSON.stringify([showingNewUploads && newUpload, filters, photoSort])} photos={filteredPhotos} onSeriesClick={groupSeries ? handleSeriesClick : undefined} {...galleryProps} />
                 </div>
               </SeriesDrag>
             )}

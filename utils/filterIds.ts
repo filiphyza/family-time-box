@@ -28,6 +28,14 @@ export const shortId = (text: string): string => {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 };
 
+/** The photos of one upload have nothing in common but the time it took: from the first to the last one saved. */
+export interface UploadTime { from: number; to: number }
+export const uploadId = ({ from, to }: UploadTime): string => `${from.toString(36)}-${to.toString(36)}`;
+export const uploadFromId = (id: string): UploadTime | null => {
+  const [, from, to] = /^([0-9a-z]{1,9})-([0-9a-z]{1,9})$/.exec(id) || [];
+  return from ? { from: parseInt(from, 36), to: parseInt(to, 36) } : null;
+};
+
 const personId = (key: string) => key.startsWith('id:') ? key.slice(3) : `~${shortId(key)}`;
 const placeId = (place: string) => shortId(locationKey(place));
 const YEAR = /^\d{4}$/;

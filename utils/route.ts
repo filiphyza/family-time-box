@@ -17,6 +17,8 @@ export interface Route {
   chart?: 'tree' | 'fan';
   settings?: SettingsTab;
   filters?: FilterIds;
+  /** Only the photos of one upload; see uploadId. */
+  uploaded?: string;
 }
 
 const PAGES = ['photos', 'documents', 'tree', 'upload'] as const;
@@ -34,13 +36,15 @@ export const parseRoute = (search: string): Route | null => {
   const year = (name: string) => YEAR.test(params.get(name) || '') ? params.get(name)! : '';
   const filters: FilterIds = { q: params.get('q') || '', people: list('people'), places: list('places'), from: year('from'), to: year('to') };
   const filtered = Boolean(filters.q || filters.people.length || filters.places.length || filters.from || filters.to);
-  if (!named && !photo && !series && !document && !person && !settings && !filtered) return null;
+  const uploaded = id('uploaded');
+  if (!named && !photo && !series && !document && !person && !settings && !filtered && !uploaded) return null;
 
   const page = photo || series ? 'photos' : document ? 'documents' : person ? 'tree' : named || 'photos';
   const route: Route = { page };
   if (settings) route.settings = settings;
   if (filtered && (page === 'photos' || page === 'documents')) route.filters = filters;
   if (page === 'photos') {
+    if (uploaded) route.uploaded = uploaded;
     if (series) route.series = series;
     if (photo) { route.photo = photo; route.mode = params.has('play') ? 'play' : params.has('review') ? 'review' : undefined; }
   } else if (page === 'documents') {
@@ -59,7 +63,7 @@ const encode = (value: string) => encodeURIComponent(value).replace(/%20/g, '+')
 
 /** The query of an address, with its "?". */
 export const formatRoute = (route: Route): string => {
-  const { page, photo, series, document, p, person, edit, mode, add, chart, settings, filters } = route;
+  const { page, photo, series, document, p, person, edit, mode, add, chart, settings, filters, uploaded } = route;
   const parts: string[] = [];
   const put = (name: string, value?: string) => { if (value) parts.push(`${name}=${encode(value)}`); };
   if (!photo && !series && !document && !person) put('page', page);
@@ -69,6 +73,7 @@ export const formatRoute = (route: Route): string => {
   if (mode && photo) parts.push(mode);
   else if (edit) parts.push('edit');
   if (page === 'tree') put('chart', chart);
+  if (page === 'photos') put('uploaded', uploaded);
   if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); }
   put('settings', settings);
   return `?${parts.join('&')}`;
