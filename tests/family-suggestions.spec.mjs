@@ -307,6 +307,24 @@ test.describe('an editor', () => {
     await expect.poll(() => records.suggestions.m.status).toBe('confirmed');
   });
 
+  test('confirms a person on a photo that has people already', async ({ page }) => {
+    const data = archive({ photos: { one: photo('one', { description: 'Garden', people: ['Father Novák'], personIds: ['father'] }) }, suggestions: { s: suggestion('s', { field: 'person', value: 'Uncle Novák', personId: 'uncle' }) } });
+    const { records } = await openCloudApp(page, { ...EDITOR, data });
+    await review(page);
+    await row(page, 'Uncle Novák').getByRole('button', { name: /^Confirm/ }).click();
+    await expect.poll(() => records.suggestions.s.status).toBe('confirmed');
+    expect(records.photos.one).toMatchObject({ people: ['Father Novák', 'Uncle Novák'], personIds: ['father', 'uncle'] });
+  });
+
+  test('confirms the first person on a photo that was uploaded without people', async ({ page }) => {
+    const data = archive({ photos: { one: photo('one', { description: 'Garden', people: [] }) }, suggestions: { s: suggestion('s', { field: 'person', value: 'Uncle Novák', personId: 'uncle' }) } });
+    const { records } = await openCloudApp(page, { ...EDITOR, data });
+    await review(page);
+    await row(page, 'Uncle Novák').getByRole('button', { name: /^Confirm/ }).click();
+    await expect.poll(() => records.suggestions.s.status).toBe('confirmed');
+    expect(records.photos.one).toMatchObject({ people: ['Uncle Novák'], personIds: ['uncle'] });
+  });
+
   test('confirms one for a person: the photos follow the new name', async ({ page }) => {
     const data = archive({ photos: { one: photo('one', { description: 'Garden', people: ['Uncle Novák'], personIds: ['uncle'] }) }, suggestions: { s: suggestion('s', { kind: 'person', targetId: 'uncle', field: 'name', value: 'Karol Novák' }) } });
     const { records } = await openCloudApp(page, { ...EDITOR, data });
