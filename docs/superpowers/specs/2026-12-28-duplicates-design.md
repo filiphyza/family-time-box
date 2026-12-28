@@ -102,13 +102,13 @@ These four are entered details, so they are signed and in the change history; it
 
 Measured on previews of the live archive, which for 4 of the 36 pictures include an enhanced version; these have to be measured again: 38 true pairs (one picture is there three times), and the 60 most similar pairs that are not duplicates.
 
-1. **Shortlist.** The 16x16 grey picture that the scene fingerprint already contains, compared in all four rotations. The best rotation is applied before lining up, which handles only cropping and stretching, and to the positions of faces. The true copy is among the 5 most similar photos for 35 of 38 pairs. The other 3 differ in cropping or frame, so a second way in is needed: the scene fingerprint or the face signatures, both already stored. Neither is measured yet.
+1. **Shortlist.** A grey copy of each original, 64 pixels at its longest side, kept beside the scene fingerprint. Copies are compared at 16x16, in all four rotations, the whole of one picture also with parts of the other (85 % of the width, the height or both), because the scans that are missed otherwise differ in cropping. A photo's 3 most similar ones with at least 0.70 go on: about 2,400 pairs in the whole archive, 36 of the 38 true ones among them. The fingerprint's own 16x16 picture alone found 35 in the first 5. The best rotation is applied before lining up, which handles only cropping and stretching, and to the positions of faces.
 2. **Lining up** with `alignImages` (`utils/imageAlignment.ts`), both ways round. It scores 37 of the 38 at 0.57 or more. The highest pair that is *not* a duplicate scores 0.85, so no limit separates them: the score only decides what is shown, and in what order.
-3. **Shown from 0.55.**
+3. **Shown from 0.55.** From a random sample of 400 other pairs, about 60 wrong ones will be shown beside the 36 true ones.
 
-Lining up takes about 0.9 s for a pair, both ways. The whole archive therefore needs a cheap first pass and must be able to stop and go on; new photos are checked first. It runs in a worker and never while the user waits for something.
+Lining up takes about 0.9 s for a pair, both ways. The whole archive therefore takes about half an hour once, in the background, and must be able to stop and go on; new photos are checked first. It runs in a worker and never while the user waits for something.
 
-**Scans that break off:** a band across the full width or height at an edge, at least 5 % of the picture, in which all pixels are exactly the same. Checked on the full-size picture at upload, before it is compressed; for photos from the connector in the background check, allowing for the slight noise of JPEG. Tried on all 1,855 TIFFs on the owner's disk: it finds the 7 known broken-off scans and 3 that nobody had noted, all black at the bottom and at least 9 % of the height, and marks nothing else.
+**Scans that break off:** a band across the full width or height at an edge, at least 5 % of the picture, in which all pixels are exactly the same. Checked on the full-size picture at upload, before it is compressed; for JPEGs and photos from the connector in the background check, where only black counts, as JPEG adds slight noise and white paper can be perfectly even. Tried on all 1,855 TIFFs on the owner's disk: it finds the 7 known broken-off scans and 3 that nobody had noted, all black at the bottom and at least 9 % of the height, and marks nothing else.
 
 ## Done when
 
@@ -125,4 +125,4 @@ Lining up takes about 0.9 s for a pair, both ways. The whole archive therefore n
 - Relatives do not see other scans on screen, though their browser receives the links.
 - "Make it a photo of its own" gives the new photo the present details of the joined one, since those from before exist only in the history. It is then marked as a separate shot.
 - Mirrored duplicates are not looked for: the archive has none.
-- Names of functions and files, the wording, and the second way into the shortlist are open, as long as the numbers above are met.
+- Names of functions and files and the wording are open.
