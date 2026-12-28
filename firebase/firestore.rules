@@ -52,10 +52,14 @@ service cloud.firestore {
     }
 
     match /photos/{photoId} {
+      // Which scans the photo has, and which photos were joined into it. Everyone keeps them, only the owner changes them.
+      function scanFields() { return ['otherScans', 'mergedIds']; }
       allow read: if isMember();
-      allow create: if isEditor() && signed() && withoutNewNotes();
+      allow create: if isEditor() && signed() && withoutNewNotes()
+        && (!request.resource.data.keys().hasAny(scanFields()) || isOwner());
       allow update: if isEditor() && signed() && withoutNewNotes()
-        && (request.resource.data.get('originalUrl', '') == resource.data.get('originalUrl', '') || isOwner());
+        && (request.resource.data.get('originalUrl', '') == resource.data.get('originalUrl', '') || isOwner())
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(scanFields()) || isOwner());
       allow delete: if isOwner() && marked();
     }
 

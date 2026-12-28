@@ -11,6 +11,9 @@ const PNG = { contentType: 'image/png' }, IMAGE = new Uint8Array([1, 2, 3]);
 const signed = (me: string) => ({ changedBy: me, changedVia: 'app' });
 const member = (role: string, extra = {}) => ({ role, personId: `person-${role}`, addedAt: 1, ...extra });
 
+/** Two other scans of a print, as utils/joinPhotos.ts writes them. */
+const SCANS = [{ id: 's1', originalUrl: 'scan-1', fileName: 'a.tif', width: 8, height: 6, restoredUrl: 'scan-1-restored', restoredFrame: { x: 0, y: 0, width: 100, height: 100 } }, { id: 's2', originalUrl: 'scan-2', fileName: 'b.tif', width: 8, height: 6, needsRescan: true }];
+
 /** Everything below is there before each attempt. `marked` records are about to be deleted by the one who tries. */
 const seedRecords = (me: string): Record<string, object> => {
   const old = { changedBy: 'someone@example.com', changedVia: 'app' }, marked = { ...old, deletingBy: me };
@@ -20,7 +23,7 @@ const seedRecords = (me: string): Record<string, object> => {
     'members/owner@example.com': member('owner'), 'members/editor@example.com': member('editor'), 'members/relative@example.com': member('relative'),
     'members/other@example.com': member('relative', old), 'members/leaving@example.com': member('editor', marked),
     'members/owner2@example.com': member('owner', marked),
-    'photos/p': { id: 'p', date: '1950', originalUrl: 'one', ...old }, 'photos/marked': { id: 'marked', originalUrl: 'one', ...marked },
+    'photos/p': { id: 'p', date: '1950', originalUrl: 'one', ...old }, 'photos/joined': { id: 'joined', date: '1950', originalUrl: 'one', people: ['A'], otherScans: SCANS, mergedIds: ['x', 'y'], ...old }, 'photos/marked': { id: 'marked', originalUrl: 'one', ...marked },
     'photoNotes/p': { notes: 'Album', ...old }, 'photoNotes/marked': { notes: 'Album', ...marked }, 'documentNotes/d': { notes: 'Attic', ...old }, 'photos/unmoved': { id: 'unmoved', originalUrl: 'one', notes: 'Album', ...old },
     'photoIndexes/p': { a: 1 }, 'documents/d': { id: 'd', name: 'Letter', pages: [{ id: '1' }, { id: '2' }], ...old }, 'documents/marked': { id: 'marked', pages: [], ...marked },
     'archive/familyTree': { rootId: 'a', people: [{ id: 'a' }, { id: 'b' }], families: [], ...old },
@@ -30,7 +33,7 @@ const seedRecords = (me: string): Record<string, object> => {
     'history/photo': entry('photo'), 'history/member': entry('member'), 'history/settings': entry('settings'),
   };
 };
-const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail', 'documents/d/1_original_x', 'documents/d/original_x', 'documents/d/restored_x'];
+const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail', 'photos/p/original-scan-1', 'photos/p/original-scan-1-restored', 'documents/d/1_original_x', 'documents/d/original_x', 'documents/d/restored_x'];
 
 type Attempt = (db: Firestore, me: string, files: FirebaseStorage, role: string) => Promise<unknown>;
 type Answer = 'yes' | 'no';
@@ -81,6 +84,27 @@ describe.skipIf(!emulated)('security rules', () => {
     row('change a photo without a signature', nobody, db => updateDoc(doc(db, 'photos/p'), { date: '1951' }));
     row('change a photo in someone else\'s name', nobody, db => updateDoc(doc(db, 'photos/p'), { date: '1951', ...signed('other@example.com') }));
     row('replace the original of a photo', ownerOnly, (db, me) => updateDoc(doc(db, 'photos/p'), { originalUrl: 'two', ...signed(me) }));
+    const changed = (path: string, fields: object): Attempt => (db, me) => updateDoc(doc(db, path), { ...fields, ...signed(me) });
+    row('add another scan to a photo', ownerOnly, changed('photos/p', { otherScans: SCANS }));
+    row('add another scan to those that are there', ownerOnly, changed('photos/joined', { otherScans: [...SCANS, { ...SCANS[0], id: 's3' }] }));
+    row('take a scan out', ownerOnly, changed('photos/joined', { otherScans: [SCANS[0]] }));
+    row('take all scans out', ownerOnly, changed('photos/joined', { otherScans: deleteField() }));
+    row('change a scan, as many as before', ownerOnly, changed('photos/joined', { otherScans: [SCANS[0], { ...SCANS[1], originalUrl: 'other' }] }));
+    row('change a detail of a scan', ownerOnly, changed('photos/joined', { otherScans: [{ ...SCANS[0], restoredFrame: { x: 1, y: 0, width: 100, height: 100 } }, SCANS[1]] }));
+    row('put the scans in another order', ownerOnly, changed('photos/joined', { otherScans: [...SCANS].reverse() }));
+    row('say that a photo was joined into another', ownerOnly, changed('photos/p', { mergedIds: ['x'] }));
+    row('change what was joined', ownerOnly, changed('photos/joined', { mergedIds: ['x', 'z'] }));
+    row('forget what was joined', ownerOnly, changed('photos/joined', { mergedIds: ['x'] }));
+    row('forget everything that was joined', ownerOnly, changed('photos/joined', { mergedIds: deleteField() }));
+    row('add a photo with several scans', ownerOnly, (db, me) => setDoc(doc(db, 'photos/new'), { id: 'new', originalUrl: 'x', otherScans: SCANS, ...signed(me) }));
+    row('add a photo that others were joined into', ownerOnly, (db, me) => setDoc(doc(db, 'photos/new'), { id: 'new', originalUrl: 'x', mergedIds: ['x'], ...signed(me) }));
+    row('change another detail of a photo with several scans', editors, changed('photos/joined', { date: '1951', people: ['A', 'B'] }));
+    row('save a whole photo with its scans as they are', editors, (db, me) => setDoc(doc(db, 'photos/joined'), { id: 'joined', date: '1951', originalUrl: 'one', people: ['A'], otherScans: SCANS, mergedIds: ['x', 'y'], ...signed(me) }));
+    row('save a whole photo without its scans', ownerOnly, (db, me) => setDoc(doc(db, 'photos/joined'), { id: 'joined', date: '1951', originalUrl: 'one', people: ['A'], ...signed(me) }));
+    row('mark a photo for rescanning', editors, changed('photos/p', { needsRescan: true }));
+    row('mark a photo with several scans for rescanning', editors, changed('photos/joined', { needsRescan: false }));
+    row('call two photos separate shots', editors, changed('photos/p', { separateFrom: ['q'] }));
+    row('call a photo with several scans a separate shot', editors, changed('photos/joined', { separateFrom: ['q'] }));
     row('add a document', editors, (db, me) => setDoc(doc(db, 'documents/new'), { id: 'new', pages: [], ...signed(me) }));
     row('change a document', editors, (db, me) => updateDoc(doc(db, 'documents/d'), { name: 'Card', ...signed(me) }));
     row('change a document without a signature', nobody, db => updateDoc(doc(db, 'documents/d'), { name: 'Card' }));
@@ -193,6 +217,10 @@ describe.skipIf(!emulated)('security rules', () => {
     row('add a photo original', editors, put('photos/NEW/original'));
     row('add a page original', editors, put('documents/d/NEW_original_x'));
     row('overwrite a photo original', ownerOnly, put('photos/p/original'));
+    row('overwrite another scan', ownerOnly, put('photos/p/original-scan-1'));
+    row('overwrite the enhanced version of another scan', ownerOnly, put('photos/p/original-scan-1-restored'));
+    row('delete another scan', ownerOnly, remove('photos/p/original-scan-gone'));
+    row('delete the enhanced version of another scan', ownerOnly, remove('photos/p/original-scan-gone-restored'));
     row('overwrite a page original', ownerOnly, put('documents/d/1_original_x'));
     row('overwrite the original of a turned page', ownerOnly, put('documents/d/original_x'));
     row('delete the original of a turned page', ownerOnly, remove('documents/d/original_gone'));

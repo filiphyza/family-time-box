@@ -1,5 +1,5 @@
 
-import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
+import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, ScanMatch, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
 import { turnPositions } from '../utils/restoredFrame';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
@@ -25,7 +25,9 @@ import { permissionsOf, type Member } from '../utils/roles';
 import { PHOTO_NOTES, withNotes } from '../utils/privateNotes';
 import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, indexesOf, putScanIndex, withIndexes, withoutIndexes, type PhotoIndexes, type ScanIndex } from '../utils/photoIndexes';
-import { getStorage, ref, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
+import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
+import type { JoinChoices } from '../utils/joinPhotos';
+import type { NewScan, ScanTurn } from './scanStorage';
 
 
 /** Until a language is chosen: Slovak where the browser is in Slovak or Czech, otherwise English. */
@@ -43,7 +45,7 @@ const TREE_SUGGESTIONS_FILENAME = 'ancestry_tree_suggestions.json';
 export type SaveProgress = (long: boolean) => void;
 
 
-interface StorageAdapter {
+export interface StorageAdapter {
   loadFamilyTree(): Promise<FamilyTreeData>;
   // Pending family-tree suggestions are stored apart from the tree, so saving the tree never drops them.
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
@@ -83,8 +85,15 @@ interface StorageAdapter {
   /**
    * Changes the photo as it is stored now, not as this page knows it. New images get names of their own, so
    * nothing is replaced before the record is. Fails, without writing later, when the archive cannot be reached.
+   * `resetIndexes`: another scan is shown from now on, so search data is emptied in the same step.
    */
-  saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]>;
+  saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes?: boolean): Promise<PhotoChange[]>;
+  /** Copies the pictures into the photo's own files and returns their stored addresses. Changes no record. */
+  storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
+  /** An address the page can show, for a stored one. */
+  scanAddress(stored: string): Promise<string>;
+  /** The internal notes are a record of their own, so `saveResult` cannot change them. */
+  readonly notesApart?: boolean;
   /** Left out where changeTree takes care of the photos. */
   /** Changes who is on these photos as they are stored now; those that were deleted are left out. */
   savePhotoPeople?(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void>;
@@ -97,6 +106,12 @@ export type ArchiveProblem = 'settings' | 'cloud' | 'reload';
 
 /** The archive that is open now is not the one the work belongs to. Nothing was written. */
 export class ArchiveNotOpenError extends Error {}
+
+/** A photo is stored differently than the page shows it, or it is gone. */
+export class PhotoChangedElsewhere extends Error {}
+
+/** A scan with its enhanced version. */
+export type ScanPictures = { originalUrl: string; restoredUrl?: string };
 
 /** Gets the photo as it is stored now, or undefined, and the new images as stored. Returns what it should become, or throws to change nothing. */
 export type PhotoResultDecision = (stored: Photo | undefined, images: Partial<Photo>) => Photo;
@@ -113,12 +128,25 @@ export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<s
   return `data:${mimeType};base64,${data}`;
 };
 
+/** Joining and changing scans is rare and only for the owner, so its code is loaded when it is first needed. */
+const loadScanStorage = loadOnDemand(() => import('./scanStorage'));
+
 // --- Helper for Base64 <-> Blob ---
 
 const base64ToBlob = async (base64: string): Promise<Blob> => {
   const response = await fetch(base64);
   return response.blob();
 };
+
+/** The picture at an address the page can show. Fails rather than returning something that is no complete picture. */
+export const readPicture = async (url: string): Promise<Blob> => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('A picture could not be read.');
+  const blob = await response.blob();
+  if (!blob.size) throw new Error('A picture is empty.');
+  return blob;
+};
+const extensionOf = (blob: Blob): string => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png';
 
 const blobToBase64 = (blob: Blob): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -270,7 +298,12 @@ class FileSystemAdapter implements StorageAdapter {
 
     // Hydrate blobs
     // The DB stores 'images/id_original.png'. We need to convert that to a Blob URL for the session.
-    const hydratedPhotos = await Promise.all(photos.map(async (p) => {
+    const hydratedPhotos = await Promise.all(photos.map(photo => this.withSessionImages(photo)));
+
+    return hydratedPhotos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
+  }
+
+  private async withSessionImages(p: Photo): Promise<Photo> {
         const copy = { ...p };
         try {
             if (p.originalUrl && !p.originalUrl.startsWith('data:') && !p.originalUrl.startsWith('blob:')) {
@@ -279,6 +312,7 @@ class FileSystemAdapter implements StorageAdapter {
                     const imgHandle = await this.imagesHandle.getFileHandle(filename);
                     const imgFile = await imgHandle.getFile();
                     copy.originalUrl = URL.createObjectURL(imgFile);
+                    storedAddresses.set(copy.originalUrl, p.originalUrl);
                 }
             }
             if (p.restoredUrl && !p.restoredUrl.startsWith('data:') && !p.restoredUrl.startsWith('blob:')) {
@@ -303,15 +337,14 @@ class FileSystemAdapter implements StorageAdapter {
             }
         }
         return copy;
-    }));
-
-    return hydratedPhotos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
   }
 
   async loadPhoto(known: Photo): Promise<Photo | null> {
     const photos = await this.file('photos').list<Photo>();
     const record = photos.find(item => item.id === known.id);
     if (!record) return null;
+    // Another tab may have changed which pictures the photo shows.
+    if ((record.originalRevision || 'legacy-v1') !== (known.originalRevision || 'legacy-v1') || (record.restoredUrl || '') !== storedAddress(known.restoredUrl)) return this.withSessionImages(record);
     // Images are session URLs here; keep them, with everything that describes them.
     const result: Record<string, any> = { ...record };
     for (const field of ['originalUrl', 'originalRevision', 'restoredUrl', 'restoredFrame', 'thumbnailUrl', 'thumbnailSource', 'faceRecognition', 'similarityIndex', 'duplicateCheck'] as const) {
@@ -379,7 +412,10 @@ class FileSystemAdapter implements StorageAdapter {
         if (!changes.length) return;
         currentPhotos[stored] = applyPhotoChanges(currentPhotos[stored], changes);
       } else {
-        if (photo.originalUrl) photoToSave.originalUrl = await saveImageFile(photo.originalUrl, 'original');
+        if (photo.originalUrl) {
+          photoToSave.originalUrl = await saveImageFile(photo.originalUrl, 'original');
+          storedAddresses.set(photo.originalUrl, photoToSave.originalUrl);
+        }
         if (photo.restoredUrl) {
           photoToSave.restoredUrl = await saveImageFile(photo.restoredUrl, 'restored');
           storedAddresses.set(photo.restoredUrl, photoToSave.restoredUrl);
@@ -396,18 +432,38 @@ class FileSystemAdapter implements StorageAdapter {
       await file.write(currentPhotos);
   }
 
-  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+  async storeScan(photoId: string, { originalUrl, restoredUrl }: ScanPictures): Promise<ScanPictures> {
+    const copy = async (address: string, name: string) => {
+      const url = await this.scanAddress(address);
+      const blob = await readPicture(url).finally(() => { if (url !== address) URL.revokeObjectURL(url); });
+      const filename = `${photoId}_${name}_${crypto.randomUUID()}.${extensionOf(blob)}`;
+      await writeFile(await this.imagesHandle!.getFileHandle(filename, { create: true }), blob);
+      return `images/${filename}`;
+    };
+    return { originalUrl: await copy(originalUrl, 'original'), ...(restoredUrl ? { restoredUrl: await copy(restoredUrl, 'restored') } : {}) };
+  }
+
+  async scanAddress(stored: string): Promise<string> {
+    if (!stored.startsWith('images/')) return stored; // the page has it already
+    if (!this.imagesHandle) throw new Error('FileSystem not initialized');
+    const url = URL.createObjectURL(await (await this.imagesHandle.getFileHandle(stored.split('/').pop()!)).getFile());
+    storedAddresses.set(url, stored);
+    return url;
+  }
+
+  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes = false): Promise<PhotoChange[]> {
     const file = this.file('photos');
     const stored = { ...images };
     for (const [field, name] of [['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']] as const) if (images[field]) {
       const blob = await base64ToBlob(images[field]!);
-      const filename = `${id}_${name}_${crypto.randomUUID()}.${({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png'}`;
+      const filename = `${id}_${name}_${crypto.randomUUID()}.${extensionOf(blob)}`;
       await writeFile(await this.imagesHandle!.getFileHandle(filename, { create: true }), blob);
       stored[field] = `images/${filename}`;
     }
     const photos = await file.list<Photo>();
     const position = photos.findIndex(photo => photo.id === id);
-    const changes = photoChanges(photos[position], decide(photos[position], stored));
+    const next = decide(photos[position], stored);
+    const changes = photoChanges(photos[position], resetIndexes ? withoutIndexes(next) as Photo : next);
     if (changes.length) {
       photos[position] = applyPhotoChanges(photos[position], changes);
       await file.write(photos);
@@ -725,6 +781,7 @@ class CloudStorageAdapter implements StorageAdapter {
         const storageRef = ref(this.storage, `photos/${photo.id}/original${revision}`);
         await uploadString(storageRef, photo.originalUrl, 'data_url');
         photoToSave.originalUrl = await getDownloadURL(storageRef);
+        storedAddresses.set(photo.originalUrl, photoToSave.originalUrl);
       }
 
       // 2. Handle Restored URL (if it's base64)
@@ -782,8 +839,28 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
+  readonly notesApart = true;
+  async scanAddress(stored: string): Promise<string> { return stored; }
+
+  async storeScan(photoId: string, { originalUrl, restoredUrl }: ScanPictures): Promise<ScanPictures> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    const name = `photos/${photoId}/original-scan-${crypto.randomUUID()}`, uploaded: ReturnType<typeof ref>[] = [];
+    const copy = async (address: string, path: string) => {
+      const blob = await readPicture(address), file = ref(this.storage, path);
+      uploaded.push(file);
+      await uploadBytes(file, new Uint8Array(await blob.arrayBuffer()), { contentType: blob.type });
+      return getDownloadURL(file);
+    };
+    try { return { originalUrl: await copy(originalUrl, name), ...(restoredUrl ? { restoredUrl: await copy(restoredUrl, `${name}-restored`) } : {}) }; }
+    catch (error) {
+      // No record names them yet. What cannot be removed now goes with the nightly clean-up.
+      await Promise.all(uploaded.map(file => deleteObject(file).catch(() => {})));
+      throw error;
+    }
+  }
+
   /** The transaction reads from the server and commits only if the record is still the same; offline it fails and nothing is queued. */
-  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision): Promise<PhotoChange[]> {
+  async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes = false): Promise<PhotoChange[]> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     const stored = { ...images };
     const uploaded: ReturnType<typeof ref>[] = [];
@@ -797,12 +874,13 @@ class CloudStorageAdapter implements StorageAdapter {
       const reference = doc(this.db, 'photos', id);
       const changes = await runTransaction(this.db, async transaction => {
         const before = unsigned((await transaction.get(reference)).data()) as Photo | undefined;
-        const after = decide(before, stored), changes = photoChanges(before!, after);
+        const decided = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
         for (const change of changes) {
           // A list was read in this transaction, so it can be written whole.
           const value = 'added' in change ? after[change.path[0] as keyof Photo] : change.value;
           transaction.update(reference, new FieldPath(...change.path), value === undefined ? deleteField() : value, ...Object.entries(signature()).flat());
         }
+        if (resetIndexes) transaction.set(doc(this.db, PHOTO_INDEX_COLLECTION, id), { updatedAt: serverTimestamp() });
         return changes;
       });
       if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
@@ -905,6 +983,8 @@ class UnopenedArchive implements StorageAdapter {
   savePhotoSimilarity = this.fail;
   saveDuplicateCheck = this.fail;
   saveResult = this.fail;
+  storeScan = this.fail;
+  scanAddress = this.fail;
   savePhotoPeople = this.fail;
   deletePhoto = this.fail;
   documentBackend(): DocumentBackend { throw new Error('The archive could not be opened.'); }
@@ -1558,6 +1638,48 @@ class StorageService {
   /** Changes one photo as it is stored now, in `archive` or nowhere. Returns the changes for the page's copy. */
   public changePhoto(archive: string, id: string, decide: PhotoResultDecision): Promise<PhotoChange[]> {
     return this.saveAiResult(archive, id, null, decide);
+  }
+
+  /** For scanStorage.ts, where each step of a change of scans is one turn of the write queue, in `archive` or nowhere. */
+  private scanTurn(archive: string): ScanTurn {
+    return work => {
+      const turn = this.writeQueue.then(() => {
+        if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+        const adapter = this.adapter, cache = this.thumbnailCache(adapter);
+        return work({
+          adapter, photos: () => [...cache.values()].map(entry => entry.photo), forget: id => { cache.delete(id); },
+          remember: (photo, newScan) => {
+            if (newScan) this.indexesTouched.add(photo.id);
+            cache.set(photo.id, { source: displaySource(photo), photo });
+          },
+        });
+      });
+      this.writeQueue = turn.then(() => {}, () => {});
+      return turn;
+    };
+  }
+
+  /**
+   * Makes one photo of two and deletes `removed`, whose scans `kept` gets. In `match`, `kept` is the first one. `onKept` runs when `kept` is
+   * saved, before the deletion. If it fails on the way both photos are there, and doing it again finishes it.
+   */
+  public async joinPhotos(archive: string, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> {
+    return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, match, choices, onKept);
+  }
+  /** Shows a new scan; the old one stays in the photo. In every `match` below, the scan that is shown now is the first one. */
+  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null): Promise<Photo> {
+    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, picture, match);
+  }
+  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null): Promise<Photo> {
+    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, scanId, match);
+  }
+  /** Makes a photo with the same details of one of the other scans. */
+  public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null): Promise<{ photo: Photo; separate: Photo }> {
+    return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, scanId, newId, match);
+  }
+  /** Not the one that is shown. */
+  public async deleteScan(archive: string, photo: Photo, scanId: string): Promise<Photo> {
+    return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, scanId);
   }
 
   /** A metadata-only transform runs against the latest committed record. */

@@ -34,6 +34,16 @@ describe('what goes into the history', () => {
     expect(historyEntries('photos/p1', { ...photo, ...EVA }, undefined)[0]).toMatchObject({ by: null, via: 'unknown' }); // the last editor is not who deleted it
   });
 
+  it('joining two photos: the kept one changed, the other one was deleted; a new link of a scan is nothing', () => {
+    const link = (token: string) => `https://firebasestorage.googleapis.com/v0/b/demo.app/o/photos%2Fp1%2Foriginal-scan-1?alt=media&token=${token}`;
+    const scan = (token: string) => ({ id: 's1', fileName: 'b.jpg', width: 8, height: 6, originalUrl: link(token) }), other = { ...photo, id: 'p2', fileName: 'b.jpg' };
+    const joined = { ...photo, otherScans: [scan('a')], mergedIds: ['p2'], ...EVA };
+    const entries = [...historyEntries('photos/p1', photo, joined), ...historyEntries('photos/p2', other, { ...other, ...EVA, deletingBy: 'eva@example.com' }), ...historyEntries('photos/p2', { ...other, ...EVA, deletingBy: 'eva@example.com' }, undefined)];
+    expect(entries).toMatchObject([{ targetId: 'p1', action: 'changed', by: 'eva@example.com', changes: [{ field: 'mergedIds', after: ['p2'] }, { field: 'otherScans', after: [{ fileName: 'b.jpg' }] }] }, { targetId: 'p2', action: 'deleted', by: 'eva@example.com' }]);
+    expect(historyEntries('photos/p1', joined, { ...joined, otherScans: [scan('z')] })).toEqual([]);
+    expect(historyEntries('photos/p1', joined, { ...joined, otherScans: [{ ...scan('a'), originalUrl: link('a').replace('scan-1', 'scan-2') }] })).toHaveLength(1);
+  });
+
   it('a photo or document without a name is called by its file', () => {
     expect(historyEntries('photos/p1', undefined, { ...photo, description: '' })[0]).toMatchObject({ action: 'created', label: 'a.jpg', by: null, via: 'unknown' });
     expect(historyEntries('documents/d1', undefined, { id: 'd1', name: '', pages: [{ fileName: 'b.jpg' }] })[0]).toMatchObject({ kind: 'document', label: 'b.jpg' });
@@ -123,6 +133,16 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
     const change = await save('photos/p1', { ...photo, ...EVA });
     await recordChange(db, ...change); await recordChange(db, ...change);
     expect(await entries()).toEqual([expect.objectContaining({ action: 'created', byPersonId: 'cousin', at: change[3].toMillis() })]);
+  });
+
+  it('joining two photos is one entry for each, also for the nightly check', async () => {
+    await startHistory(db, { apply: true });
+    await recordChange(db, ...await save('photos/p1', { ...photo, ...EVA })); await recordChange(db, ...await save('photos/p2', { ...photo, id: 'p2', ...EVA }));
+    await recordChange(db, ...await save('photos/p1', { ...photo, otherScans: [{ id: 's1', fileName: 'b.jpg', width: 8, height: 6, originalUrl: 'x' }], mergedIds: ['p2'], ...EVA }));
+    await recordChange(db, ...await save('photos/p2', { ...photo, id: 'p2', ...EVA, deletingBy: 'eva@example.com' }));
+    await recordChange(db, ...await save('photos/p2'));
+    expect((await entries()).map((entry: any) => [entry.targetId, entry.action])).toEqual([['p1', 'created'], ['p2', 'created'], ['p1', 'changed'], ['p2', 'deleted']]);
+    expect(await catchUp(db, LATER)).toBe(0);
   });
 
   it('two changes recorded the wrong way round keep their order', async () => {

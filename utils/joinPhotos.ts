@@ -167,6 +167,18 @@ export const movePhotoPositions = (photo: Photo, match: ScanMatch, from: 'first'
   return { faceTags: move(tagsOf(photo)), ...(photo.rejectedFaces ? { rejectedFaces: move(photo.rejectedFaces) } : {}) };
 };
 
+/**
+ * What changes in the details of a photo that shows another scan from now on; `match` has the present one first. Without a
+ * match every position stays as it is. A person whose tag has no place on the new scan stays on the photo.
+ */
+export const movedToScan = (photo: Photo, match: ScanMatch | null): Partial<Photo> => {
+  if (!match) return {};
+  const moved = movePhotoPositions(photo, match, 'first'), unplaced = tagsOf(photo).filter(tag => !placePoint(tag, match, 'first'));
+  if (!unplaced.length) return moved;
+  const { unsure, ...people } = joinPeople({ ...photo, people: [], personIds: [], faceTags: [], taggedAt: undefined, unconfirmed: undefined }, photo, moved.faceTags, unplaced);
+  return { ...moved, ...people, ...(unsure.length ? { unconfirmed: { ...photo.unconfirmed, people: unsure } } : {}) };
+};
+
 const NEAR = 4; // percent; for a face that was not detected
 const faceAt = (faces: FaceBox[], point: Point): FaceBox | undefined => {
   const far = (face: FaceBox) => { const { x, y } = middleOf(face); return Math.hypot((x - point.x) / face.width, (y - point.y) / face.height); };
@@ -263,6 +275,17 @@ export const joinQuestions = (kept: Photo, removed: Photo, match: ScanMatch | nu
     faces: sharedFaces(placed).filter(isConflict).map(pair => ({ keptTagId: pair.kept.id, removedTagId: pair.removed.id })),
     unplaced: tagsOf(removed).filter(tag => lost.has(tag.id)), unplacedRejections: placed.unplacedRejections,
   };
+};
+
+/**
+ * Whether a photo that was joined into `kept` has something that joining always brings along, but `kept` does not. Then it was
+ * changed after the join was interrupted. Two different texts say nothing: one of them may have been chosen.
+ */
+export const missesDetails = (kept: Photo, removed: Photo): boolean => {
+  const names = new Set((kept.people || []).map(personNameKey)), ids = new Set(kept.personIds || []);
+  return (['dateOfPhoto', 'location', 'description'] as const).some(field => plain(removed[field]) && !plain(kept[field]))
+    || Boolean(removed.series && !kept.series) || (removed.tags || []).some(tag => !kept.tags?.includes(tag)) || (removed.personIds || []).some(id => !ids.has(id))
+    || [...confirmedNames(removed)].some(name => !names.has(name) && !idsOf(removed, name).some(id => ids.has(id)));
 };
 
 /** `scans`: the removed photo's scan and its other ones, already with their addresses in the kept photo. Joining the same photo again changes nothing. */

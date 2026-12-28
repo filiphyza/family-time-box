@@ -58,6 +58,15 @@ test('photos called separate shots are named, not numbered', async ({ page }) =>
   await expect(items(page).nth(0)).not.toContainText('gone');
 });
 
+test('the scans of a photo are named by their files', async ({ page }) => {
+  const scan = (id, fileName) => ({ id, fileName, width: 80, height: 60, originalUrl: `https://example.invalid/${id}` });
+  const history = { h1: entry(1, { changes: [change('mergedIds', undefined, ['joined-id']), change('otherScans', undefined, [scan('s1', 'print.tif'), scan('s2', 'better.tif')])] }) };
+  await openCloudApp(page, { data: data(history) });
+  await openAll(page);
+  await expect(items(page)).toContainText('Other scans: nothing → print.tif, better.tif');
+  await expect(items(page)).not.toContainText('joined-id'); // nobody knows a photo by its id
+});
+
 test('a document and a person have theirs', async ({ page }) => {
   await openCloudApp(page, { data: data(), role: 'editor' });
   await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();

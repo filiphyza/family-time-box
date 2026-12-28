@@ -1,6 +1,6 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
-import { putScanIndex, type ScanIndex } from '../utils/photoIndexes';
+import { putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
@@ -118,8 +118,12 @@ export class BrowserPhotoStorage {
     });
   }
 
+  /** The record holds its pictures itself, so there is nothing to copy. */
+  async storeScan<T>(_photoId: string, pictures: T): Promise<T> { return pictures; }
+  async scanAddress(stored: string): Promise<string> { return stored; }
+
   /** Reads, decides and writes in one transaction, so nothing another tab saves can come in between. */
-  async saveResult(id: string, images: Partial<Photo>, decide: (stored: Photo | undefined, images: Partial<Photo>) => Photo): Promise<PhotoChange[]> {
+  async saveResult(id: string, images: Partial<Photo>, decide: (stored: Photo | undefined, images: Partial<Photo>) => Photo, resetIndexes = false): Promise<PhotoChange[]> {
     const db = await this.ready();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
@@ -129,7 +133,7 @@ export class BrowserPhotoStorage {
       request.onsuccess = () => {
         try {
           const next = decide(request.result, images);
-          changes = photoChanges(request.result, next);
+          changes = photoChanges(request.result, resetIndexes ? withoutIndexes(next) as Photo : next);
           if (changes.length) store.put(applyPhotoChanges(request.result, changes));
         } catch (error) { failure = error; transaction.abort(); }
       };

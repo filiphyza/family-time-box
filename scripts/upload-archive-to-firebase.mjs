@@ -51,16 +51,20 @@ if (!Array.isArray(photos)) { console.error('ancestry_db.json is not a photo lis
 
 const contentTypes = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 const kinds = [['originalUrl', 'original'], ['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']];
+/** Every image of a photo, also those of its other scans: where its address is, and the name it gets in the cloud. */
+const imagesOf = photo => [
+  ...kinds.map(([field, name]) => ({ holder: photo, field, name })),
+  ...(photo.otherScans || []).flatMap(scan => [['originalUrl', ''], ['restoredUrl', '-restored']].map(([field, end]) => ({ holder: scan, field, name: `original-scan-${scan.id}${end}` }))),
+].filter(({ holder, field }) => holder[field]);
 
 // Check every referenced file before writing anything.
 const missing = [];
 let bytes = 0;
-for (const photo of photos) for (const [field] of kinds) {
-  const url = photo[field];
-  if (!url) continue;
-  if (!url.startsWith('images/')) { missing.push(`${photo.id} ${field}: not a local archive path`); continue; }
+for (const photo of photos) for (const { holder, field, name } of imagesOf(photo)) {
+  const url = holder[field];
+  if (!url.startsWith('images/')) { missing.push(`${photo.id} ${name}: not a local archive path`); continue; }
   const file = path.join(archive, url);
-  if (!fs.existsSync(file)) missing.push(`${photo.id} ${field}: ${file}`);
+  if (!fs.existsSync(file)) missing.push(`${photo.id} ${name}: ${file}`);
   else bytes += fs.statSync(file).size;
 }
 console.log(`Project ${projectId}, bucket ${bucketName}`);
@@ -115,10 +119,8 @@ const worker = async () => {
   for (let photo = queue.shift(); photo; photo = queue.shift()) {
     try {
       // Search data (face signatures, scene fingerprint, duplicates) goes to its own record, as the app stores it.
-      const { faceRecognition, similarityIndex, duplicateCheck, notes, ...record } = { ...photo, isRestoring: false };
-      for (const [field, kind] of kinds) {
-        if (photo[field]) record[field] = await uploadFile(path.join(archive, photo[field]), `photos/${photo.id}/${kind}`);
-      }
+      const { faceRecognition, similarityIndex, duplicateCheck, notes, ...record } = { ...structuredClone(photo), isRestoring: false };
+      for (const { holder, field, name } of imagesOf(record)) holder[field] = await uploadFile(path.join(archive, holder[field]), `photos/${photo.id}/${name}`);
       const batch = db.batch();
       batch.set(db.doc(`photos/${photo.id}`), { ...record, ...signature });
       if (notes) batch.set(db.doc(`photoNotes/${photo.id}`), { notes, ...signature }); // for editors only

@@ -12,10 +12,18 @@ const idToken = user => `${part({ alg: 'none' })}.${part({ user_id: user, sub: u
 const userOf = token => { try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch { return null; } };
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
+/** The image in an upload: its second part, after the one that describes it. Undefined where the browser does not show what it sent. */
+const uploaded = request => {
+  const sent = request.postDataBuffer(), mark = sent && sent.subarray(0, sent.indexOf('\r\n'));
+  if (!mark?.length) return undefined;
+  const part = sent.subarray(sent.indexOf(mark, mark.length) + mark.length + 2), start = part.indexOf('\r\n\r\n') + 4;
+  return { type: /Content-Type: (\S+)/i.exec(part.subarray(0, start).toString())?.[1], body: Buffer.from(part.subarray(start, part.lastIndexOf(mark) - 2)) };
+};
+
 // Shared by everyone who is served the same data: when each record last changed, and the stored files.
 const archives = new WeakMap();
 const archiveOf = data => {
-  if (!archives.has(data)) archives.set(data, { versions: new Map(), count: 0, files: new Set() });
+  if (!archives.has(data)) archives.set(data, { versions: new Map(), count: 0, files: new Set(), contents: new Map() });
   return archives.get(data);
 };
 
@@ -37,11 +45,11 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  * `deniedLists`: collections nobody may list. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
- * every request. `links`: the sign-in links that were sent, as { email, returnTo }, and `openLink(link)` the address it opens; each works once. `files`: the names of the stored images. Any custom token signs in as the user it names.
+ * every request. `links`: the sign-in links that were sent, as { email, returnTo }, and `openLink(link)` the address it opens; each works once. `files`: the names of the stored images, and `contents` what is in them, as { type, body } by name; without one it is a pixel. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files };
+  const server = { online: true, denied: false, deniedLists: [], links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
   server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
@@ -116,10 +124,12 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
     }
     if (storage) {
       const name = url.searchParams.get('name') || decodeURIComponent(url.pathname.split('/o/')[1] || '');
-      if (request.method() === 'POST') server.files.add(name);
+      if (request.method() === 'GET' && url.searchParams.has('prefix')) return json({ prefixes: [], items: [...server.files].filter(file => file.startsWith(url.searchParams.get('prefix'))).map(file => ({ name: file, bucket: 'x' })) });
+      if (request.method() === 'POST') { server.files.add(name); const content = uploaded(request); if (content) server.contents.set(name, content); }
       else if (!server.files.has(name)) return json({ error: { code: 404, message: 'Not Found' } }, 404);
-      if (request.method() === 'DELETE') { server.files.delete(name); return route.fulfill({ status: 204, headers }); }
-      return url.searchParams.get('alt') === 'media' ? route.fulfill({ headers: { ...headers, 'content-type': 'image/png' }, body: PIXEL })
+      if (request.method() === 'DELETE') { server.files.delete(name); server.contents.delete(name); return route.fulfill({ status: 204, headers }); }
+      const { type, body } = server.contents.get(name) ?? { type: 'image/png', body: PIXEL };
+      return url.searchParams.get('alt') === 'media' ? route.fulfill({ headers: { ...headers, 'content-type': type }, body })
         : json({ name, bucket: 'x', downloadTokens: 'token', contentType: 'image/png', size: '1' });
     }
     if (server.denied && /:(batchGet|commit)$/.test(url.pathname)) return json({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } }, 403);
@@ -158,12 +168,14 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         }
         const { addTarget, database } = message;
         if (!addTarget?.targetId) continue;
-        const target = addTarget.targetId, readTime = stamp(archive.count + 1);
+        const target = addTarget.targetId;
         const records = data[database.split('/')[1]] || {};
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
         if (server.deniedLists.includes(collection)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 7, message: 'Denied' } } }); channel.wake(); continue; }
         const asked = addTarget.query?.structuredQuery;
         const names = collection ? matching(asked, records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
+        // The client ignores what is not newer than "it was not there", so a record made later has to be.
+        const readTime = stamp(names.some(name => { const { records, id } = place(name); return !records[id]; }) ? ++archive.count : archive.count + 1);
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
           addMember(name);

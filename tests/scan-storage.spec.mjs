@@ -1,0 +1,435 @@
+import { test, expect } from '@playwright/test';
+import { archive, openCloudApp, photo as cloudPhoto } from './cloud-app.mjs';
+
+// Several scans in one photo. Here a mistake could cost a picture, so every test looks at the bytes that are stored.
+const KINDS = ['browser', 'folder', 'cloud'];
+const SAME = { similarity: 0.9, outer: 'first', frame: { x: 0, y: 0, width: 100, height: 100 } };
+/** The second scan shows more: the first one lies in its middle, half as wide and high. */
+const WIDER = { similarity: 0.9, outer: 'second', frame: { x: 25, y: 25, width: 50, height: 50 } };
+const NARROWER = { ...WIDER, outer: 'first' };
+const link = path => `https://firebasestorage.googleapis.com/v0/b/x/o/${encodeURIComponent(path)}?alt=media&token=token`;
+const tag = (id, name, x, y, more = {}) => ({ id, name, x, y, ...more });
+
+/** Two copies of one print: the first is larger, the second has an enhanced version. `color` tells their pictures apart. */
+const pair = (n = '', first = {}, second = {}) => ({
+  [`a${n}`]: { fileName: 'a.tif', description: 'Garden', people: ['Anna'], faceTags: [tag('t1', 'Anna', 50, 50)], uploadDate: 5, ...first },
+  [`b${n}`]: { fileName: 'b.tif', dateOfPhoto: '1950', people: ['Boris'], faceTags: [tag('t2', 'Boris', 80, 20)], uploadDate: 3, needsRescan: true, enhanced: true, ...second },
+});
+
+/** Opens an archive of this kind with these photos in it, and puts what the tests need on the page. */
+const open = async (page, kind, photos) => {
+  let server;
+  if (kind === 'cloud') {
+    const records = Object.fromEntries(Object.entries(photos).map(([id, { enhanced, notes, ...details }]) => [id, cloudPhoto(id, { notes: undefined, originalUrl: link(`photos/${id}/original`), ...(enhanced ? { restoredUrl: link(`photos/${id}/restored`), thumbnailSource: 'restored' } : {}), ...details })]));
+    const notes = Object.fromEntries(Object.entries(photos).flatMap(([id, item]) => item.notes === undefined ? [] : [[id, { notes: item.notes }]]));
+    ({ server } = await openCloudApp(page, { data: JSON.parse(JSON.stringify(archive({ photos: records, photoNotes: notes }))) }));
+  } else await page.goto('/');
+  const pictures = await page.evaluate(async ({ kind, photos }) => {
+    const { storageService } = await import('/services/storageService.ts');
+    if (kind === 'folder') {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('scan-archive', { create: true });
+      window.showDirectoryPicker = async () => folder;
+      storageService.saveSettings({ language: 'en', storageType: 'filesystem' });
+      if (!await storageService.connectFileSystem()) throw new Error('Test archive unavailable');
+    }
+    const picture = (text, width = 80, height = 60) => {
+      const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+      const context = canvas.getContext('2d'); context.fillStyle = '#fff'; context.fillRect(0, 0, width, height); context.fillStyle = '#a02020'; context.fillText(text, 5, 30);
+      return canvas.toDataURL();
+    };
+    const pictures = Object.fromEntries(Object.entries(photos).map(([id, { enhanced }]) => [id, { original: picture(id), ...(enhanced ? { restored: picture(`${id} +`) } : {}) }]));
+    if (kind !== 'cloud') {
+      for (const [id, { enhanced, ...details }] of Object.entries(photos)) await storageService.adapter.savePhoto({
+        id, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: '', isRestoring: false, originalRevision: 'legacy-v1', thumbnailUrl: pictures[id].original, thumbnailSource: enhanced ? 'restored' : 'original', ...details,
+        originalUrl: pictures[id].original, ...(enhanced ? { restoredUrl: pictures[id].restored } : {}) });
+      await storageService.loadPhotos();
+    }
+    /** The bytes at a stored address, as a data URL; null when there is no picture. */
+    const bytes = async stored => {
+      if (!stored) return undefined;
+      try {
+        const response = await fetch(await storageService.adapter.scanAddress(stored));
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        return await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
+      } catch { return null; }
+    };
+    Object.assign(window, {
+      picture, storage: storageService, archiveKey: storageService.archiveKey(),
+      /** What the page has of a photo. */
+      shown: id => storageService.thumbnailCache(storageService.adapter).get(id)?.photo,
+      /** Everything as it is stored now, with the bytes in place of the addresses. */
+      look: async () => {
+        const photos = await storageService.loadPhotos();
+        const scan = async ({ id, originalUrl, restoredUrl, ...rest }) => ({ id, ...rest, original: await bytes(originalUrl), ...(restoredUrl ? { restored: await bytes(restoredUrl) } : {}) });
+        return Object.fromEntries(await Promise.all(photos.map(async ({ otherScans, thumbnailUrl, ...photo }) => [photo.id, { ...await scan(photo), preview: Boolean(await bytes(thumbnailUrl)), ...(otherScans ? { otherScans: await Promise.all(otherScans.map(scan)) } : {}) }])));
+      },
+      /** Saves something in a photo as another device would: this page does not notice. */
+      elsewhere: async (id, details) => {
+        const { adapter } = storageService, known = await adapter.loadPhoto(shown(id));
+        await adapter.savePhoto({ ...known, ...details }, false, false, known);
+      },
+      /** Makes one step fail once: before it does anything, or after it is done, as when only the answer is lost. Steps that only read go on. */
+      failOnce: (step, when) => {
+        const { adapter } = storageService, original = adapter[step];
+        adapter[step] = async (...args) => {
+          let writes = step !== 'saveResult';
+          if (writes && when === 'before') { adapter[step] = original; throw new Error('Test failure'); }
+          if (!writes) { const decide = args[2]; args[2] = (record, images) => { const next = decide(record, images); writes = next !== record; if (writes && when === 'before') throw new Error('Test failure'); return next; }; }
+          try { const result = await original.apply(adapter, args); if (writes) throw new Error('Test failure'); return result; }
+          finally { if (writes) adapter[step] = original; }
+        };
+      },
+      outcome: work => work().then(() => 'done', error => error.constructor.name === 'Error' ? error.message : error.constructor.name),
+    });
+    return pictures;
+  }, { kind, photos });
+  if (server) for (const [id, images] of Object.entries(pictures)) for (const [name, url] of Object.entries(images)) {
+    server.files.add(`photos/${id}/${name}`);
+    server.contents.set(`photos/${id}/${name}`, { type: 'image/png', body: Buffer.from(url.split(',')[1], 'base64') });
+  }
+  return { server, pictures };
+};
+const look = page => page.evaluate(() => window.look());
+const NO_CHOICES = { fields: {}, faces: {} };
+/** Joins what the page shows of the two photos. Returns 'done' or what went wrong. */
+const join = (page, kept, removed, { match = SAME, choices = NO_CHOICES } = {}) => page.evaluate(({ kept, removed, match, choices }) => {
+  window.kept = window.kept || 0;
+  return outcome(() => storage.joinPhotos(archiveKey, shown(kept), shown(removed), match, choices, async () => { window.kept++; }));
+}, { kept, removed, match, choices });
+const files = async (page, kind, server) => kind === 'cloud' ? [...server.files].sort() : kind === 'browser' ? [] : page.evaluate(async () => {
+  const names = []; for await (const name of storage.adapter.imagesHandle.keys()) names.push(name); return names.sort();
+});
+const allPictures = photos => Object.values(photos).flatMap(photo => [photo, ...photo.otherScans || []]).flatMap(({ original, restored }) => [original, ...(restored === undefined ? [] : [restored])]);
+
+for (const kind of KINDS) {
+  test(`joining keeps both scans and removes the other photo (${kind})`, async ({ page }) => {
+    const { server, pictures } = await open(page, kind, pair());
+    expect(await join(page, 'a', 'b')).toBe('done');
+    expect(await page.evaluate(() => window.kept)).toBe(1);
+    // What the page got shows the same as what is stored.
+    expect(await page.evaluate(() => [shown('a').otherScans.length, shown('a').mergedIds, shown('b')])).toEqual([1, ['b'], undefined]);
+    const photos = await look(page);
+    expect(Object.keys(photos)).toEqual(['a']);
+    expect(photos.a).toMatchObject({ fileName: 'a.tif', original: pictures.a.original, description: 'Garden', dateOfPhoto: '1950', people: ['Anna', 'Boris'], uploadDate: 3, mergedIds: ['b'], preview: true });
+    expect(photos.a).not.toHaveProperty('restored');
+    expect(photos.a).not.toHaveProperty('needsRescan');
+    expect(photos.a.faceTags.map(({ name }) => name)).toEqual(['Anna', 'Boris']);
+    expect(photos.a.otherScans).toEqual([{ id: 'b-legacy-v1', fileName: 'b.tif', width: 80, height: 60, needsRescan: true, original: pictures.b.original, restored: pictures.b.restored }]);
+    if (server) {
+      expect([...server.files].filter(name => name.startsWith('photos/b/'))).toEqual([]);
+      expect([...server.files].filter(name => name.startsWith('photos/a/original-scan-'))).toHaveLength(2);
+    }
+  });
+
+  test(`it can fail after every step (${kind})`, async ({ page }) => {
+    const steps = ['storeScan', 'saveResult', ...(kind === 'cloud' ? ['savePhoto'] : []), 'onKept', 'deletePhoto'].flatMap(step => ['before', 'after'].map(when => ({ step, when })));
+    const notes = [{ notes: 'Album 3' }, { notes: 'Attic' }];
+    const { pictures } = await open(page, kind, Object.assign(pair('', ...notes), ...steps.map((_, n) => pair(n, ...notes))));
+    const result = ({ id, originalRevision, ...photo }, n) => JSON.parse(JSON.stringify(photo).replaceAll(`"b${n}`, '"b'));
+    expect(await join(page, 'a', 'b')).toBe('done');
+    const undisturbed = result((await look(page)).a, '');
+    const without = (photo, n) => ({ ...photo, original: undefined, otherScans: photo.otherScans.map(scan => ({ ...scan, original: scan.original === pictures[`b${n}`].original, restored: scan.restored === pictures[`b${n}`].restored })) });
+    for (const [n, { step, when }] of steps.entries()) {
+      const name = `${step} failed ${when}`, [a, b] = [`a${n}`, `b${n}`];
+      expect(await page.evaluate(async ({ a, b, step, when, match }) => {
+        window.before = { [a]: shown(a), [b]: shown(b) };
+        let failing = step === 'onKept';
+        if (!failing) failOnce(step, when);
+        return outcome(() => storage.joinPhotos(archiveKey, shown(a), shown(b), match, { fields: {}, faces: {} }, async () => { if (failing) throw new Error('Test failure'); }));
+      }, { a, b, step, when, match: SAME }), name).toBe('Test failure');
+      const between = await look(page), present = Object.fromEntries([a, b].filter(id => between[id]).map(id => [id, between[id]]));
+      // No picture is lost, and every photo that is there is complete.
+      expect(allPictures(present), name).not.toContain(null);
+      expect(allPictures(present), name).toEqual(expect.arrayContaining([pictures[a].original, pictures[b].original, pictures[b].restored]));
+      expect(present[a], name).toBeTruthy();
+      if (step !== 'deletePhoto' || when === 'before') expect(present[b], name).toBeTruthy();
+      // Again, with what the page showed then or, every other time, what a reloaded page shows.
+      expect(await page.evaluate(({ a, b, reloaded, match }) => outcome(() => storage.joinPhotos(archiveKey, reloaded ? shown(a) : before[a], reloaded && shown(b) || before[b], match, { fields: {}, faces: {} }, async () => {})),
+        { a, b, reloaded: when === 'after', match: SAME }), name).toBe('done');
+      const after = await look(page);
+      expect(after[b], name).toBeUndefined();
+      expect(without(result(after[a], n), n), name).toEqual(without({ ...undisturbed, otherScans: undisturbed.otherScans.map(scan => ({ ...scan, original: pictures[`b${n}`].original, restored: pictures[`b${n}`].restored })) }, n));
+    }
+  });
+
+  test(`a photo changed elsewhere stops it (${kind})`, async ({ page }) => {
+    const { server } = await open(page, kind, { ...pair(), ...pair(1), ...pair(2), ...pair(3), ...pair(4) });
+    const [before, filesBefore] = [await look(page), await files(page, kind, server)];
+    await page.evaluate(async () => { await elsewhere('a', { location: 'Nitra' }); await elsewhere('b1', { people: ['Boris', 'Cyril'] }); });
+    // The page still shows what it had; look() would load the photos again.
+    expect(await join(page, 'a', 'b')).toBe('PhotoChangedElsewhere');
+    expect(await join(page, 'a1', 'b1')).toBe('PhotoChangedElsewhere');
+    expect(await files(page, kind, server)).toEqual(filesBefore);
+    // While the pictures are copied, and while the portraits are changed.
+    for (const id of ['a2', 'b4']) expect(await page.evaluate(({ id, match }) => {
+      const n = id.slice(1);
+      const { adapter } = storage, copy = adapter.storeScan;
+      adapter.storeScan = async (...args) => { const result = await copy.apply(adapter, args); await elsewhere(id, { location: `Nitra ${id}` }); return result; };
+      return outcome(() => storage.joinPhotos(archiveKey, shown(`a${n}`), shown(`b${n}`), match, { fields: {}, faces: {} }, async () => {})).finally(() => { adapter.storeScan = copy; });
+    }, { id, match: SAME })).toBe('PhotoChangedElsewhere');
+    expect(await page.evaluate(match => outcome(() => storage.joinPhotos(archiveKey, shown('a3'), shown('b3'), match, { fields: {}, faces: {} }, () => elsewhere('b3', { location: 'Nitra' }))), SAME)).toBe('PhotoChangedElsewhere');
+    const after = await look(page);
+    expect(after).toMatchObject({ ...before, a: { ...before.a, location: 'Nitra' }, b1: { ...before.b1, people: ['Boris', 'Cyril'] }, a2: { ...before.a2, location: 'Nitra a2' }, b4: { ...before.b4, location: 'Nitra b4' },
+      a3: { id: 'a3', people: ['Anna', 'Boris'], original: before.a3.original }, b3: { ...before.b3, location: 'Nitra' } });
+    for (const id of ['a', 'a1', 'a2', 'a4']) expect(after[id]).not.toHaveProperty('mergedIds');
+    // It is joined anew, not only finished, so the change comes along.
+    expect(after.a3.mergedIds ?? []).toEqual([]);
+    expect(await join(page, 'a3', 'b3')).toBe('done');
+    const { a3, b3 } = await look(page);
+    expect(b3).toBeUndefined();
+    expect(a3).toMatchObject({ location: 'Nitra', people: ['Anna', 'Boris'], mergedIds: ['b3'], otherScans: [{ fileName: 'b.tif' }] });
+    expect(a3.otherScans).toHaveLength(1);
+    expect(a3.faceTags).toHaveLength(2);
+  });
+
+  test(`a detail the other photo got after an interrupted join is not deleted with it (${kind})`, async ({ page }) => {
+    await open(page, kind, pair());
+    await page.evaluate(match => { failOnce('deletePhoto', 'before'); return outcome(() => storage.joinPhotos(archiveKey, shown('a'), shown('b'), match, { fields: {}, faces: {} }, async () => {})); }, SAME);
+    await page.evaluate(() => elsewhere('b', { people: ['Boris', 'Cyril'] }));
+    await look(page);
+    expect(await join(page, 'a', 'b')).toBe('PhotoChangedElsewhere');
+    expect(Object.keys(await look(page)).sort()).toEqual(['a', 'b']);
+    expect(await join(page, 'a', 'b')).toBe('done');
+    const { a, b } = await look(page);
+    expect(b).toBeUndefined();
+    expect(a).toMatchObject({ people: ['Anna', 'Boris', 'Cyril'], mergedIds: ['b'] });
+    expect(a.otherScans).toHaveLength(1);
+  });
+
+  test(`add, show, separate, delete (${kind})`, async ({ page }) => {
+    const index = { faceRecognition: { modelId: 'test', faces: [] } };
+    const { server, pictures } = await open(page, kind, pair('', { enhanced: true, needsRescan: false, notes: 'Album 3', location: 'Nitra' }));
+    await page.evaluate(async index => { await storage.saveFaceRecognition(shown('a'), index.faceRecognition); }, index);
+    const added = await page.evaluate(async match => {
+      window.better = picture('better', 120, 90);
+      const photo = await storage.addScan(archiveKey, shown('a'), { dataUrl: better, fileName: 'better.tif', brokenOff: true }, match);
+      return { photo, same: JSON.stringify(photo) === JSON.stringify(shown('a')), better };
+    }, WIDER);
+    expect(added.same).toBe(true);
+    expect(added.photo).not.toHaveProperty('faceRecognition');
+    let { a } = await look(page);
+    expect(a).toMatchObject({ fileName: 'better.tif', original: added.better, needsRescan: true, description: 'Garden', people: ['Anna'], thumbnailSource: 'original', preview: true });
+    for (const field of ['restored', 'restoredFrame', 'faceRecognition']) expect(a).not.toHaveProperty(field);
+    expect(a.faceTags).toEqual([tag('t1', 'Anna', 50, 50)]);
+    expect(a.originalRevision).toMatch(/^[\da-f-]{36}$/);
+    expect(a.otherScans).toEqual([{ id: 'a-legacy-v1', fileName: 'a.tif', width: 80, height: 60, needsRescan: false, original: pictures.a.original, restored: pictures.a.restored }]);
+    if (server) expect(await page.evaluate(async () => Object.keys(Object.fromEntries(await storage.adapter.loadPhotoIndexes()).a ?? {}))).toEqual([]);
+
+    // A position that is not in the middle, there and back.
+    await page.evaluate(() => elsewhere('a', { faceTags: [{ id: 't1', name: 'Anna', x: 30, y: 40 }] }));
+    await look(page);
+    await page.evaluate(match => storage.showScan(archiveKey, shown('a'), 'a-legacy-v1', match), NARROWER);
+    ({ a } = await look(page));
+    expect(a).toMatchObject({ fileName: 'a.tif', original: pictures.a.original, restored: pictures.a.restored, needsRescan: false, thumbnailSource: 'restored', preview: true, faceTags: [{ name: 'Anna' }] });
+    expect(a.faceTags[0].x).toBeCloseTo(10); expect(a.faceTags[0].y).toBeCloseTo(30);
+    expect(a.otherScans).toEqual([{ id: added.photo.originalRevision, fileName: 'better.tif', width: 120, height: 90, needsRescan: true, original: added.better }]);
+    expect(await page.evaluate(async match => (await storage.showScan(archiveKey, shown('a'), shown('a').otherScans[0].id, match)).faceTags, WIDER)).toEqual([tag('t1', 'Anna', expect.closeTo(30, 1), expect.closeTo(40, 1))]);
+
+    const names = await files(page, kind, server);
+    await page.evaluate(async match => { window.made = await storage.separateScan(archiveKey, shown('a'), 'a-legacy-v1', 'own', match); }, NARROWER);
+    expect(await page.evaluate(() => [made.photo.id, made.separate.id, made.separate.originalUrl === shown('own').originalUrl, 'otherScans' in made.photo])).toEqual(['a', 'own', true, false]);
+    let photos = await look(page);
+    expect(Object.keys(photos).sort()).toEqual(['a', 'b', 'own']);
+    expect(photos.a.otherScans ?? []).toEqual([]);
+    expect(photos.own).toMatchObject({ fileName: 'a.tif', original: pictures.a.original, restored: pictures.a.restored, needsRescan: false, description: 'Garden', location: 'Nitra', notes: 'Album 3', people: ['Anna'], separateFrom: ['a'], preview: true });
+    expect(photos.own).not.toHaveProperty('otherScans');
+    expect(photos.own.faceTags[0].x).toBeCloseTo(10);
+    // The files of the joined photo stay, and the new one has its own.
+    expect(await files(page, kind, server)).toEqual(expect.arrayContaining(names));
+    if (server) expect(await page.evaluate(() => [shown('own').originalUrl, shown('own').restoredUrl])).toEqual([expect.stringContaining('photos%2Fown%2F'), expect.stringContaining('photos%2Fown%2F')]);
+
+    await page.evaluate(async match => { await storage.addScan(archiveKey, shown('own'), { dataUrl: picture('third'), fileName: 'third.tif' }, match); }, SAME);
+    const before = (await look(page)).own, all = await files(page, kind, server);
+    expect(before).not.toHaveProperty('needsRescan');
+    await page.evaluate(() => storage.deleteScan(archiveKey, shown('own'), shown('own').otherScans[0].id));
+    photos = await look(page);
+    const { otherScans, ...rest } = before;
+    expect(photos.own.otherScans ?? []).toEqual([]);
+    expect({ ...photos.own, otherScans: undefined }).toEqual({ ...rest, otherScans: undefined });
+    expect(await files(page, kind, server)).toEqual(all);
+    // It is not there any more, and the shown one cannot go this way.
+    expect(await page.evaluate(id => outcome(() => storage.deleteScan(archiveKey, shown('own'), id)), otherScans[0].id)).toBe('PhotoChangedElsewhere');
+    expect(await page.evaluate(() => outcome(() => storage.deleteScan(archiveKey, shown('own'), shown('own').originalRevision)))).toBe('PhotoChangedElsewhere');
+  });
+
+  test(`these can fail on the way, too (${kind})`, async ({ page }) => {
+    const { pictures } = await open(page, kind, pair());
+    const try_ = (step, when, work) => page.evaluate(async ({ step, when, work, match }) => { failOnce(step, when); return outcome(() => new Function('match', `return ${work}`)(match)); }, { step, when, work, match: SAME });
+    const add = "storage.addScan(archiveKey, shown('b'), { dataUrl: window.better = picture('better'), fileName: 'better.tif' }, match)";
+    const before = await look(page);
+    for (const step of ['storeScan', 'saveResult']) {
+      expect(await try_(step, 'before', add)).toBe('Test failure');
+      expect(await look(page)).toEqual(before);
+    }
+    expect(await page.evaluate(match => outcome(() => storage.addScan(archiveKey, shown('b'), { dataUrl: 'data:image/png;base64,bm90IGFuIGltYWdl', fileName: 'x.png' }, match)), SAME)).not.toBe('done');
+    expect(await look(page)).toEqual(before);
+    // Saved, but nobody heard of it: doing it again does not add it twice.
+    expect(await try_('saveResult', 'after', add)).toBe('Test failure');
+    expect(await page.evaluate(work => outcome(() => new Function(`return ${work}`)()), add.replace(', match', ', null'))).toBe('PhotoChangedElsewhere');
+    let photos = await look(page);
+    expect(photos.b.otherScans).toEqual([expect.objectContaining({ original: pictures.b.original, restored: pictures.b.restored })]);
+
+    const separate = id => `storage.separateScan(archiveKey, shown('b'), 'b-legacy-v1', '${id}', match)`;
+    for (const [step, when] of [['storeScan', 'before'], ['storeScan', 'after'], ['savePhoto', 'before']]) {
+      expect(await try_(step, when, separate('own'))).toBe('Test failure');
+      expect(await look(page)).toEqual(photos);
+    }
+    for (const [step, when] of [['savePhoto', 'after'], ['saveResult', 'before']]) {
+      expect(await try_(step, when, separate('own'))).toBe('Test failure');
+      const between = await look(page);
+      expect(between.b).toEqual(photos.b); // in both, not in none
+      expect(between.own).toMatchObject({ original: pictures.b.original, restored: pictures.b.restored });
+    }
+    // Another id: the photo that is there already is the one.
+    expect(await page.evaluate(async match => (await storage.separateScan(archiveKey, shown('b'), 'b-legacy-v1', 'other', match)).separate.id, SAME)).toBe('own');
+    photos = await look(page);
+    expect(Object.keys(photos).sort()).toEqual(['a', 'b', 'own']);
+    expect(photos.b.otherScans ?? []).toEqual([]);
+    // Nor does a separated scan ever take the place of another photo.
+    await page.evaluate(match => storage.addScan(archiveKey, shown('b'), { dataUrl: picture('third'), fileName: 'third.tif' }, match), SAME);
+    expect(await page.evaluate(match => outcome(() => storage.separateScan(archiveKey, shown('b'), shown('b').otherScans[0].id, 'a', match)), SAME)).not.toBe('done');
+    expect((await look(page)).a).toEqual(photos.a);
+  });
+
+  test(`a photo brings all its scans along, also one that was joined before (${kind})`, async ({ page }) => {
+    const { pictures } = await open(page, kind, { ...pair(), c: { fileName: 'c.tif', uploadDate: 9 } });
+    expect(await join(page, 'b', 'c')).toBe('done');
+    expect(await join(page, 'a', 'b')).toBe('done');
+    const { a, ...others } = await look(page);
+    expect(others).toEqual({});
+    expect(a.mergedIds).toEqual(['c', 'b']);
+    expect(a.otherScans.map(({ fileName, original }) => [fileName, original])).toEqual([['b.tif', pictures.b.original], ['c.tif', pictures.c.original]]);
+  });
+
+  test(`an interrupted join can be finished the other way round (${kind})`, async ({ page }) => {
+    const { pictures } = await open(page, kind, pair('', { notes: 'Album 3' }, { notes: 'Attic' }));
+    await page.evaluate(match => { failOnce('deletePhoto', 'before'); return outcome(() => storage.joinPhotos(archiveKey, shown('a'), shown('b'), match, { fields: {}, faces: {} }, async () => {})); }, SAME);
+    await look(page);
+    expect(await join(page, 'b', 'a')).toBe('done');
+    const { b, ...others } = await look(page);
+    expect(others).toEqual({});
+    expect(b).toMatchObject({ original: pictures.b.original, restored: pictures.b.restored, people: expect.arrayContaining(['Anna', 'Boris']), description: 'Garden', dateOfPhoto: '1950', notes: expect.stringMatching(/Album 3/), mergedIds: ['a'] });
+    expect(b.otherScans).toEqual([expect.objectContaining({ fileName: 'a.tif', original: pictures.a.original })]);
+  });
+
+  test(`what the other photo got after an interrupted join comes along (${kind})`, async ({ page }) => {
+    const { pictures } = await open(page, kind, { ...pair('', {}, { enhanced: false }), ...pair(1) });
+    for (const n of ['', 1]) await page.evaluate(({ n, match }) => { failOnce('deletePhoto', 'before'); return outcome(() => storage.joinPhotos(archiveKey, shown(`a${n}`), shown(`b${n}`), match, { fields: {}, faces: {} }, async () => {})); }, { n, match: SAME });
+    const { enhanced, better } = await page.evaluate(async match => {
+      const enhanced = picture('enhanced'), better = picture('better');
+      await storage.saveAiResult(archiveKey, 'b', enhanced, (stored, images) => ({ ...stored, ...images }));
+      await storage.addScan(archiveKey, shown('b1'), { dataUrl: better, fileName: 'better.tif' }, match);
+      return { enhanced, better };
+    }, SAME);
+    expect(await join(page, 'a', 'b')).toBe('done');
+    expect(await join(page, 'a1', 'b1')).toBe('done');
+    const photos = await look(page);
+    expect(Object.keys(photos).sort()).toEqual(['a', 'a1']);
+    expect(photos.a.otherScans).toEqual([expect.objectContaining({ original: pictures.b.original, restored: enhanced })]);
+    expect(photos.a1.otherScans.map(({ original }) => original).sort()).toEqual([pictures.b1.original, better].sort());
+  });
+
+  test(`the other photo stays when a copy of its picture is not the same (${kind})`, async ({ page }) => {
+    const { pictures } = await open(page, kind, pair());
+    expect(await page.evaluate(match => {
+      const { adapter } = storage, copy = adapter.storeScan;
+      adapter.storeScan = async (id, images) => copy.call(adapter, id, { ...images, restoredUrl: picture('half') });
+      return outcome(() => storage.joinPhotos(archiveKey, shown('a'), shown('b'), match, { fields: {}, faces: {} }, async () => {})).finally(() => { adapter.storeScan = copy; });
+    }, SAME)).not.toBe('done');
+    expect((await look(page)).b).toMatchObject({ original: pictures.b.original, restored: pictures.b.restored });
+    // The next time it is copied again.
+    expect(await join(page, 'a', 'b')).toBe('done');
+    expect((await look(page)).a.otherScans).toEqual([expect.objectContaining({ original: pictures.b.original, restored: pictures.b.restored })]);
+  });
+
+  test(`a person whose place is not on the new scan stays on the photo (${kind})`, async ({ page }) => {
+    await open(page, kind, pair('', { people: ['Anna', 'Dana'], faceTags: [tag('t1', 'Anna', 50, 50), tag('t3', 'Dana', 2, 2, { aiSuggested: true, aiAddedPerson: true }), tag('t4', 'Anna', 5, 5, { personId: 'p1' })] }));
+    await page.evaluate(match => storage.addScan(archiveKey, shown('a'), { dataUrl: picture('part'), fileName: 'part.tif' }, match), NARROWER);
+    expect((await look(page)).a).toMatchObject({ faceTags: [tag('t1', 'Anna', 50, 50)], people: ['Anna', 'Dana'], personIds: ['p1'], unconfirmed: { people: [{ name: 'Dana' }] } });
+    // Without a match every position stays.
+    await page.evaluate(() => storage.addScan(archiveKey, shown('b'), { dataUrl: picture('part'), fileName: 'part.tif' }, null));
+    expect((await look(page)).b.faceTags).toEqual([tag('t2', 'Boris', 80, 20)]);
+  });
+
+  test(`nothing is written into another archive (${kind})`, async ({ page }) => {
+    await open(page, kind, pair());
+    const before = await look(page);
+    expect(await page.evaluate(async match => Promise.all([
+      () => storage.joinPhotos('another', shown('a'), shown('b'), match, { fields: {}, faces: {} }, async () => {}),
+      () => storage.addScan('another', shown('a'), { dataUrl: picture('x'), fileName: 'x.tif' }, match),
+    ].map(outcome)), SAME)).toEqual(['ArchiveNotOpenError', 'ArchiveNotOpenError']);
+    expect(await look(page)).toEqual(before);
+  });
+}
+
+const notesOf = server_ => Object.fromEntries(Object.entries(server_).map(([id, { notes }]) => [id, notes]));
+test('notes are joined in the cloud without entering the photo record', async ({ page }) => {
+  const photos = Object.assign(pair('', { notes: 'Album 3' }, { notes: 'Attic' }), pair(1, {}, { notes: 'Attic' }), pair(2, { notes: 'Album 3' }, { notes: 'Attic' }), pair(3, { notes: 'Album 3' }, { notes: 'Attic' }));
+  await open(page, 'cloud', photos);
+  const notes = () => page.evaluate(async () => Object.fromEntries((await storage.loadPhotos()).map(({ id, notes }) => [id, notes])));
+  expect(await join(page, 'a', 'b')).toBe('done');
+  expect(await join(page, 'a1', 'b1')).toBe('done');
+  expect(await join(page, 'a2', 'b2', { choices: { fields: { notes: 'removed' }, faces: {} } })).toBe('done');
+  expect(await join(page, 'a3', 'b3', { choices: { fields: { notes: 'kept' }, faces: {} } })).toBe('done');
+  expect(await page.evaluate(() => shown('a').notes)).toBe('Album 3\n\nAttic');
+  expect(await notes()).toEqual({ a: 'Album 3\n\nAttic', a1: 'Attic', a2: 'Attic', a3: 'Album 3' });
+});
+
+test('cloud: a failure between the photo and its notes loses no notes, and none are there twice', async ({ page }) => {
+  const { server } = await open(page, 'cloud', Object.assign({}, ...['', 1, 2, 3].map(n => pair(n, { notes: 'Album 3' }, { notes: 'Attic' }))));
+  const interrupted = (n, step, when, choices = {}) => page.evaluate(({ n, step, when, choices, match }) => { failOnce(step, when); return outcome(() => storage.joinPhotos(archiveKey, shown(`a${n}`), shown(`b${n}`), match, { fields: choices, faces: {} }, async () => {})); }, { n, step, when, choices, match: SAME });
+  for (const [n, step, when, choices] of [['', 'savePhoto', 'before'], [1, 'savePhoto', 'after'], [2, 'deletePhoto', 'before'], [3, 'savePhoto', 'before', { notes: 'removed' }]]) expect(await interrupted(n, step, when, choices)).toBe('Test failure');
+  // Someone writes more meanwhile.
+  await page.evaluate(() => elsewhere('a2', { notes: 'Album 3\n\nAttic\nand the cellar' }));
+  await look(page);
+  for (const n of ['', 1, 2, 3]) expect(await join(page, `a${n}`, `b${n}`)).toBe('done');
+  expect(await page.evaluate(async () => Object.fromEntries((await storage.loadPhotos()).map(({ id, notes }) => [id, notes])))).toEqual({
+    a: 'Album 3\n\nAttic', a1: 'Album 3\n\nAttic', a2: 'Album 3\n\nAttic\nand the cellar', a3: 'Album 3\n\nAttic' });
+  expect(server.written.filter(({ path, fields }) => path.startsWith('photos/') && fields && 'notes' in fields)).toEqual([]);
+});
+
+test('cloud: half of a copy, or no connection, changes nothing', async ({ page }) => {
+  const { server } = await open(page, 'cloud', pair());
+  const before = await look(page), names = [...server.files];
+  const enhanced = url => url.hostname === 'firebasestorage.googleapis.com' && (url.searchParams.get('name') || '').endsWith('-restored');
+  await page.route(enhanced, route => route.fulfill({ status: 403, headers: { 'access-control-allow-origin': '*' }, json: { error: { code: 403, message: 'Denied' } } }));
+  expect(await join(page, 'a', 'b')).not.toBe('done');
+  expect(await look(page)).toEqual(before);
+  expect([...server.files]).toEqual(names); // the half that arrived is gone
+  await page.unroute(enhanced);
+  server.online = false;
+  expect(await join(page, 'a', 'b')).not.toBe('done');
+  server.online = true;
+  expect(await look(page)).toEqual(before);
+  server.files.delete('photos/b/restored'); // an enhanced version that cannot be read is no reason to go on without it
+  expect(await join(page, 'a', 'b')).toBe('A picture could not be read.');
+  const records = await page.evaluate(async () => (await storage.loadPhotos()).map(({ id, mergedIds }) => [id, mergedIds]));
+  expect(records.sort()).toEqual([['a', undefined], ['b', undefined]]);
+});
+
+test('folder: a missing picture stops everything, and a file is never written over', async ({ page }) => {
+  await open(page, 'folder', pair());
+  const names = await files(page, 'folder');
+  await page.evaluate(async () => { await storage.adapter.imagesHandle.removeEntry('b_restored.png'); await storage.loadPhotos(); });
+  expect(await join(page, 'a', 'b')).not.toBe('done');
+  const photos = await look(page);
+  expect(photos.a).not.toHaveProperty('mergedIds');
+  expect(photos.b.original).toBeTruthy();
+  expect(await files(page, 'folder')).toEqual(expect.arrayContaining(names.filter(name => name !== 'b_restored.png')));
+});
+
+test('folder: pictures changed in another tab are read again', async ({ page }) => {
+  await open(page, 'folder', pair());
+  const result = await page.evaluate(async match => {
+    const { adapter } = storage, known = shown('a');
+    const same = await storage.refreshPhoto('a') === known;
+    // Another tab has a cache of its own: this one is put back to what it knew.
+    await storage.addScan(archiveKey, known, { dataUrl: window.better = picture('better'), fileName: 'better.tif' }, match);
+    storage.thumbnailCache(adapter).set('a', { source: known.originalUrl, photo: known });
+    const latest = await storage.refreshPhoto('a');
+    const read = async url => { const blob = await (await fetch(url)).blob(); return new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); }); };
+    return { same, shows: await read(latest.originalUrl) === better, fileName: latest.fileName, scans: latest.otherScans.length };
+  }, SAME);
+  expect(result).toEqual({ same: true, shows: true, fileName: 'better.tif', scans: 1 });
+});

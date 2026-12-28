@@ -21,7 +21,7 @@ const DATES = new Set(['dateOfPhoto', 'date', 'birthDate', 'deathDate']);
 const PERSON_IDS = new Set(['parentIds', 'childIds', 'rootId', 'personId', 'personIds', 'byPersonId']);
 const FILES = new Set(['originalUrl', 'originalRevision', 'restoredUrl', 'avatarCrop', 'avatarPhotoId']);
 /** Follow from another detail that is shown, or say nothing to a reader. */
-const HIDDEN = new Set(['id', 'originalRevision', 'personIds', 'pages.id', 'series.id', 'status', 'decidedBy', 'decidedAt', 'createdAt', 'by', 'byPersonId', 'kind', 'targetId', 'addedAt']);
+const HIDDEN = new Set(['id', 'originalRevision', 'mergedIds', 'personIds', 'pages.id', 'series.id', 'status', 'decidedBy', 'decidedAt', 'createdAt', 'by', 'byPersonId', 'kind', 'targetId', 'addedAt']);
 const PROVIDERS: Record<string, string> = { gemini: 'Gemini', claude: 'Claude', fal: 'FLUX' };
 
 const describer = (language: Language, { directory, photos }: SuggestionTargets) => {
