@@ -52,12 +52,12 @@ import { turn } from './utils/restoredFrame';
 import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
 import type { JoinChoices } from './utils/joinPhotos';
 import type { ScanChanges } from './hooks/useScanChange';
-import { putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
+import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
 import { DuplicatesDialog } from './components/lazyDialogs';
-import { currentPhotoId, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
+import { currentPhotoId, matchesToKeep, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
 import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
@@ -546,10 +546,10 @@ const App: React.FC = () => {
         const changes = await storageService.saveAiResult(archive, source.id, 'restoredUrl' in result ? result.restoredUrl : null, decide);
         if (loadedArchive.current !== archive) return; // it is loaded with the rest
         const committed = committedPhotos.current.get(source.id);
-        if (committed) committedPhotos.current.set(source.id, applyPhotoChanges(committed, changes));
+        if (committed) committedPhotos.current.set(source.id, applyStoredChanges(committed, changes));
         // Typed while the result was being written: that is saved next, on top of it.
         const late = typedHere();
-        const merge = (photo: Photo) => photo.id === source.id ? applyPhotoChanges(photo, changes.filter(({ path: [field] }) =>
+        const merge = (photo: Photo) => photo.id === source.id ? applyStoredChanges(photo, changes.filter(({ path: [field] }) =>
           !(late && field === 'description') && !(field === 'location' && photo.location !== source.location))) : photo;
         photosRef.current = photosRef.current.map(merge);
         setPhotos(current => current.map(merge));
@@ -567,7 +567,7 @@ const App: React.FC = () => {
 
   /** Shows what was changed in the stored photos. */
   const showChanges = (changes: Map<string, PhotoChange[]>) => {
-    const merge = (photo: Photo) => changes.has(photo.id) ? applyPhotoChanges(photo, changes.get(photo.id)!) : photo;
+    const merge = (photo: Photo) => changes.has(photo.id) ? applyStoredChanges(photo, changes.get(photo.id)!) : photo;
     for (const id of changes.keys()) { const committed = committedPhotos.current.get(id); if (committed) committedPhotos.current.set(id, merge(committed)); }
     photosRef.current = photosRef.current.map(merge);
     setPhotos(current => current.map(merge));
@@ -818,6 +818,12 @@ const App: React.FC = () => {
     const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst ? match : flipMatch(match);
     if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
     try {
+      // Its search data goes with it. Without these, a third scan would never be compared with the kept one, but that must not stop the joining.
+      for (const { photo, check } of matchesToKeep(photosRef.current, getCurrentPhoto(removed.id) ?? removed)) {
+        if (photo.id === kept.id) continue;
+        try { await handleScanIndexSave(photo, () => storageService.saveDuplicateCheck(photo, check)); }
+        catch (error) { console.warn('Could not keep what was found similar to a photo.', error); }
+      }
       await guardPhotos([kept.id, removed.id], async () => {
         const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
         if (version !== loadVersion.current) return;
@@ -848,7 +854,7 @@ const App: React.FC = () => {
       });
       if (loadedArchive.current !== archive) return;
       // It may already be gone from the stored photo, but it was still shown here.
-      const merge = (photo: Photo) => photo.id === id ? applyPhotoChanges(photo, [...changes, { path: ['restoredUrl'], value: undefined }, { path: ['restoredFrame'], value: undefined }]) : photo;
+      const merge = (photo: Photo) => photo.id === id ? applyStoredChanges(photo, [...changes, { path: ['restoredUrl'], value: undefined }, { path: ['restoredFrame'], value: undefined }]) : photo;
       const committed = committedPhotos.current.get(id);
       if (committed) committedPhotos.current.set(id, merge(committed));
       photosRef.current = photosRef.current.map(merge);
@@ -860,11 +866,11 @@ const App: React.FC = () => {
     } finally { setPhotoMutations(count => count - 1); }
   };
 
-  const handleScanIndexSave = async (source: Photo, index: ScanIndex, save: () => Promise<void>) => {
+  const handleScanIndexSave = async (source: Photo, save: () => Promise<ScanIndex>) => {
     if (renderedArchiveVersion !== loadVersion.current) throw new Error('Archive changed during indexing');
     const before = getCurrentPhoto(source.id);
     if (!before || before.originalUrl !== source.originalUrl || similaritySourceRevision(before) !== similaritySourceRevision(source)) throw new Error('Photo changed during indexing');
-    await save();
+    const index = await save();
     if (renderedArchiveVersion !== loadVersion.current) return;
     const merge = (photo: Photo): Photo => {
       if (photo.id !== source.id || photo.originalUrl !== source.originalUrl || similaritySourceRevision(photo) !== similaritySourceRevision(source) || !getCurrentPhoto(source.id)) return photo;
@@ -1131,7 +1137,7 @@ const App: React.FC = () => {
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
-    onSaveIndex: (photo, index) => handleScanIndexSave(photo, { similarityIndex: index }, () => storageService.savePhotoSimilarity(photo, index)),
+    onSaveIndex: (photo, index) => handleScanIndexSave(photo, () => storageService.savePhotoSimilarity(photo, index)),
   });
   // Last, so that only one job loads pictures.
   const finished = (job: { paused: boolean; running: boolean; completed: number; failed: number; total: number }) => job.paused || !job.running && job.completed + job.failed >= job.total;
@@ -1141,7 +1147,7 @@ const App: React.FC = () => {
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
-    onSaveIndex: (photo, index) => handleScanIndexSave(photo, { duplicateCheck: index }, () => storageService.saveDuplicateCheck(photo, index)),
+    onSaveIndex: (photo, index) => handleScanIndexSave(photo, () => storageService.saveDuplicateCheck(photo, index)),
     onBrokenOff: handleBrokenOff,
   });
 

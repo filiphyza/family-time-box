@@ -746,6 +746,21 @@ test('the page shows the picture that another device put in place while the answ
   expect([now.restoredUrl, now.faceRecognition, now.similarityIndex, now.otherScans]).toEqual([undefined, undefined, undefined, undefined]);
 });
 
+test('an enhanced version is saved while another device puts another picture in place: the page drops what it knew about the one before', async ({ page }) => {
+  const { server, records } = await open(page, 'cloud', pair());
+  await page.evaluate(() => {
+    const { photo } = storage.thumbnailCache(storage.adapter).get('b');
+    Object.assign(photo, { faceRecognition: { modelId: 'test', faces: [] }, similarityIndex: { modelId: 'test' }, duplicateCheck: { version: 1 } });
+  });
+  const theirs = link('photos/a/original');
+  const lost = loseAnswer(server, records, 'b', record => Object.assign(record, { originalUrl: theirs, originalRevision: 'theirs' }));
+  expect(await enhance(page)).toBe('done');
+  expect(lost()).toBe(true);
+  const now = await page.evaluate(() => shown('b'));
+  expect(now).toMatchObject({ originalUrl: theirs, originalRevision: 'theirs', restoredUrl: expect.any(String) });
+  expect([now.faceRecognition, now.similarityIndex, now.duplicateCheck]).toEqual([undefined, undefined, undefined]);
+});
+
 test('an enhanced version is refused when there is a newer one, and its files are removed', async ({ page }) => {
   const { server, records } = await open(page, 'cloud', pair());
   records.photos.b.restoredUrl = link('photos/a/original'); // made on another device

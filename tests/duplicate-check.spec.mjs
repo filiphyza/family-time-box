@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { archive, openCloudApp, photo } from './cloud-app.mjs';
+import { paintPhoto, savePainted } from './painted-photos.mjs';
 
 const DAY = 86_400_000;
 const CHECKED_FROM = Date.UTC(2026, 11, 29); // photos uploaded before are not marked
@@ -121,6 +122,7 @@ test('the check finds a second scan and saves what it found', async ({ page }) =
   await page.evaluate(async id => {
     const { storageService } = await import('/services/storageService.ts');
     const photo = (await storageService.loadPhotos()).find(photo => photo.id === id), { matches, ...check } = photo.duplicateCheck;
+    await storageService.saveDuplicateCheck(photo, null); // over a finished one, the copy alone would change nothing
     await storageService.saveDuplicateCheck(photo, check);
   }, second.id);
   await page.reload();
@@ -250,7 +252,7 @@ test('the Jobs window shows the check', async ({ page }) => {
   await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' }); });
   await page.reload();
   await page.locator('header').getByRole('button', { name: 'Úlohy', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Duplicitné fotografie', exact: true }).getByRole('button', { name: 'Pozastaviť', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Duplikáty', exact: true }).getByRole('button', { name: 'Pozastaviť', exact: true })).toBeVisible();
 });
 
 test('the check waits until the other jobs are done', async ({ page }) => {
@@ -301,6 +303,23 @@ test('what was found belongs to one original', async ({ page }) => {
   expect(result.edited).toEqual(result.before);
   expect(result).toMatchObject({ late: 'refused', foreign: 'refused' });
   expect(result.replaced).toBeUndefined();
+});
+
+for (const folder of [false, true]) test(`a copy alone does not replace what was compared already: ${folder ? 'folder' : 'browser'}`, async ({ page }) => {
+  await page.goto('/');
+  const { url } = await paintPhoto(page);
+  await savePainted(page, ['a', 'b'].map((id, index) => ({ id, fileName: `${id}.png`, originalUrl: url, uploadDate: index + 1 })), { a: { b: 0.9 } }, 'en', folder);
+  const { saved, kept, renewed } = await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    const read = async () => (await storageService.loadPhotos()).find(({ id }) => id === 'a');
+    const photo = await read(), { matches, ...check } = photo.duplicateCheck;
+    const saved = await storageService.saveDuplicateCheck(photo, check), kept = (await read()).duplicateCheck;
+    await storageService.saveDuplicateCheck(await read(), { ...check, version: check.version + 1 });
+    return { saved, kept, renewed: (await read()).duplicateCheck };
+  });
+  expect(kept.matches).toMatchObject([{ photoId: 'b', similarity: 0.9 }]);
+  expect(saved).toEqual({ duplicateCheck: kept }); // for the page
+  expect(renewed.matches).toBeUndefined();
 });
 
 test.describe('in the cloud', () => {
@@ -355,6 +374,39 @@ test.describe('in the cloud', () => {
     await searchDataSettled(page);
     await expect(section(page).getByRole('status')).toContainText('Waiting for archive');
     await nothingAsked(page);
+  });
+
+  test('a page that was opened earlier keeps what another device compared meanwhile', async ({ page }) => {
+    const data = await cloud(page), records = Object.values(data)[0];
+    await page.addInitScript(name => localStorage.setItem(name, 'true'), PAUSED);
+    await openCloudApp(page, { role: 'editor', data });
+    await searchDataSettled(page);
+    const theirs = matches => ({ duplicateCheck: { version: 1, originalRevision: 'legacy-v1', copy: { width: 1, height: 1, data: 'AA==' }, matches } });
+    const match = { photoId: 'two', similarity: 0.9, originalRevision: 'legacy-v1', outer: 'first', frame: { x: 0, y: 0, width: 100, height: 100 } };
+    records.photoIndexes = { one: theirs([match]), two: theirs([]), broken: theirs([]) };
+    await section(page).getByRole('button', { name: 'Resume', exact: true }).click();
+    await expect(section(page).getByRole('status')).toContainText('3/3');
+    await expect.poll(async () => (await asked(page, 'read')).length).toBe(3);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500))); // the next step would have started
+    expect(await asked(page, 'match')).toEqual([]);
+    expect(records.photoIndexes.one.duplicateCheck.matches).toEqual([match]);
+  });
+
+  test('the original of an enhanced photo is loaded once in a run', async ({ page, baseURL }) => {
+    test.setTimeout(120000);
+    await watch(page);
+    await enable(page);
+    await page.goto('/');
+    const loads = {}, photos = {};
+    for (const [index, picture] of [{ seed: 1 }, { seed: 1, cut: 0.05 }, { seed: 1, cut: 0.1 }, { seed: 1, cut: 0.15 }, { seed: 2 }, { seed: 3 }].entries()) {
+      const id = `p${index}`, body = Buffer.from((await paint(page, picture)).split(',')[1], 'base64');
+      await page.route(`**/painted/${id}.png`, route => { loads[id] = (loads[id] ?? 0) + 1; return route.fulfill({ contentType: 'image/png', headers: { 'cache-control': 'no-store' }, body }); });
+      photos[id] = photo(id, { originalUrl: `${baseURL}/painted/${id}.png`, restoredUrl: photo('x').originalUrl, thumbnailSource: 'restored', uploadDate: index + 1 });
+    }
+    const data = archive({ photos }), records = Object.values(data)[0];
+    await openCloudApp(page, { role: 'editor', data });
+    await expect.poll(() => Object.values(records.photoIndexes ?? {}).filter(({ duplicateCheck }) => duplicateCheck?.matches).length, { timeout: 60000 }).toBe(6);
+    expect(loads).toEqual(Object.fromEntries(Object.keys(photos).map(id => [id, 1])));
   });
 
   test('a new copy takes the place of all that was found before, and leaves the other search data alone', async ({ page }) => {

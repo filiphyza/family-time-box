@@ -1,4 +1,5 @@
 import type { DuplicateIndex, Photo, PhotoSimilarityIndex } from '../types';
+import { applyPhotoChanges, type PhotoChange } from './photoChanges';
 
 /**
  * Face signatures, scene fingerprints and the search for duplicates ("search data") are thousands of numbers per photo and
@@ -13,6 +14,15 @@ export type PhotoIndexes = Pick<Photo, typeof PHOTO_INDEX_FIELDS[number]>;
 /** What one job computed from an original, to be saved; null removes it. */
 export type ScanIndex = { similarityIndex: PhotoSimilarityIndex | null } | { duplicateCheck: DuplicateIndex | null };
 
+/**
+ * What has to be stored instead of `index`. A page that was opened before another device compared the photo knows only
+ * that there is no result, and would replace that one with a small copy of the same original.
+ */
+export const keepCompared = (stored: DuplicateIndex | undefined, index: ScanIndex): ScanIndex => {
+  const next = 'duplicateCheck' in index ? index.duplicateCheck : null;
+  return next && !next.matches && stored?.matches && stored.version === next.version && stored.originalRevision === next.originalRevision ? { duplicateCheck: stored } : index;
+};
+
 export const putScanIndex = (photo: Photo, index: ScanIndex): void => {
   for (const [field, value] of Object.entries(index)) {
     if (value === null) delete photo[field as keyof PhotoIndexes];
@@ -25,6 +35,10 @@ export const withoutIndexes = <T extends Partial<Photo>>(photo: T): Omit<T, keyo
   const { faceRecognition, similarityIndex, duplicateCheck, ...rest } = photo;
   return rest;
 };
+
+/** Brings the page's copy of a photo up to date. Search data says nothing about another picture, which another device may have put in place meanwhile. */
+export const applyStoredChanges = (photo: Photo, changes: PhotoChange[]): Photo =>
+  applyPhotoChanges(changes.some(({ path }) => path[0] === 'originalUrl' || path[0] === 'originalRevision') ? withoutIndexes(photo) as Photo : photo, changes);
 
 /** Only the search data of a record (absent fields stay absent). */
 export const indexesOf = (record: Partial<PhotoIndexes> | undefined | null): PhotoIndexes => {

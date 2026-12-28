@@ -1,6 +1,6 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
-import { putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
+import { keepCompared, putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
 import type { DeleteCondition } from './storageService';
@@ -192,8 +192,9 @@ export class BrowserPhotoStorage {
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
   saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision); }
 
-  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<void> {
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string): Promise<ScanIndex> {
     const db = await this.ready();
+    let kept = index;
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
       const store = transaction.objectStore(STORE_NAME);
@@ -206,7 +207,8 @@ export class BrowserPhotoStorage {
           if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
             throw new Error('The original photo changed while indexing it.');
           }
-          putScanIndex(photo, index);
+          kept = keepCompared(photo.duplicateCheck, index);
+          putScanIndex(photo, kept);
           store.put(photo);
         } catch (error) { failure = error; transaction.abort(); }
       };
@@ -214,6 +216,7 @@ export class BrowserPhotoStorage {
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save what was computed for a photo.'));
       transaction.onerror = () => {};
     });
+    return kept;
   }
 
   async saveThumbnail(photo: Photo): Promise<void> {

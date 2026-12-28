@@ -136,6 +136,63 @@ test.describe('joining', () => {
     await expect.poll(() => new URL(page.url()).searchParams.get('photo')).toBe('a');
   });
 
+  test.describe('a third scan that was only found similar to the removed one', () => {
+    /** The check goes on in the background. Notes which pictures it compares. */
+    const checking = page => page.addInitScript(() => {
+      localStorage.setItem('ancestry-lens-duplicates-paused', 'false');
+      window.compared = 0;
+      const NativeWorker = window.Worker;
+      window.Worker = class extends NativeWorker {
+        constructor(url, options) { super(url, options); this.duplicates = String(url).includes('duplicates.worker'); }
+        postMessage(message, ...rest) { if (this.duplicates && message.type === 'match') window.compared++; super.postMessage(message, ...rest); }
+      };
+    });
+    const three = [['a', 'b', 'c']], matchesOf = photo => photo.duplicateCheck.matches.map(({ photoId }) => photoId);
+
+    for (const [where, matches] of [['its own data', { a: { b: 0.95 }, c: { b: 0.9 } }], ['the data of the removed one', { a: { b: 0.95 }, b: { c: 0.9 } }]])
+      test(`is compared with the kept one, known from ${where}`, async ({ page }) => {
+        await checking(page);
+        await start(page, { prints: three, matches });
+        await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 2');
+        await join(page);
+        await expect.poll(async () => matchesOf((await stored(page)).c), { timeout: 30000 }).toEqual(['a']);
+        expect(await page.evaluate(() => window.compared)).toBe(1); // only this pair
+        await page.keyboard.press('Escape');
+        await page.goto('/?page=photos&edit&duplicates');
+        await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+        await join(page);
+        await expect(dialog(page)).toContainText('No photos are waiting');
+        const { a, b, c } = await stored(page);
+        expect([b, c]).toEqual([undefined, undefined]);
+        expect(a.otherScans).toHaveLength(2);
+      });
+
+    test('is not offered when it cannot be lined up with the kept one, and that is not tried again', async ({ page }) => {
+      await checking(page);
+      await start(page, { prints: [['a', 'b'], ['c']], matches: { a: { b: 0.95 }, c: { b: 0.9 } } });
+      await join(page);
+      await expect.poll(async () => matchesOf((await stored(page)).c), { timeout: 30000 }).toEqual([]);
+      await page.goto('/?page=photos&edit');
+      await expect(tile(page, 'c')).toBeVisible();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1000)));
+      expect(await page.evaluate(() => window.compared)).toBe(0);
+      await expect(page.getByRole('button', { name: /^Duplicates/ })).toHaveCount(0);
+    });
+
+    for (const [other, changes] of [['removed', { c: { separateFrom: ['b'] } }], ['kept', { a: { separateFrom: ['c'] } }]])
+      test(`is not offered when it was called a separate shot of the ${other} one`, async ({ page }) => {
+        await checking(page);
+        await start(page, { prints: three, matches: { a: { b: 0.95 }, c: { b: 0.9 } }, changes });
+        await join(page);
+        await expect.poll(async () => (await stored(page)).b).toBeUndefined();
+        await page.goto('/?page=photos&edit');
+        await expect(tile(page, 'c')).toBeVisible();
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1000)));
+        expect(await page.evaluate(() => window.compared)).toBe(0);
+        await expect(page.getByRole('button', { name: /^Duplicates/ })).toHaveCount(0);
+      });
+  });
+
   test('two people on one face: one tag is chosen and both people stay', async ({ page }) => {
     await start(page, { changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[0]))] }, b: { people: ['Eva'], faceTags: [tag('t2', 'Eva', middle(faces.b[0]))] } }) });
     await startJoining(page);
@@ -393,7 +450,7 @@ test.describe('scans in the editor', () => {
     await expect(told(page)).toContainText(CHECK);
   });
 
-  for (const [language, uncertain, goOn, check] of [['en', 'not certain that these are the same picture', 'Go on', CHECK], ['sk', 'Nie je isté, že je to tá istá fotka', 'Pokračovať', 'Skontrolujte, či označenia tvárí sedia na tvárach.']]) {
+  for (const [language, uncertain, goOn, check] of [['en', 'not certain that these are the same picture', 'Go on', CHECK], ['sk', 'Nie je isté, že je to tá istá fotografia', 'Pokračovať', 'Skontrolujte, či označenia tvárí sedia na tvárach.']]) {
     test(`a better scan that may be another picture is asked about too (${language})`, async ({ page }) => {
       const faces = await start(page, { language, address: '?photo=a&edit', prints: [['a']], changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] } }) });
       const { url } = await paintPhoto(page, { seed: 5, size: 1200, part: PART, stain: 20 }), editor = page.locator('dialog[open], [role=dialog]').first();

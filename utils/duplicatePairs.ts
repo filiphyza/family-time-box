@@ -1,6 +1,7 @@
-import type { DuplicateIndex, Photo, ScanMatch } from '../types';
+import type { DuplicateIndex, DuplicateMatch, Photo, ScanMatch } from '../types';
 import { similaritySourceRevision } from '../services/sceneEmbedding';
 import { DUPLICATE_VERSION, SHOWN_FROM } from './duplicateSearch';
+import { flipMatch } from './scanPlacement';
 
 export interface DuplicatePair { first: Photo; second: Photo; match: ScanMatch }
 
@@ -26,6 +27,27 @@ export const separateShots = (photos: Photo[]): (one: Photo, other: Photo) => bo
 };
 export const withSeparate = (photo: Photo, otherId: string): Photo => photo.separateFrom?.includes(otherId) ? photo : { ...photo, separateFrom: [...photo.separateFrom ?? [], otherId] };
 export const withoutSeparate = (photo: Photo, otherId: string): Photo => photo.separateFrom?.includes(otherId) ? { ...photo, separateFrom: photo.separateFrom.filter(id => id !== otherId) } : photo;
+
+const matchWith = (photo: Photo, other: Photo): DuplicateMatch | undefined =>
+  validCheck(photo)?.matches?.find(({ photoId, originalRevision }) => photoId === other.id && originalRevision === similaritySourceRevision(other));
+
+/**
+ * For photos that matched one that was joined into another photo since: that photo, by the id in the match. Nobody compared
+ * the two, so this has to be done, unless they are separate shots.
+ */
+export const joinedMatches = (photos: Photo[]): (photo: Photo) => Map<string, Photo> => {
+  const byId = new Map(photos.map(photo => [photo.id, photo])), currentId = currentPhotoId(photos), separate = separateShots(photos);
+  return photo => new Map((validCheck(photo)?.matches ?? []).flatMap(({ photoId }) => {
+    const kept = byId.has(photoId) ? undefined : byId.get(currentId(photoId));
+    return kept && kept.id !== photo.id && validCheck(kept) && !separate(photo, kept) && !matchWith(photo, kept) && !matchWith(kept, photo) ? [[photoId, kept] as const] : [];
+  }));
+};
+/** What only `removed` knows: the photos that were found similar to it, with a check that says so as well. For before it is deleted. */
+export const matchesToKeep = (photos: Photo[], removed: Photo): { photo: Photo; check: DuplicateIndex }[] => photos.flatMap(photo => {
+  const check = validCheck(photo), match = photo.id !== removed.id && matchWith(removed, photo);
+  if (!match || !check?.matches || matchWith(photo, removed)) return [];
+  return [{ photo, check: { ...check, matches: [...check.matches, { ...flipMatch(match), photoId: removed.id, originalRevision: similaritySourceRevision(removed) }] } }];
+});
 
 /** The same for both orders of the two photos. */
 export const pairKey = ({ first, second }: Pick<DuplicatePair, 'first' | 'second'>): string => JSON.stringify([first.id, second.id].sort());
