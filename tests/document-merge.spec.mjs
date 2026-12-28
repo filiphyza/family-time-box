@@ -297,6 +297,8 @@ test.describe('in the app, in the cloud', () => {
     await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
   }, user);
   const openLetter = async page => {
+    // After a reload the address opens it again.
+    if (new URL(page.url()).searchParams.has('document')) { await page.getByRole('dialog', { name: 'Document details', exact: true }).waitFor(); return; }
     await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
     await page.locator('.doc-tile').click();
   };
