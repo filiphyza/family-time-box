@@ -111,7 +111,12 @@ export class ArchiveNotOpenError extends Error {}
 /** A photo is stored differently than the page shows it, or it is gone. */
 export class PhotoChangedElsewhere extends Error {}
 
-/** The scan that is shown now cannot be read. Another one can take its place only if the owner says so. */
+/** There is certainly no picture at this address: the file is not there, is empty, or holds no picture. Trying again does not help. */
+export class PictureLost extends Error {}
+/** A picture could not be read just now: no connection, a busy server, a locked file, no permission. That says nothing about the picture. */
+export class PictureUnavailable extends Error {}
+
+/** The scan that is shown now is lost, see PictureLost. Another one can take its place only if the owner says so. */
 export class ScanUnreadable extends Error {}
 
 /** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. */
@@ -147,10 +152,16 @@ const base64ToBlob = async (base64: string): Promise<Blob> => {
 
 /** The picture at an address the page can show. Fails rather than returning something that is no complete picture. */
 export const readPicture = async (url: string): Promise<Blob> => {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('A picture could not be read.');
-  const blob = await response.blob();
-  if (!blob.size) throw new Error('A picture is empty.');
+  let response: Response, blob: Blob;
+  try { response = await fetch(url); blob = await response.blob(); }
+  catch (cause) {
+    // The picture itself is in a data URL, so nothing else can be the reason.
+    if (url.startsWith('data:')) throw new PictureLost('A picture is damaged.', { cause });
+    throw new PictureUnavailable('A picture could not be read.', { cause });
+  }
+  if (response.status === 404) throw new PictureLost('A picture is not there.');
+  if (!response.ok) throw new PictureUnavailable(`A picture could not be read (${response.status}).`);
+  if (!blob.size) throw new PictureLost('A picture is empty.');
   return blob;
 };
 const extensionOf = (blob: Blob): string => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png';
@@ -453,7 +464,13 @@ class FileSystemAdapter implements StorageAdapter {
   async scanAddress(stored: string): Promise<string> {
     if (!stored.startsWith('images/')) return stored; // the page has it already
     if (!this.imagesHandle) throw new Error('FileSystem not initialized');
-    const url = URL.createObjectURL(await (await this.imagesHandle.getFileHandle(stored.split('/').pop()!)).getFile());
+    let file: File;
+    try { file = await (await this.imagesHandle.getFileHandle(stored.split('/').pop()!)).getFile(); }
+    catch (cause) {
+      if ((cause as DOMException).name === 'NotFoundError') throw new PictureLost('A picture is not there.', { cause });
+      throw new PictureUnavailable('A picture could not be read.', { cause });
+    }
+    const url = URL.createObjectURL(file);
     storedAddresses.set(url, stored);
     return url;
   }

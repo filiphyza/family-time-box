@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, query, setDoc, updateDoc, where, type Firestore } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, query, runTransaction, setDoc, updateDoc, where, type Firestore, type Transaction } from 'firebase/firestore';
 import { deleteObject, getBytes, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 
 const emulated = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -113,6 +113,18 @@ describe.skipIf(!emulated)('security rules', () => {
     row('change the tree without a signature', nobody, db => updateDoc(doc(db, 'archive/familyTree'), { rootId: 'b' }));
     row('remove a person from the tree', ownerOnly, (db, me) => updateDoc(doc(db, 'archive/familyTree'), { people: [{ id: 'a' }], ...signed(me) }));
     row('delete a photo', ownerOnly, db => deleteDoc(doc(db, 'photos/marked')));
+    // Joining signs and deletes in two transactions that also read the notes and the photo that stays, see deletePhoto in services/storageService.ts.
+    const checked = (db: Firestore, id: string, change: (transaction: Transaction) => void, notes = id) => runTransaction(db, async transaction => {
+      const [photo] = await Promise.all([`photos/${id}`, `photoNotes/${notes}`, 'photos/joined'].map(path => transaction.get(doc(db, path))));
+      if (!photo.exists()) throw new Error('The photo should be there.');
+      change(transaction);
+    });
+    const sign = (db: Firestore, me: string) => checked(db, 'p', transaction => transaction.update(doc(db, 'photos/p'), { deletingBy: me, ...signed(me) }));
+    row('sign a joined photo that is about to be deleted', editors, sign);
+    row('delete a signed photo after a look at its notes and the photo that stays', ownerOnly, db => checked(db, 'marked', transaction => transaction.delete(doc(db, 'photos/marked'))));
+    row('delete a signed photo that has no notes', ownerOnly, db => checked(db, 'marked', transaction => transaction.delete(doc(db, 'photos/marked')), 'none'));
+    row('sign and then delete a joined photo', ownerOnly, async (db, me) => { await sign(db, me); await checked(db, 'p', transaction => transaction.delete(doc(db, 'photos/p'))); });
+    row('delete a joined photo without signing it', nobody, db => checked(db, 'p', transaction => transaction.delete(doc(db, 'photos/p'))));
     row('delete a photo nobody marked', nobody, db => deleteDoc(doc(db, 'photos/p')));
     row('delete a document', ownerOnly, db => deleteDoc(doc(db, 'documents/marked')));
     row('delete a document nobody marked', nobody, db => deleteDoc(doc(db, 'documents/d')));

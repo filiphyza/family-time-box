@@ -3,13 +3,13 @@ import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, mov
 import { applyPhotoChanges, sameValue } from '../utils/photoChanges';
 import { indexesOf, withoutIndexes } from '../utils/photoIndexes';
 import { createThumbnail } from '../utils/thumbnails';
-import { PhotoChangedElsewhere, readPicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
+import { PhotoChangedElsewhere, PictureLost, readPicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
 
 // Several scans in one photo. The pictures are copied first, then a record names them, and only then something is
 // removed: whatever fails, or if the page closes, a scan is in two places for a while, but never in none.
 
 export interface NewScan { dataUrl: string; fileName: string; brokenOff?: boolean }
-/** `keepUnreadable`: goes on when the scan that is shown now cannot be read. It stays with the others, with its address. */
+/** `keepUnreadable`: goes on when the scan that is shown now is lost, not when it cannot be read for the moment. It stays with the others, with its address. */
 export interface ShowOptions { keepUnreadable?: boolean }
 /** The open archive during one turn of the write queue. */
 interface OpenArchive {
@@ -86,7 +86,7 @@ const sizeOf = async (picture: Blob): Promise<{ width: number; height: number }>
   const image = new Image(), url = URL.createObjectURL(picture);
   try {
     image.src = url;
-    await image.decode();
+    try { await image.decode(); } catch (cause) { throw new PictureLost('A picture cannot be opened.', { cause }); }
     return { width: image.naturalWidth, height: image.naturalHeight };
   } finally { URL.revokeObjectURL(url); }
 };
@@ -96,20 +96,18 @@ const startsWith = async (picture: Blob, part: Blob): Promise<boolean> => {
   const [a, b] = await Promise.all([picture, part].map(async blob => new Uint8Array(await blob.arrayBuffer())));
   return b.length <= a.length && b.every((byte, index) => byte === a[index]);
 };
-/** Whether the copy has the very bytes of the picture. A picture that cannot be read is an error, a copy that cannot is no copy. */
+/** Only what is certainly lost may be replaced or left out. Everything else stops the work, and the photos stay as they are. */
+const nullIfLost = (error: unknown): null => { if (error instanceof PictureLost) return null; throw error; };
+/** Whether the copy has the very bytes of the picture. A lost picture is an error, a lost copy is no copy. */
 const isCopy = async (adapter: StorageAdapter, copy: string | undefined, picture: string | undefined): Promise<boolean> => {
   if (!picture || copy === picture) return true;
-  const original = await pictureAt(adapter, picture), other = copy && await pictureAt(adapter, copy).catch(() => null);
+  const original = await pictureAt(adapter, picture), other = copy && await pictureAt(adapter, copy).catch(nullIfLost);
   return Boolean(other) && other!.size === original.size && startsWith(original, other!);
 };
-/** Whether nothing is lost without this copy: it cannot be read or opened, or it is only the beginning of the picture. */
+/** Whether nothing is lost without this copy: it is not there, cannot be opened, or is only the beginning of the picture. */
 const isBroken = async (adapter: StorageAdapter, copy: string, picture: string | undefined): Promise<boolean> => {
-  let blob: Blob;
-  try { blob = await pictureAt(adapter, copy); } catch (error) {
-    if (error instanceof TypeError && copy.startsWith('http')) throw error; // no connection says nothing about the picture
-    return true;
-  }
-  try { await sizeOf(blob); } catch { return true; }
+  const blob = await pictureAt(adapter, copy).then(async found => { await sizeOf(found); return found; }).catch(nullIfLost);
+  if (!blob) return true;
   return Boolean(picture) && startsWith(await pictureAt(adapter, picture!), blob);
 };
 /** Whether an entry with the name of this scan is only a failed copy of it. Another picture that can be opened is a version of its own. */
@@ -126,11 +124,11 @@ const ownScan = async (adapter: StorageAdapter, photo: Photo, scan: ScanRef, fro
   for (const own of scansOf(photo)) if ((own.id === scan.id || own.id.startsWith(secondId(scan, from)))
     && await isCopy(adapter, own.originalUrl, scan.originalUrl) && await isCopy(adapter, own.restoredUrl, scan.restoredUrl)) return own;
 };
-/** What was changed about the scan `live`, which the other photo shows, since it was copied to `own`. */
-const withLatestMark = (photo: Photo, own: ScanRef, live: ScanRef): Photo => {
-  // Both are shown: a mark that somebody set on either one stays.
-  if (own.id === shownScanId(photo)) return live.needsRescan ? { ...photo, needsRescan: true } : photo;
-  const latest = { ...(live.needsRescan === undefined ? {} : { needsRescan: live.needsRescan }), ...(live.restoredUrl && live.restoredFrame ? { restoredFrame: live.restoredFrame } : {}) };
+/** What was changed about a scan of the other photo since it was copied to `own`. `live`: that photo shows it, so there it is as it is now. */
+const withLatestMark = (photo: Photo, own: ScanRef, theirs: ScanRef, live: boolean): Photo => {
+  // Elsewhere nobody can tell which one is newer: a mark that somebody set on either one stays.
+  if (own.id === shownScanId(photo)) return theirs.needsRescan ? { ...photo, needsRescan: true } : photo;
+  const latest = { ...(theirs.needsRescan || live && theirs.needsRescan === false ? { needsRescan: theirs.needsRescan } : {}), ...(live && theirs.restoredUrl && theirs.restoredFrame ? { restoredFrame: theirs.restoredFrame } : {}) };
   return { ...photo, otherScans: photo.otherScans?.map(scan => scan.id === own.id ? { ...scan, ...latest } : scan) };
 };
 /** Deleting a photo in the cloud deletes its folder of files. */
@@ -159,8 +157,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
     const addsNotes = adapter.notesApart && choices.fields.notes !== 'kept' && choices.fields.notes !== 'removed';
     if (again && missesDetails(addsNotes ? { ...latest, notes: joinTwoTexts(latest.notes, other.notes) } : latest, other, match)) return joinAnew(open, kept, removed.id);
 
-    const scans: ScanRef[] = [], failed = new Set<string>(), live = shownScan(other);
-    let liveCopy: ScanRef | undefined;
+    const scans: ScanRef[] = [], failed = new Set<string>(), copied: { own: ScanRef; theirs: ScanRef }[] = [];
     /** Its own name, or another one where that is taken by a picture that has to stay. */
     const freeId = async (scan: ScanRef): Promise<string> => {
       for (let n = 0; ; n++) {
@@ -172,7 +169,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
     };
     for (const scan of scansOf(other)) {
       const own = await ownScan(adapter, stored, scan, other);
-      if (own) { if (scan.id === live.id) liveCopy = own; continue; }
+      if (own) { copied.push({ own, theirs: scan }); continue; }
       const { originalUrl, restoredUrl } = scan, { restoredUrl: _, ...ref } = await asRef(adapter, scan);
       scans.push({ ...ref, id: await freeId(scan), ...await adapter.storeScan(kept.id, { originalUrl, ...(restoredUrl ? { restoredUrl } : {}) }) });
     }
@@ -181,7 +178,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
     if (!still || !samePhoto(still, removed)) throw new PhotoChangedElsewhere();
     let notes = latest.notes;
     let result = await saveChange(open, { latest, stored }, now => {
-      const marked = liveCopy ? withLatestMark(now, liveCopy, live) : now, others = (marked.otherScans || []).filter(({ id }) => !failed.has(id));
+      const marked = copied.reduce((photo, { own, theirs }) => withLatestMark(photo, own, theirs, theirs.id === shownScanId(other)), now), others = (marked.otherScans || []).filter(({ id }) => !failed.has(id));
       const base = scans.length ? { ...marked, otherScans: others } : marked;
       if (again) return scans.length ? { ...base, otherScans: [...others, ...scans] } : base;
       // The faces that were found help to tell whose tags are on one face. In the cloud they are not in the record.
@@ -230,7 +227,11 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
 /** Shows `scan`, with its stored addresses, in place of the present one, which goes to the others. */
 const show = async (open: OpenArchive, shown: { latest: Photo; stored: Photo }, scan: ScanPictures & Pick<ScanRef, 'id' | 'fileName' | 'needsRescan' | 'restoredFrame'>, match: ScanMatch | null, { keepUnreadable = false }: ShowOptions = {}): Promise<Photo> => {
   const { adapter } = open, present = shownScan(shown.stored);
-  const old = await asRef(adapter, present).catch(() => { if (keepUnreadable) return present; throw new ScanUnreadable(); });
+  const old = await asRef(adapter, present).catch(error => {
+    if (!(error instanceof PictureLost)) throw error;
+    if (keepUnreadable) return present;
+    throw new ScanUnreadable('The scan that is shown now is lost.', { cause: error });
+  });
   const pages = new Map<string, string>();
   for (const address of [scan.originalUrl, scan.restoredUrl]) if (address) pages.set(address, await adapter.scanAddress(address));
   const images: Partial<Photo> = { thumbnailUrl: await createThumbnail(pages.get(scan.restoredUrl || scan.originalUrl)!), thumbnailSource: scan.restoredUrl ? 'restored' : 'original' };
