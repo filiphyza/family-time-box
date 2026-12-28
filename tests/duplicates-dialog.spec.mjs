@@ -204,7 +204,7 @@ test('Back closes the dialog, Forward and a reload open it', async ({ page }) =>
 
 test('on a phone the pictures are one above the other, without sideways scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await start(page);
+  await start(page, { changes: { b: { dateOfPhoto: '1967-01-21', location: 'The garden behind the old house at the end of the village' } } });
   await open(page).click();
   await expect(cutouts(page, 'B')).toHaveCount(4);
   const [first, second] = await Promise.all(['a', 'b'].map(id => dialog(page).getByRole('img', { name: `Photo ${id}`, exact: true }).boundingBox()));
@@ -212,6 +212,9 @@ test('on a phone the pictures are one above the other, without sideways scrollin
   expect(await dialog(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   for (const name of ['Separate shots', 'Later']) await expect(action(page, name)).toBeInViewport({ ratio: 1 });
+  // A long place does not push the sizes under the buttons.
+  const size = await dialog(page).getByText(/^700 × \d+$/).boundingBox(), button = await action(page, 'Later').boundingBox();
+  expect(size.y + size.height).toBeLessThanOrEqual(button.y);
 });
 
 test('on a phone the button leaves the title alone', async ({ page }) => {
@@ -260,6 +263,31 @@ test('the notice after an upload', async ({ page }) => {
   await page.reload();
   await expect(dialog(page)).toBeVisible();
   await expect(notice).toHaveCount(0); // it is about this visit
+});
+
+test('the notice still comes when the photos could not be loaded right after the upload, and when another new photo is deleted', async ({ page }) => {
+  test.setTimeout(150000);
+  await start(page, { faces: [], checked: false, ids: ['a'] });
+  await page.evaluate(() => localStorage.setItem('ancestry-lens-duplicates-paused', 'false'));
+  await page.reload();
+  await expect(tile(page, 'a')).toBeVisible();
+  const again = await paintPhoto(page, { seed: 5, size: 800, part: PART }), other = await paintPhoto(page, { seed: 99, people: 2, warm: false });
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), load = storageService.loadPhotos;
+    storageService.loadPhotos = async () => { storageService.loadPhotos = load; throw new Error('offline'); };
+  });
+  await page.getByRole('button', { name: 'Upload Photos', exact: true }).click();
+  await page.locator('input[type=file]').setInputFiles(Object.entries({ again, other }).map(([name, { url }]) => ({ name: `${name}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(url.split(',')[1], 'base64') })));
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  const notice = page.getByRole('status').filter({ hasText: '1 new photo looks like one you already have' });
+  await expect(notice).toBeVisible({ timeout: 60000 });
+  const id = (await stored(page)).find(photo => photo.fileName === 'other.jpg').id;
+  await tile(page, id).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Delete photo', exact: true }).click();
+  await expect.poll(async () => (await stored(page)).length).toBe(2);
+  await page.waitForTimeout(300);
+  await expect(notice).toBeVisible();
 });
 
 test.describe('in the cloud', () => {
@@ -328,6 +356,29 @@ test.describe('in the cloud', () => {
     await open(page).click();
     await expect(position(page)).toHaveText('1 of 1');
     await expect(dialog(page).getByRole('img', { name: 'Photo three', exact: true })).toBeVisible();
+  });
+
+  test('comparing again takes back one decision and keeps what others added meanwhile', async ({ page }) => {
+    const { records } = await openCloudApp(page, { role: 'editor', data: await paired(page, { changes: { one: { separateFrom: ['two'] } } }) });
+    await expect(open(page)).toHaveText(/\(1\)/);
+    await tile(page, 'one').click();
+    const again = page.getByRole('button', { name: 'Compare again: Photo two', exact: true });
+    await expect(again).toBeVisible();
+    records.photos.one.separateFrom = ['two', 'other'];
+    const before = structuredClone(records.photos.one);
+    await again.click();
+    await expect.poll(() => records.photos.one.separateFrom).toEqual(['other']);
+    expect(records.photos.one).toEqual({ ...before, separateFrom: ['other'], changedBy: 'anna@example.invalid', changedVia: 'app' });
+    expect(records.photos.two.separateFrom).toBeUndefined();
+  });
+
+  test('a separate shot without a small picture gets a placeholder, not its original', async ({ page }) => {
+    await page.route('**/scans/two.jpg', route => route.fulfill({ status: 404 })); // so no small picture can be made of it either
+    await openCloudApp(page, { role: 'editor', data: await paired(page, { originals: { two: '/scans/two.jpg' }, changes: { one: { separateFrom: ['two'] }, two: { thumbnailUrl: '' } } }) });
+    await tile(page, 'one').click();
+    const item = page.getByRole('region', { name: 'Separate shots', exact: true }).getByRole('listitem');
+    await expect(item).toContainText('Photo two');
+    await expect(item.locator('img')).toHaveCount(0);
   });
 
   test('the address waits for the search data', async ({ page }) => {

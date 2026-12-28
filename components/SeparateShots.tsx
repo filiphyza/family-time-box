@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Image as ImageIcon } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { separateShots } from '../utils/duplicatePairs';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
@@ -21,7 +22,8 @@ export const SeparateShots: React.FC<SeparateShotsProps> = ({ photo, photos, lan
     {others.length > 0 && <ul className="space-y-2">{others.map(other => {
       const name = other.description || other.fileName;
       return <li key={other.id} className="flex items-center gap-3 text-sm text-ink">
-        <img src={other.thumbnailUrl || other.originalUrl} alt="" className="h-12 w-12 shrink-0 rounded-print object-cover" />
+        {other.thumbnailUrl ? <img src={other.thumbnailUrl} alt="" className="h-12 w-12 shrink-0 rounded-print object-cover" />
+          : <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-print bg-vellum text-ink-soft"><ImageIcon size={20} strokeWidth={1.5} aria-hidden="true" /></span>}
         <span className="line-clamp-2 min-w-0 flex-1 break-words">{name}</span>
         <button type="button" disabled={result === 'saving'} aria-label={`${d.compareAgain}: ${name}`} onClick={() => void compareAgain(other.id)}
           className="min-h-[40px] shrink-0 rounded border border-edge bg-paper px-3 font-semibold hover:border-ink-soft disabled:opacity-45 sm:min-h-[36px]">{d.compareAgain}</button>

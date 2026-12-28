@@ -51,10 +51,11 @@ const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; langua
   const date = photo.dateOfPhoto ? markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date) : d.noDate;
   const place = markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
   return <div className="min-w-0 break-words text-sm text-ink">
-    <p className="font-semibold">{[date, place].filter(Boolean).join(' · ')}</p>
-    <p>{d.people(photo.people?.length ?? 0)}</p>
+    {/* First: on a phone a long place may reach below the buttons. */}
     {scan.failed ? <p className="text-oxblood">{d.scanFailed}</p>
       : <p className="tabular-nums text-ink-soft">{scan.size ? `${scan.size.width} × ${scan.size.height}` : d.loading}</p>}
+    <p className="font-semibold">{[date, place].filter(Boolean).join(' · ')}</p>
+    <p>{d.people(photo.people?.length ?? 0)}</p>
   </div>;
 };
 

@@ -809,6 +809,7 @@ const App: React.FC = () => {
       if (archiveVersion === loadVersion.current) committedPhotos.current.delete(id);
       setPhotoSaveErrors(current => ({ ...current, [id]: false }));
       setPhotos(current => current.filter(photo => photo.id !== id));
+      setFreshIds(current => current.has(id) ? new Set([...current].filter(item => item !== id)) : current);
       setSelectedPhoto(current => current?.id === id ? null : current);
       const removed = photos.find(photo => photo.id === id);
       for (const source of [removed?.originalUrl, removed?.restoredUrl, removed?.thumbnailUrl]) {
@@ -1039,9 +1040,10 @@ const App: React.FC = () => {
     onBrokenOff: handleBrokenOff,
   });
 
-  // The notice after an upload comes once all of its photos were compared. Of two new ones that look alike, one counts.
-  const freshCompared = freshIds.size > 0 && !isLoading && !indexesLoading &&
-    (!duplicateCheck.paused && finished(duplicateCheck) || photos.every(photo => !freshIds.has(photo.id) || validCheck(photo)?.matches));
+  // The notice after an upload comes once all of its photos are loaded and were compared. Of two new ones that look alike, one counts.
+  const freshPhotos = photos.filter(photo => freshIds.has(photo.id));
+  const freshCompared = freshIds.size > 0 && !isLoading && !photoLoadError && !indexesLoading && freshPhotos.length === freshIds.size &&
+    (!duplicateCheck.paused && finished(duplicateCheck) || freshPhotos.every(photo => validCheck(photo)?.matches));
   const freshDuplicates = useMemo(() => new Set(duplicatePairs.flatMap(({ first, second }) =>
     [first, second].filter(photo => freshIds.has(photo.id)).sort((a, b) => b.uploadDate - a.uploadDate).slice(0, 1).map(photo => photo.id))).size, [duplicatePairs, freshIds]);
   useEffect(() => { if (freshCompared && !freshDuplicates) setFreshIds(new Set()); }, [freshCompared, freshDuplicates]);
