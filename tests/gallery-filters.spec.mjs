@@ -158,7 +158,7 @@ test('one button resets the search and every filter, and leaves the order alone'
   await expect(page.getByRole('button', { name: 'Zrušiť všetky filtre', exact: true })).toBeVisible();
   expect((await toolbar.boundingBox()).height).toBe(height);
   await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'en' }); });
-  await page.reload();
+  await page.goto('/');
   const reset = page.getByRole('button', { name: 'Reset all filters', exact: true });
   await expect(reset).toHaveCount(0); // nothing to reset
   await page.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('upload');
