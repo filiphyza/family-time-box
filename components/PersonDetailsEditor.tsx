@@ -5,6 +5,7 @@ import { getPersonLocations, type FamilyTreePersonDetails } from '../utils/famil
 import { partialDateDraft, serializePartialDate, formatPartialDate, type PartialDateDraft, type DatePrecision } from '../utils/partialDates';
 import { getPersonNameParts, personLabel, type MaidenNameInfo } from '../utils/people';
 import { saveProblem } from '../utils/saveProblem';
+import { useLeaveGuard } from '../utils/leaveGuard';
 import { translations } from '../utils/translations';
 
 export const personError = (error: unknown, language: Language) => {
@@ -13,14 +14,15 @@ export const personError = (error: unknown, language: Language) => {
   return code && t.treeErrors[code] || saveProblem(error, language, t.treeSaveFailed);
 };
 
-interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; /** Missing for someone who may only look. */ onSave?: (details: FamilyTreePersonDetails) => Promise<void> }
-export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameInfo, language, disabled, onEditing, onSave }) => {
+interface EditorProps { person: FamilyTreePerson; maidenNameInfo: MaidenNameInfo; language: Language; disabled: boolean; onEditing: (editing: boolean) => void; /** Opens or closes the form, once for each new object. */ request?: { edit: boolean } | null; /** Missing for someone who may only look. */ onSave?: (details: FamilyTreePersonDetails) => Promise<void> }
+export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameInfo, language, disabled, onEditing, request, onSave }) => {
   const t = translations[language];
   const descriptionHelpId = useId();
   const descriptionPrivacyId = useId();
   const descriptionPrivacyNotice = <p id={descriptionPrivacyId} className="ft-description-name-privacy" role="note"><Info size={16} aria-hidden="true" /><span><strong>{t.treeDescriptionNamePrivacyTitle}.</strong> {t.treeDescriptionNamePrivacy}</span></p>;
   const [editing, setEditingState] = useState(false);
-  const setEditing = (next: boolean) => { setEditingState(next); onEditing(next); };
+  const isOpen = useRef(false);
+  const setEditing = (next: boolean) => { isOpen.current = next; setEditingState(next); onEditing(next); };
   const [firstName, setFirstName] = useState(() => getPersonNameParts(person).firstName);
   const [lastName, setLastName] = useState(() => getPersonNameParts(person).lastName);
   const [maidenName, setMaidenName] = useState(person.maidenName || '');
@@ -34,7 +36,10 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
   const [living, setLiving] = useState(Boolean(person.living));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => () => onEditing(false), []); // another person was chosen
+  useEffect(() => {
+    if (isOpen.current) onEditing(true);
+    return () => onEditing(false); // another person was chosen
+  }, []);
   const lock = useRef(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -53,6 +58,17 @@ export const PersonDetailsEditor: React.FC<EditorProps> = ({ person, maidenNameI
     setMaidenName(person.maidenName || ''); setInheritMaidenName(person.maidenName === undefined);
     setBirth(partialDateDraft(person.birthDate)); setDeath(partialDateDraft(person.deathDate)); setLiving(Boolean(person.living)); setError(null); setEditing(true);
   };
+  const requested = useRef<{ edit: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!request || request === requested.current) return;
+    requested.current = request;
+    if (request.edit && !editing && onSave) open();
+    else if (!request.edit && editing) setEditing(false);
+  });
+  const draft = JSON.stringify([firstName, lastName, maidenName, descriptionName, locations, inheritMaidenName, relationshipGender, birth, death, living]);
+  const opened = useRef(draft);
+  useLayoutEffect(() => { if (editing) opened.current = draft; }, [editing]);
+  useLeaveGuard(() => editing && draft !== opened.current);
   if (!editing || !onSave) return <div className="ft-person-edit-section">
     {(person.birthDate || person.deathDate || person.living || person.descriptionName || savedLocations.length > 0) && <dl className="ft-life-dates">
       {person.descriptionName && <div><dt>{t.treeDescriptionName}</dt><dd>{person.descriptionName}</dd></div>}

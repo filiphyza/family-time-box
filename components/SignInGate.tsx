@@ -2,14 +2,29 @@ import React, { useState } from 'react';
 import { LogIn, Mail } from 'lucide-react';
 import type { FirebaseConfig, Language } from '../types';
 import { currentFirebaseUser, isSignInLink } from '../services/firebaseApp';
+import { parseRoute } from '../utils/route';
 import { memberId } from '../utils/roles';
 import { translations } from '../utils/translations';
 
 const EMAIL_KEY = 'ftb-sign-in-email';
 const waitingEmail = () => { try { return localStorage.getItem(EMAIL_KEY) || ''; } catch { return ''; } };
 const keepEmail = (email: string | null) => { try { if (email) localStorage.setItem(EMAIL_KEY, email); else localStorage.removeItem(EMAIL_KEY); } catch { /* storage blocked: the link asks for the address */ } };
+// Where the address led when the link was asked for: the link itself only leads to the app.
+const ADDRESS_KEY = 'ftb-sign-in-address';
+export const forgetAddress = () => { try { localStorage.removeItem(ADDRESS_KEY); } catch { /* storage blocked: nothing was kept */ } };
+const keepAddress = () => {
+  forgetAddress(); // of a link that was asked for before
+  if (!parseRoute(window.location.search)) return;
+  try { localStorage.setItem(ADDRESS_KEY, window.location.search); } catch { /* the app then opens on its first page */ }
+};
+const takeAddress = (): string => {
+  try { const address = localStorage.getItem(ADDRESS_KEY) || ''; localStorage.removeItem(ADDRESS_KEY); return address; } catch { return ''; }
+};
 /** The code in the address must not stay in the history, or be tried again after a reload. */
-const forgetLink = () => window.history.replaceState(window.history.state, '', window.location.pathname);
+const forgetLink = () => {
+  if (!isSignInLink(window.location.href)) return; // already done: two loads may have waited for the same sign-in
+  window.history.replaceState(window.history.state, '', window.location.pathname + takeAddress());
+};
 
 /** `ask`: a link was opened, but not who it was sent to. `failed`: it can be tried again. */
 export type LinkState = 'ask' | 'wrong' | 'failed' | 'expired' | null;
@@ -55,6 +70,7 @@ export const SignInGate: React.FC<Props> = ({ language, config, link, onGoogle, 
       const { sendSignInLink } = await import('../services/emailLink');
       await sendSignInLink(config, address);
       keepEmail(address);
+      keepAddress();
       setState({ sentTo: address });
     } catch (error) { console.error('The sign-in link could not be sent', error); setState('failed'); }
   };

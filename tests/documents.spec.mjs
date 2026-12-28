@@ -23,7 +23,7 @@ const seed = async (page, documents, { language = 'en', tree = TREE } = {}) => {
     }
   }, { documents, language, tree, COLORS });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Dokumenty' : 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Dokumenty' : 'Documents', exact: true }).first().click();
 };
 const stored = (page, id) => page.evaluate(async id => {
   const { storageService } = await import('/services/storageService.ts');
@@ -35,7 +35,7 @@ const png = (page, color = '#777') => page.evaluate(color => {
   const context = canvas.getContext('2d'); context.fillStyle = color; context.fillRect(0, 0, 300, 420);
   return canvas.toDataURL().split(',')[1];
 }, color).then(data => Buffer.from(data, 'base64'));
-const tile = (page, description) => page.getByRole('button', { name: new RegExp(description) });
+const tile = (page, description) => page.getByRole('link', { name: new RegExp(description) });
 const editor = page => page.getByRole('dialog', { name: 'Document details', exact: true });
 const viewer = page => page.getByRole('dialog', { name: 'Document viewer', exact: true });
 const position = scope => scope.getByLabel('Page position', { exact: true });
@@ -68,7 +68,7 @@ test('files added together become one document in name order, ready for its deta
   await expect(tile(page, 'Žatva')).toContainText('Anna Malá, Ján Malý → Teta Eva');
 
   await page.reload();
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   const saved = await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadDocuments())[0]);
   expect(saved.pages.map(item => item.fileName)).toEqual(['list 1.png', 'list 2.png', 'list 10.png']);
   expect(saved).toMatchObject({ name: 'Žatva 1955', date: '1955', senders: [{ name: 'Anna Malá', personId: 'a' }, { name: 'Ján Malý', personId: 'j' }], recipients: [{ name: 'Teta Eva' }] });

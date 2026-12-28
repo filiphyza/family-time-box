@@ -45,7 +45,7 @@ async function seed(page, storageType = 'local') {
     await storageService.saveFamilyTree(tree);
   }, storageType);
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await expect(page.getByTestId('family-tree-canvas')).toBeVisible();
 }
 async function stored(page) {
@@ -108,8 +108,8 @@ for (const storageType of ['local', 'filesystem']) test(`drawer edits keep share
     });
     expect(raw.every(photo => photo.originalUrl.startsWith('images/') && photo.thumbnailUrl.startsWith('images/'))).toBe(true);
   }
-  await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   const reopened = await editPerson(page, 'Anna Nováková');
   await expect(reopened.getByRole('combobox', { name: 'Date of birth precision', exact: true })).toHaveValue('year');
   await expect(reopened.getByRole('spinbutton', { name: 'Date of birth year', exact: true })).toHaveValue('1984');
@@ -229,7 +229,7 @@ test('only people without children can be deleted and photo tags remain', async 
   state = await stored(page);
   expect(state.tree.people.some(person => person.name === 'Peter')).toBe(false);
   expect(state.tree.families.some(family => family.parentIds.length === 1 && family.childIds.length === 0)).toBe(false);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   drawer = await selectPerson(page, 'Anna');
   await drawer.getByRole('button', { name: 'Delete person', exact: true }).click();
   await expect(confirm).toContainText('choose the starting person again');

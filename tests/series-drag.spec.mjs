@@ -121,7 +121,7 @@ test('a photo dropped on another photo starts a series with both', async ({ page
   await dropOn(page, tile(page, 'last').locator('.rk-frame'));
   await page.keyboard.type('Leto');
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('button', { name: /^Leto, / })).toBeVisible();
+  await expect(page.getByRole('link', { name: /^Leto, / })).toBeVisible();
   await expect(changed(page)).toContainText('2');
   const { alone, last, later } = await stored(page);
   expect(alone).toBeTruthy();

@@ -84,7 +84,7 @@ test.describe('what a confirmed suggestion changes', () => {
   });
 });
 
-const openPhoto = page => page.getByRole('button', { name: /Garden/ }).first().click();
+const openPhoto = page => page.getByRole('link', { name: /Garden/ }).first().click();
 const suggest = page => page.getByRole('button', { name: 'Suggest a correction', exact: true }).click();
 const form = page => page.getByRole('dialog', { name: 'Suggest a correction', exact: true });
 const list = records => Object.values(records.suggestions || {});
@@ -167,7 +167,7 @@ test.describe('a relative', () => {
 
   test('corrects a document and a person', async ({ page }) => {
     const { records } = await openCloudApp(page, { ...RELATIVE });
-    await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
     await page.locator('.doc-tile').click();
     await suggest(page);
     await expect(form(page).getByRole('radio', { name: 'Who is on it' })).toHaveCount(0);
@@ -177,7 +177,7 @@ test.describe('a relative', () => {
     await expect(form(page).getByRole('status')).toContainText('Sent.');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
     await page.getByRole('button', { name: 'Select Uncle Novák', exact: true }).click();
     await suggest(page);
     await form(page).getByRole('radio', { name: 'Birth', exact: true }).check();
@@ -256,7 +256,7 @@ test.describe('an editor', () => {
     const { records } = await openCloudApp(page, { ...EDITOR, data: suggested(suggestion('s', kind === 'photo' ? {} : { kind, targetId: 'letter' })) });
     if (kind === 'photo') await review(page);
     else {
-      await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+      await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
       await page.getByRole('button', { name: 'From the family (1)', exact: true }).click();
     }
     await expect(row(page, '1951')).toBeVisible();
@@ -295,7 +295,7 @@ test.describe('an editor', () => {
   test('confirms one for a document, from the page or while editing it', async ({ page }) => {
     const { records } = await openCloudApp(page, { ...EDITOR, data: suggested(
       suggestion('s', { kind: 'document', targetId: 'letter', field: 'location', value: 'Nitra' }), suggestion('m', { kind: 'document', targetId: 'letter', field: 'other', value: 'Page 2 comes first' })) });
-    await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
     await page.getByRole('button', { name: 'From the family (2)', exact: true }).click();
     await expect(row(page, 'Nitra')).toContainText('Letter');
     await row(page, 'Nitra').getByRole('button', { name: /^Confirm/ }).click();
@@ -310,7 +310,7 @@ test.describe('an editor', () => {
   test('confirms one for a person: the photos follow the new name', async ({ page }) => {
     const data = archive({ photos: { one: photo('one', { description: 'Garden', people: ['Uncle Novák'], personIds: ['uncle'] }) }, suggestions: { s: suggestion('s', { kind: 'person', targetId: 'uncle', field: 'name', value: 'Karol Novák' }) } });
     const { records } = await openCloudApp(page, { ...EDITOR, data });
-    await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
     await expect(page.getByRole('button', { name: 'From the family (1)', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Select Uncle Novák', exact: true }).click();
     await page.locator('#family-tree-details').getByRole('listitem').filter({ hasText: 'Karol Novák' }).getByRole('button', { name: /^Confirm/ }).click();
@@ -323,7 +323,7 @@ test.describe('an editor', () => {
     const tree = structuredClone(TREE);
     tree.people.find(person => person.id === 'uncle').deathDate = '1920';
     const { records } = await openCloudApp(page, { ...EDITOR, data: archive({ archive: { familyTree: tree }, suggestions: { s: suggestion('s', { kind: 'person', targetId: 'uncle', field: 'birthDate', value: '1931' }) } }) });
-    await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
     await page.getByRole('button', { name: 'From the family (1)', exact: true }).click();
     await row(page, '1931').getByRole('button', { name: /^Confirm/ }).click();
     await expect(row(page, '1931').getByRole('alert')).toBeVisible();

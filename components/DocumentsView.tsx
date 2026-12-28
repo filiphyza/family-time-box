@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { formatRoute } from '../utils/route';
+import { AddressLink } from './AddressLink';
 import { ArrowLeft, Files, FilterX, Loader2, PlusCircle, Sparkles } from 'lucide-react';
 import type { ArchiveDocument, DocumentPage, FilterState, Language } from '../types';
 import { translations } from '../utils/translations';
@@ -32,6 +34,8 @@ interface DocumentsViewProps {
   knownLocations: string[]; // places used anywhere in the archive
   filters: FilterState;
   onFiltersChange: (change: (filters: FilterState) => FilterState) => void;
+  place: DocumentPlace;
+  onPlaceChange: (change: (place: DocumentPlace) => DocumentPlace) => void;
   isEditing: boolean;
   onEditingChange: (editing: boolean) => void;
   navigationEdge: PhotoNavigationProps['activeEdge'];
@@ -41,7 +45,10 @@ interface DocumentsViewProps {
   family?: FamilySuggestionsApi;
 }
 
-const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string; language: Language; onOpen: () => void }> = ({ document, correspondence, language, onOpen }) => {
+/** The document that is open and its page, or adding one. */
+export interface DocumentPlace { id: string | null; pageId: string; adding: boolean }
+
+const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string; isEditing: boolean; language: Language; onOpen: () => void }> = ({ document, correspondence, isEditing, language, onOpen }) => {
   const d = documentTranslations[language];
   const [loaded, setLoaded] = useState(false);
   const cover = document.pages[0];
@@ -49,7 +56,7 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
   const name = document.name?.trim();
   const label = [name || document.description || correspondence || cover.fileName, date].filter(Boolean).join(' · ');
   return (
-    <button type="button" onClick={onOpen} title={label} className="rk-tile doc-tile group" style={{ '--ar': Math.min(Math.max(cover.aspect || 0.7, 0.4), 3) } as React.CSSProperties}>
+    <AddressLink to={formatRoute({ page: 'documents', document: document.id, edit: isEditing })} onOpen={onOpen} title={label} className="rk-tile doc-tile group" style={{ '--ar': Math.min(Math.max(cover.aspect || 0.7, 0.4), 3) } as React.CSSProperties}>
       <span className="rk-frame">
         {document.pages.length > 2 && <span aria-hidden="true" className="doc-sheet doc-sheet-2" />}
         {document.pages.length > 1 && <span aria-hidden="true" className="doc-sheet doc-sheet-1" />}
@@ -64,18 +71,19 @@ const DocumentCard: React.FC<{ document: ArchiveDocument; correspondence: string
       {date && <span className="rk-tile-meta">{date}</span>}
       {correspondence && <span className="text-sm leading-5 text-ink">{correspondence}</span>}
       {document.description && <span className="rk-tile-caption">{document.description}</span>}
-    </button>
+    </AddressLink>
   );
 };
 
 /** The Documents page: like the photo gallery, for things with several pages. */
-export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language, can, family }) => {
+export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, place, onPlaceChange, directory, familyGroups, knownLocations, filters, onFiltersChange, isEditing, onEditingChange, navigationEdge, language, can, family }) => {
   const d = documentTranslations[language];
-  const [adding, setAdding] = useState(false);
   const [failures, setFailures] = useState<ImportFailure[]>([]);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const { id: openId, pageId, adding } = place;
+  const setAdding = (adding: boolean) => onPlaceChange(current => ({ ...current, adding }));
+  const setPageId = (pageId: string) => onPlaceChange(current => ({ ...current, pageId }));
+  const close = () => onPlaceChange(current => ({ ...current, id: null }));
   const [sequence, setSequence] = useState<string[]>([]); // stays the same while the open document is edited
-  const [pageId, setPageId] = useState('');
   const { isRunning } = useAiRequests();
   usePageScrollLock(Boolean(openId));
 
@@ -91,12 +99,19 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   const documentLocations = useMemo(() => collectArchiveLocations(api.documents), [api.documents]);
   const meta = [d.count(shown.length), yearSpan(shown.map(document => document.date))].filter(Boolean).join(' · ');
 
-  const open = (document: ArchiveDocument, among: string[]) => { setSequence(among); setOpenId(document.id); setPageId(document.pages[0].id); };
+  const open = (document: ArchiveDocument, among: string[]) => { setSequence(among); onPlaceChange(() => ({ id: document.id, pageId: document.pages[0].id, adding: false })); };
   const byId = new Map<string, ArchiveDocument>(api.documents.map(document => [document.id, document]));
   const current = openId ? byId.get(openId) : undefined;
-  const available = sequence.filter(id => byId.has(id));
+  // Opened by its address: it stands among the documents the filters show.
+  const among = useMemo(() => {
+    if (!openId || sequence.includes(openId)) return sequence;
+    const listed = shown.map(document => document.id);
+    return listed.includes(openId) ? listed : api.documents.map(document => document.id);
+  }, [openId, sequence, shown, api.documents]);
+  useEffect(() => { if (current && among !== sequence) setSequence(among); }, [current, among, sequence]);
+  const available = among.filter(id => byId.has(id));
   const index = current ? available.indexOf(current.id) : -1;
-  const goTo = (step: -1 | 1) => { const next = byId.get(available[index + step]); if (next) open(next, sequence); };
+  const goTo = (step: -1 | 1) => { const next = byId.get(available[index + step]); if (next) open(next, among); };
   const navigation: PhotoNavigationProps = {
     index, total: available.length, language, activeEdge: navigationEdge, onPrevious: () => goTo(-1), onNext: () => goTo(1),
     labels: { group: d.navigation, position: d.position, previous: d.previous, next: d.next },
@@ -107,7 +122,6 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
     const result = await api.create([...files]);
     setFailures(result.failures);
     if (!result.id) return;
-    setAdding(false);
     // Straight to the details and the order of the pages.
     onEditingChange(true);
     open(api.get(result.id)!, [result.id, ...shown.map(document => document.id)]);
@@ -154,7 +168,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
   );
 
   const restoringIds = new Set((current?.pages || []).filter(page => isRunning(aiTarget('restore', current!.id, page.id))).map(page => page.id));
-  const pageProps = { language, directory, pageId, onPageChange: setPageId, onClose: () => setOpenId(null), navigation, restoringIds };
+  const pageProps = { language, directory, pageId, onPageChange: setPageId, onClose: close, navigation, restoringIds };
   return (
     <div className="rk-gallery">
       {failureList}
@@ -185,7 +199,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ api, directory, fa
         <div className="pt-6 sm:pt-8">
           {api.loading && !api.documents.length ? <PhotoGallerySkeleton label={d.loading} /> : shown.length ? (
             <div className="rk-grid">
-              {shown.map(document => <DocumentCard key={document.id} document={document} correspondence={correspondenceOf(document)} language={language} onOpen={() => open(document, shown.map(item => item.id))} />)}
+              {shown.map(document => <DocumentCard key={document.id} document={document} correspondence={correspondenceOf(document)} isEditing={isEditing} language={language} onOpen={() => open(document, shown.map(item => item.id))} />)}
             </div>
           ) : (
             <div className="flex flex-col items-center gap-4 py-20 text-center">

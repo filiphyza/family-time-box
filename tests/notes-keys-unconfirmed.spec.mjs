@@ -56,7 +56,7 @@ test('date, place and people can be marked as unconfirmed, and the marks show wh
   await expect(show).not.toContainText('Jozef Hyža (1960 - ?) (?)');
   await page.keyboard.press('Escape');
 
-  await page.reload();
+  await page.goto('/');
   const again = await open(page);
   await expect(again.getByRole('checkbox', { name: 'Unconfirmed: Date Taken', exact: true })).toBeChecked();
   await again.getByRole('checkbox', { name: 'Unconfirmed: Date Taken', exact: true }).uncheck();

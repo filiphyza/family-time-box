@@ -24,7 +24,7 @@ async function seed(page, { folder = false, language = 'en' } = {}) {
     for (const { id } of pages) await window.restorePage(id, '#208020');
   }, { folder, language });
   await page.reload();
-  await page.getByRole('button', { name: language === 'sk' ? 'Dokumenty' : 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: language === 'sk' ? 'Dokumenty' : 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   return page.getByRole('dialog', { name: language === 'sk' ? 'Údaje o dokumente' : 'Document details', exact: true });
 }

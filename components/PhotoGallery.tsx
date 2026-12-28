@@ -35,6 +35,7 @@ interface PhotoGalleryProps {
   onPhotoClick: (photo: Photo) => void;
   /** Given when each photo series is to be one item. */
   onSeriesClick?: (series: PhotoSeries) => void;
+  isEditing: boolean;
   language: Language;
   peopleLabels: (photo: Photo) => string[];
   showPlaces: boolean;
@@ -43,7 +44,7 @@ interface PhotoGalleryProps {
   onSelect: (ids: string[], selected: boolean) => void;
 }
 
-export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, onSeriesClick, language, peopleLabels, showPlaces, selection, onSelect }) => {
+export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick, onSeriesClick, isEditing, language, peopleLabels, showPlaces, selection, onSelect }) => {
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
   const [, setAspectVersion] = useState(0);
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -118,9 +119,9 @@ export const PhotoGallery: React.FC<PhotoGalleryProps> = ({ photos, onPhotoClick
     <div className="space-y-8">
       <div id={gridId} className="rk-grid">
         {items.slice(0, shownCount).map(({ photo, series }) => series ? (
-          <SeriesCard key={`series-${series.id}`} series={series} onClick={handleSeriesClick} selected={seriesSelected(series)} language={language} aspect={aspectOf(series.cover)} onAspect={handleAspect} />
+          <SeriesCard key={`series-${series.id}`} series={series} onClick={handleSeriesClick} selected={seriesSelected(series)} isEditing={isEditing} language={language} aspect={aspectOf(series.cover)} onAspect={handleAspect} />
         ) : (
-          <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
+          <PhotoCard key={photo.id} photo={photo} onClick={handleClick} selected={selection?.has(photo.id)} isEditing={isEditing} language={language} people={peopleLabels(photo)} showPlace={showPlaces} aspect={aspectOf(photo)} onAspect={handleAspect} />
         ))}
       </div>
       <div ref={loadMoreRef} className="flex flex-col items-center gap-3 py-4">

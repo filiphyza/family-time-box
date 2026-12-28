@@ -47,7 +47,7 @@ const openPhoto = async (page, id) => {
   return page.getByRole('dialog', { name: 'Photo Details' });
 };
 const openPerson = async (page, id) => {
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await page.getByRole('button', { name: 'Fit tree', exact: true }).click();
   await page.locator(`.ft-node[data-person-id="${id}"]`).click();
   return page.locator('#family-tree-details');
@@ -87,7 +87,7 @@ test('someone confirmed to be living is shown with the birth year only', async (
   const young = async () => (await stored(page)).tree.people.find(person => person.id === 'young');
   expect(await young()).toMatchObject({ birthDate: '1960-04-02', living: true });
 
-  await page.reload();
+  await page.goto('/');
   const editor = await openPhoto(page, 'young-photo');
   await expect(editor.getByRole('button', { name: 'Remove face tag: Jozef Hyža (1960)', exact: true })).toHaveCount(1);
   await page.keyboard.press('Escape');
@@ -257,7 +257,7 @@ test('photos of a deleted namesake do not pass to the other one', async ({ page 
   const { photos } = await stored(page);
   expect(photos['old-photo'].people).toEqual(['Jozef Hyža (1890 - 1962)']);
   expect(photos['both-photo'].people).toEqual(['Jozef Hyža (1890 - 1962)', 'Jozef Hyža', 'Anna Nová']);
-  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
   await page.getByRole('button', { name: 'All people', exact: true }).click();
   await page.getByRole('group', { name: 'All people', exact: true }).getByRole('checkbox', { name: 'Jozef Hyža (1960 - ?)', exact: true }).check();
   await expect.poll(() => shown(page)).toEqual(['both-photo', 'young-photo']);

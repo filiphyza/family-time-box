@@ -295,7 +295,7 @@ for (const rootId of ['me', 'dad']) test(`the browser preserves untangled partne
     const { storageService } = await import('/services/storageService.ts');
     await storageService.saveFamilyTree(tree);
   }, tree);
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   const maternal = page.locator('[data-family-id="maternal"]');
   const paternal = page.locator('[data-family-id="paternal"]');
   const assertRoutes = async () => {
@@ -320,7 +320,7 @@ for (const rootId of ['me', 'dad']) test(`the browser preserves untangled partne
   await page.getByRole('button', { name: 'Fit tree', exact: true }).click();
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await assertRoutes();
-  await page.reload(); await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.reload(); await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await assertRoutes(); await assertRootCentered();
   const saved = await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.loadFamilyTree());
   expect(saved).toEqual(tree);
@@ -391,7 +391,7 @@ test('the older cousin stays with their parents in the browser through zoom and 
     await storageService.saveFamilyTree(tree);
   }, tree);
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   const assertBranch = async () => {
     const cousin = await page.locator('[data-person-id="removed-cousin"]').boundingBox();
     const aunt = await page.locator('[data-person-id="aunt-spouse"]').boundingBox();
@@ -403,7 +403,7 @@ test('the older cousin stays with their parents in the browser through zoom and 
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await assertBranch();
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).click();
   await assertBranch();
   expect(await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.loadFamilyTree())).toEqual(tree);
 });

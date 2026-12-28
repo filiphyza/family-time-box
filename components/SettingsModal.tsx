@@ -4,6 +4,10 @@ import { X, Globe, History, Users, Cpu, Database, Save, AlertCircle, HardDrive, 
 import { DEFAULT_SLIDE_SECONDS } from './Slideshow';
 import { getThemeChoice, setThemeChoice, type ThemeChoice } from '../utils/theme';
 import { Language, AppSettings, FirebaseConfig, StorageType } from '../types';
+import { clearAddress } from '../hooks/useAddress';
+import { useLeaveGuard } from '../utils/leaveGuard';
+import { sameValue } from '../utils/photoChanges';
+import type { SettingsTab } from '../utils/route';
 import { translations } from '../utils/translations';
 import { storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
@@ -46,6 +50,7 @@ interface ApiKeyFieldProps {
 /** One provider key: its label with a status dot, the field to paste it, and which devices it works on. */
 const ApiKeyField: React.FC<ApiKeyFieldProps> = ({ id, name, label, busy, onSave, help, linkHref, linkText, t }) => {
   const [value, setValue] = useState(getEnteredAiKey(name));
+  useLeaveGuard(() => value.trim() !== getEnteredAiKey(name).trim());
   const source = aiKeySource(name), present = source !== 'none', cloud = getSharedAiSettings() !== null;
   return <div className="space-y-2">
     <div className="flex items-center justify-between gap-3">
@@ -87,12 +92,14 @@ interface SettingsModalProps {
   language: Language;
   onLanguageChange: (lang: Language) => void;
   onClose: () => void;
+  tab: SettingsTab;
+  onTabChange: (tab: SettingsTab) => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, historyOf, language: currentLanguage, onLanguageChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, historyOf, language: currentLanguage, onLanguageChange, onClose, tab, onTabChange: setActiveTab }) => {
   const t = translations[currentLanguage];
   const ai = aiSuggestionTranslations[currentLanguage];
-  const [activeTab, setActiveTab] = useState<'general' | 'people' | 'history' | 'storage'>('general');
+  const activeTab = tab === 'people' && !family || tab === 'history' && !historyOf || tab === 'storage' && !can.edit ? 'general' : tab;
   const [theme, setTheme] = useState<ThemeChoice>(getThemeChoice());
   const chooseTheme = (choice: ThemeChoice) => { setThemeChoice(choice); setTheme(choice); };
   const [settings, setSettings] = useState<AppSettings>(storageService.getSettings());
@@ -106,6 +113,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, histo
       appId: ""
     }, null, 2)
   );
+  const [openedConfig] = useState(fbConfig);
+  // The language is saved when it is chosen.
+  useLeaveGuard(() => fbConfig !== openedConfig || !sameValue({ ...settings, language: currentLanguage }, { ...storageService.getSettings(), language: currentLanguage }));
   const [saveStatus, setSaveStatus] = useState<string>('');
   const [fsConnected, setFsConnected] = useState<boolean>(
       settings.storageType === 'filesystem' && storageService.isFileSystemConnected()
@@ -171,8 +181,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, histo
       };
 
       const save = () => storageService.saveSettings(newSettings);
+      const saveAndReload = () => { clearAddress(); return save(); }; // what it points to is in the archive before
       // Both ask first when something is not saved yet; then nothing changes unless the user agrees.
-      if (storageService.needsReload(newSettings)) { await reloadApp(currentLanguage, save); return; }
+      if (storageService.needsReload(newSettings)) { await reloadApp(currentLanguage, saveAndReload); return; }
       if (newSettings.storageType === storageService.getSettings().storageType) save();
       else if (!await leaveArchive(currentLanguage, save)) return;
       setSettings(newSettings);

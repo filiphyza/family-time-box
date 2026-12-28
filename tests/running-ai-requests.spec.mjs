@@ -73,7 +73,7 @@ for (const kind of ['photo', 'document']) {
     await describeButton(editor).click();
     await expect.poll(() => calls.length).toBe(1);
     await close(page, editor);
-    await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
     editor = await editors[kind](page);
     await expect(analyzing(editor)).toBeDisabled();
     await expect(editor.getByRole('button', { name: `Delete ${kind}`, exact: true })).toBeDisabled();
@@ -91,7 +91,7 @@ for (const kind of ['photo', 'document']) {
     await editor.getByRole('button', { name: idle, exact: true }).click();
     await expect.poll(() => calls.length).toBe(1);
     await close(page, editor);
-    await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
     editor = await editors[kind](page);
     await expect(editor.getByRole('button', { name: busy, exact: true })).toBeDisabled();
     calls[0]({ json: restoredImage(PIXEL) });
@@ -218,7 +218,7 @@ test('a restoration that was running when the tab was closed does not block the 
   await editor.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect.poll(() => calls.length).toBe(1);
   await page.waitForTimeout(500); // until everything is stored
-  await page.reload();
+  await page.goto('/');
   editor = await openPhoto(page);
   await expect(editor.getByRole('button', { name: 'Restore', exact: true })).toBeEnabled();
   await expect(editor.getByRole('button', { name: 'Delete photo', exact: true })).toBeEnabled();

@@ -126,7 +126,7 @@ test('a document page turns with its restored version', async ({ page }) => {
     await storageService.saveDocumentResult(storageService.archiveKey(), 'letter', draw(240, 160, '#fed'), () => {}, (document, images) => ({ ...document, pages: document.pages.map((item, index) => index ? item : { ...item, ...images }) }));
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.getByText('A letter', { exact: true }).first().click();
   const editor = page.getByRole('dialog').first();
   const edit = editor.getByRole('button', { name: /^Edit/ });

@@ -31,12 +31,12 @@ export const open = async (page, context, onPost, onGet = () => undefined, { res
   return paid;
 };
 export const openPhoto = async (page, position = 0) => {
-  await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
   await page.locator('main img').nth(position).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 };
 export const openDocument = async page => {
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.locator('.doc-tile').click();
   const editor = page.getByRole('dialog', { name: 'Document details', exact: true });
   const viewer = page.getByRole('dialog', { name: 'Document viewer', exact: true });

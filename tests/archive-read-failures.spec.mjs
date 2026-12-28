@@ -134,7 +134,7 @@ for (const [kind, { start, end }] of Object.entries(failures)) {
     await failure(page).getByRole('button', { name: 'Try again', exact: true }).click();
     await expect(page.locator('input[type=file]')).toBeEnabled();
     await expect(failure(page)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Photos', exact: true }).first().click();
+    await page.getByRole('link', { name: 'Photos', exact: true }).first().click();
     await expect(page.locator('main img')).toHaveCount(3);
     expect(await stored(page)).toEqual(['one', 'three', 'two']);
   });
@@ -287,14 +287,14 @@ test('a tree that was missing when the archive was opened is not replaced once i
   await page.evaluate(async value => (await import('/services/storageService.ts')).storageService.saveFamilyTree(value), tree('a', 'b'));
   await page.evaluate(name => window.archive.hide(name), TREE);
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Your name', exact: true }).fill('Someone');
   await page.evaluate(name => window.archive.show(name), TREE);
   await page.getByRole('button', { name: 'Start my tree', exact: true }).click();
   await expect.soft(page.getByRole('alert')).toContainText('Nothing was saved');
   expect(await page.evaluate(async name => JSON.parse(await window.archive.text(name)).people.length, TREE)).toBe(2);
   await page.reload();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Select Person a', exact: true })).toBeVisible();
 });
 
@@ -443,7 +443,7 @@ test('a folder file is not written while it is being read', async ({ page }) => 
 });
 
 const renameInTree = async page => {
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   if (!await page.getByRole('button', { name: /edit details/i }).isVisible()) await page.getByRole('button', { name: 'Select Person a', exact: true }).click();
 };
 /** Page images without a list, as an interrupted first import by an earlier version left them. */
@@ -461,7 +461,7 @@ const imageCount = page => page.evaluate(async () => {
   for await (const name of (await (await window.archive.folder()).getDirectoryHandle('images')).keys()) if (name.startsWith('document_')) count++;
   return count;
 });
-const openDocuments = page => page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+const openDocuments = page => page.getByRole('link', { name: 'Documents', exact: true }).first().click();
 const startNew = page => page.getByRole('button', { name: 'Start a new documents list', exact: true });
 
 test('pages without a list: renaming names the cause, and the user can start a new list that keeps the images', async ({ page }) => {
@@ -531,7 +531,7 @@ test('the texts about lost documents are also in Slovak', async ({ page }) => {
     storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' });
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Dokumenty', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Dokumenty', exact: true }).first().click();
   await expect(page.getByRole('alert')).toContainText('Zoznam dokumentov (ancestry_documents.json) chýba');
   await expect(page.getByRole('button', { name: 'Začať nový zoznam dokumentov', exact: true })).toBeVisible();
 });

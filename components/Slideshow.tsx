@@ -166,22 +166,6 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
     setPlaying(value => !value);
   };
 
-  // Back (TV remote, Android, browser) closes the slideshow: it has its own history entry.
-  const leave = useRef(onClose);
-  const leavingToEdit = useRef(false);
-  leave.current = leavingToEdit.current && onEdit || onClose;
-  useEffect(() => {
-    if (!history.state?.ftbSlideshow) history.pushState({ ...history.state, ftbSlideshow: true }, '');
-    const onPop = () => leave.current();
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-  const close = () => {
-    if (history.state?.ftbSlideshow) history.back(); // popstate then closes
-    else leave.current();
-  };
-  const edit = onEdit && (() => { leavingToEdit.current = true; leave.current = onEdit; close(); });
-
   // Remote control. On the photo: ← → previous/next, OK play/pause, ↓ or ↑ to the controls.
   // In the controls: ← → move between buttons, OK presses, ↑ or Back returns to the photo.
   const [rowMode, setRowMode] = useState(false);
@@ -197,7 +181,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const media = MEDIA_KEYS[event.key] || MEDIA_CODES[event.keyCode];
     const onButton = event.target instanceof HTMLButtonElement;
-    if (isBackKey(event)) { event.preventDefault(); if (rowMode) leaveRow(); else close(); }
+    if (isBackKey(event)) { event.preventDefault(); if (rowMode) leaveRow(); else onClose(); }
     else if (media) {
       event.preventDefault();
       if (media === 'toggle') togglePlay();
@@ -205,7 +189,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
       else if (media === 'pause') setPlaying(false);
       else if (media === 'next') go(1);
       else if (media === 'previous') go(-1);
-      else close();
+      else onClose();
     }
     else if (rowMode && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
@@ -268,8 +252,8 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label={autoPlay ? t.slideshow : t.photoViewer} tabIndex={-1} onPointerMove={wake} onPointerDown={wake}
       className={`rk-plate fixed inset-0 outline-none [touch-action:pan-x_pan-y] z-50 flex flex-col bg-plate text-on-plate ${hidden ? 'cursor-none' : ''}`}>
       <div className={`absolute right-2 top-2 z-10 flex items-center sm:right-4 sm:top-4 sm:gap-2 transition-opacity duration-500 ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
-        {edit && <button type="button" onClick={edit} aria-label={t.enhanceEdit} title={t.enhanceEdit} className={control}><Edit3 size={20} strokeWidth={1.75} aria-hidden="true" /></button>}
-        <button type="button" onClick={close} aria-label={autoPlay ? t.closeSlideshow : t.close} title={autoPlay ? t.closeSlideshow : t.close} className={control}><X size={22} strokeWidth={1.75} aria-hidden="true" /></button>
+        {onEdit && <button type="button" onClick={onEdit} aria-label={t.enhanceEdit} title={t.enhanceEdit} className={control}><Edit3 size={20} strokeWidth={1.75} aria-hidden="true" /></button>}
+        <button type="button" onClick={onClose} aria-label={autoPlay ? t.closeSlideshow : t.close} title={autoPlay ? t.closeSlideshow : t.close} className={control}><X size={22} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
 
       <span aria-label={t.photoPosition} className={`absolute left-5 top-6 z-10 text-xs tabular-nums tracking-[.06em] text-on-plate/70 transition-opacity duration-500 ${hidden ? 'opacity-0' : 'opacity-100'}`}>{position + 1} / {total}</span>

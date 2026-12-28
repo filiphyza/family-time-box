@@ -49,14 +49,14 @@ test('recognition details stay behind the AI button, which counts suggestions an
   await toggle.click();
   await expect(editor.getByRole('button', { name: 'Confirm name: Anna', exact: true })).toBeVisible();
   await expect(editor.getByRole('region', { name: 'Date and place suggestions', exact: true })).toBeVisible();
-  await page.reload();
+  await page.goto('/');
   editor = await open(page);
   await expect(editor.getByRole('region', { name: 'Face recognition', exact: true })).toBeVisible();
 });
 
 test('the person form is divided into sections with the AI wording folded away', async ({ page }) => {
   await seed(page);
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   const drawer = page.locator('#family-tree-details');
   await drawer.getByRole('button', { name: 'Edit details', exact: true }).click();
   const form = drawer.getByRole('form', { name: 'Edit details', exact: true });

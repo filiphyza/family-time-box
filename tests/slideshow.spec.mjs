@@ -75,7 +75,7 @@ test('Play presents the filtered gallery with pause, back, forward, shuffle and 
 test('Play is only on the gallery page', async ({ page }) => {
   await seed(page);
   await expect(page.getByRole('button', { name: 'Play slideshow', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Family tree', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Play slideshow', exact: true })).toHaveCount(0);
 });
 

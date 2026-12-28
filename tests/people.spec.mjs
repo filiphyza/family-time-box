@@ -53,7 +53,7 @@ test('Add person creates a name, offers it on another photo, and preserves it af
   await dialog.getByRole('option', { name: 'Anna Nováková', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Remove person: Anna Nováková', exact: true })).toBeVisible();
   expect((await stored(page, 'people-2')).people).toEqual(['Anna Nováková']);
-  await page.reload();
+  await page.goto('/');
   dialog = await edit(page, 2);
   await expect(dialog.getByRole('button', { name: 'Remove person: Anna Nováková', exact: true })).toBeVisible();
   await dialog.getByRole('combobox', { name: 'Person name', exact: true }).fill('anna nováková');
@@ -131,7 +131,7 @@ test('people edits in a connected folder survive refresh and rapid writes preser
   });
   expect(people.find(photo => photo.id === 'people-1').people).toEqual(['Anna', 'Peter', 'Ján']);
   expect(people.find(photo => photo.id === 'people-2').people).toEqual(['Mária']);
-  await page.reload();
+  await page.goto('/');
   const reloaded = await edit(page, 2);
   await reloaded.getByRole('button', { name: 'Add person', exact: true }).click();
   await expect(reloaded.getByRole('option', { name: 'Anna', exact: true })).toBeVisible();

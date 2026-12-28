@@ -29,7 +29,7 @@ const stored = page => page.evaluate(async () => {
 });
 const tiles = page => page.locator('main .rk-tile:visible');
 const tile = (page, name) => tiles(page).filter({ has: page.getByRole('img', { name, exact: true }) });
-const seriesTile = (page, name = 'Svadba') => page.getByRole('button', { name: new RegExp(`^${name}, `) });
+const seriesTile = (page, name = 'Svadba') => page.locator('[data-series]').and(page.getByLabel(new RegExp(`^${name}, `)));
 const captions = page => tiles(page).evaluateAll(items => items.map(item => item.dataset.series ? `[${item.dataset.series}]` : item.title));
 const select = page => page.getByRole('button', { name: 'Select', exact: true }).click();
 const addDialog = async page => {

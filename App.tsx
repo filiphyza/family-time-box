@@ -23,6 +23,12 @@ import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
 import { collectArchiveLocations } from './utils/locations';
+import { filterIds, filtersFromIds, type FilterOptions } from './utils/filterIds';
+import { formatRoute, parseRoute, type Route, type SettingsTab } from './utils/route';
+import { clearAddress, useAddress } from './hooks/useAddress';
+import { AddressLink } from './components/AddressLink';
+import type { DocumentPlace } from './components/DocumentsView';
+import type { TreePlace } from './components/FamilyTree';
 import { emptyFilters, filterArchive, hasFilters, yearSpan } from './utils/archiveFilters';
 import { documentTranslations } from './utils/documentTranslations';
 import { useDocuments } from './hooks/useDocuments';
@@ -46,7 +52,7 @@ import { withIndexes } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
-import { openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
+import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
@@ -59,6 +65,9 @@ import { saveTyped, saveWhenLeft } from './utils/typedText';
 
 // Simple UUID generator fallback
 const generateId = () => Math.random().toString(36).substr(2, 9);
+
+const VIEW_OF_PAGE = { photos: 'gallery', documents: 'documents', tree: 'tree', upload: 'upload' } as const;
+const NO_DOCUMENT: DocumentPlace = { id: null, pageId: '', adding: false };
 
 class PhotoGone extends Error {}
 interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
@@ -99,8 +108,19 @@ const App: React.FC = () => {
   const [photoTool, setPhotoTool] = useState<PhotoTool>(null); // goes along from photo to photo
   const navigationEdge = useViewportEdge();
   usePageScrollLock(Boolean(selectedPhoto));
-  const [viewMode, setViewMode] = useState<ViewMode>('gallery');
-  const [showSettings, setShowSettings] = useState(false);
+  // Where the address leads (route null: the app's own address), until the archive is there to show it.
+  const [linkTo, setLinkTo] = useState<{ route: Route | null; closing: boolean; travelled?: boolean; chosen?: { filters?: boolean; edit?: boolean } } | null>(() => {
+    const route = parseRoute(window.location.search);
+    return route && { route, closing: false };
+  });
+  const [opening, setOpening] = useState<Route | null>(null); // the photo of an address, once its filters are applied
+  const [linkProblem, setLinkProblem] = useState<null | 'gone' | 'filters' | 'unread'>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>(() => linkTo?.route ? VIEW_OF_PAGE[linkTo.route.page] : 'gallery');
+  const [documentPlace, setDocumentPlace] = useState<DocumentPlace>(NO_DOCUMENT);
+  const [treePlace, setTreePlace] = useState<TreePlace>({});
+  const [treeGoal, setTreeGoal] = useState<TreePlace | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const showSettings = settingsTab !== null;
   const [showJobs, setShowJobs] = useState(false);
   const [similarityJob, setSimilarityJob] = useState<PhotoSimilarityJob | null>(null);
   const [isLoading, setIsLoading] = useState(true); // the archive loads on start
@@ -209,6 +229,7 @@ const App: React.FC = () => {
           openedArchive.current = opened;
           setMember(null);
           setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUploadIds(null);
+          setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); setOpenSeriesId(null); setOpening(null);
         }
         if (problem) {
           setFsNeeded(false); setCloudGate(null); setCloudEmail(null); setCloudUser(null);
@@ -226,7 +247,11 @@ const App: React.FC = () => {
         }
         const cloudConfig = settings.storageType === 'cloud' ? storageService.cloudConfig() : null;
         if (cloudConfig) {
+          const address = window.location.search;
           setSignInLink(await openSignInLink(cloudConfig, linkEmail));
+          // Signed in with a link: on to where the address led before.
+          const before = window.location.search !== address && parseRoute(window.location.search);
+          if (before) setLinkTo({ route: before, closing: false });
           const user = await currentFirebaseUser(cloudConfig);
           if (version !== loadVersion.current) return;
           setCloudEmail(user?.email || null);
@@ -310,14 +335,18 @@ const App: React.FC = () => {
     const config = storageService.cloudConfig();
     if (!config) return;
     setSignInError(false);
-    try { await signInWithGoogle(config); }
+    try { await signInWithGoogle(config); forgetAddress(); }
     catch (error) { console.error('Sign-in failed', error); setSignInError(true); return; }
     loadData();
   };
 
   const handleSignOut = async () => {
     const config = storageService.cloudConfig();
-    if (await leaveArchive(language, () => config && signOutOfFirebase(config))) loadData();
+    if (!await leaveArchive(language, async () => { if (config) await signOutOfFirebase(config); clearAddress(); forgetAddress(); })) return;
+    // The next person starts on the first page, not where this one was.
+    openedArchive.current = null;
+    setLinkTo(null); setLinkProblem(null); setViewMode('gallery'); setIsEditing(true);
+    loadData();
   };
   // Their place in the tree is where they see everything from.
   const checkDelete = async (personId: string) => {
@@ -326,7 +355,7 @@ const App: React.FC = () => {
   // Someone else signed in in another tab: what is on this page, saved or not, is not theirs.
   useEffect(() => {
     const config = cloudUser && storageService.cloudConfig();
-    return config ? onOtherUser(config, cloudUser, reloadPage) : undefined;
+    return config ? onOtherUser(config, cloudUser, () => { clearAddress(); reloadPage(); }) : undefined;
   }, [cloudUser]);
 
   const handleReconnectDrive = async () => {
@@ -344,7 +373,7 @@ const App: React.FC = () => {
   };
 
   const handleSettingsClosed = () => {
-      setShowSettings(false);
+      setSettingsTab(null);
       loadData();
       setLanguage(storageService.getSettings().language);
   };
@@ -747,6 +776,7 @@ const App: React.FC = () => {
     } finally { setPhotoMutations(count => count - 1); }
   };
   const handlePhotoClick = (photo: Photo) => {
+      setLinkTo(null); setLinkProblem(null);
       // Keep the visible gallery order stable while dates or filtered metadata are edited.
       const sequence = shownPhotos.map(item => item.id);
       setPhotoSequence(sequence.includes(photo.id) ? sequence : photos.map(item => item.id));
@@ -768,7 +798,9 @@ const App: React.FC = () => {
   const newUploads = useMemo(() => newUploadIds ? photos.filter(photo => newUploadIds.has(photo.id)) : [], [photos, newUploadIds]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
   // Searching or filtering is about the whole archive, so it leaves the new uploads.
-  const handleFiltersChange: typeof setFilters = next => { setNewUploadIds(null); setFilters(next); galleryPlace.current.scroll = 0; };
+  // Chosen while a link is still waiting for its data: this counts, not what the link says about it.
+  const chosenMeanwhile = (what: 'filters' | 'edit') => setLinkTo(current => current && { ...current, chosen: { ...current.chosen, [what]: true } });
+  const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUploadIds(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
     texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
@@ -777,7 +809,9 @@ const App: React.FC = () => {
 
   // Photo series: one item each in the gallery; an open one narrows the page to its photos.
   const groupSeries = storageService.getSettings().groupSeries === true;
-  const allSeries = useMemo(() => groupSeries ? collectSeries(photos) : [], [photos, groupSeries]);
+  // A series opened by its address is shown also when the gallery does not group them.
+  const withSeries = groupSeries || openSeriesId !== null;
+  const allSeries = useMemo(() => withSeries ? collectSeries(photos) : [], [photos, withSeries]);
   const openSeries = allSeries.find(series => series.id === openSeriesId);
   const shownPhotos = useMemo(() => openSeries ? filteredPhotos.filter(photo => photo.series?.id === openSeries.id) : filteredPhotos, [filteredPhotos, openSeries]);
   const handleSeriesClick = (series: PhotoSeries) => { galleryPlace.current = { scroll: window.scrollY, seriesId: series.id }; setOpenSeriesId(series.id); };
@@ -794,7 +828,14 @@ const App: React.FC = () => {
   }, [seriesShown]);
   useEffect(() => { if (openSeriesId && !seriesShown && !isLoading) setOpenSeriesId(null); }, [openSeriesId, seriesShown, isLoading]);
   useEscapeKey(closeSeries, Boolean(openSeries) && viewMode === 'gallery' && !selectedPhoto && !selection && !showSettings && !showJobs);
-  const openGallery = () => { if (viewMode === 'gallery') closeSeries(); setViewMode('gallery'); };
+  const openPage = (mode: ViewMode) => {
+    setLinkTo(null); setLinkProblem(null);
+    if (mode === 'gallery' && viewMode === 'gallery') closeSeries();
+    if (mode !== viewMode) { setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); }
+    setViewMode(mode);
+  };
+  const openGallery = () => openPage('gallery');
+  const changeEditing = (next: boolean) => { chosenMeanwhile('edit'); setIsEditing(next); };
 
   const shownSelected = selection ? shownPhotos.filter(photo => selection.has(photo.id)).length : 0;
   const selectPhotos = (ids: string[], selected: boolean) => setSelection(current => {
@@ -983,6 +1024,102 @@ const App: React.FC = () => {
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
 
+  // Search and filters as ids, for the address.
+  const viewerId = useMemo(() => familyTree && viewedFrom(familyTree, viewer).rootId || undefined, [familyTree, viewer]);
+  const groupsOf = useMemo<FilterOptions['groupsOf']>(() => id => familyTree?.people.some(person => person.id === id)
+    ? getFamilyGroups(viewedFrom(familyTree, id)).groups.map(group => ({ key: group.key, members: group.members.map(idKey) })) : [], [familyTree]);
+  const photoFilterIds = useMemo(() => filterIds(filters, { viewerId, groupsOf }), [filters, viewerId, groupsOf]);
+  const documentFilterIds = useMemo(() => filterIds(documentFilters, { viewerId, groupsOf }), [documentFilters, viewerId, groupsOf]);
+
+  const openDocument = documentPlace.id ? documents.documents.find(document => document.id === documentPlace.id) : undefined;
+  const onUploadPage = viewMode === 'upload' && can.edit;
+  const route: Route = {
+    ...(viewMode === 'documents' ? {
+      page: 'documents', document: openDocument?.id, p: openDocument && openDocument.pages.findIndex(page => page.id === documentPlace.pageId) + 1,
+      add: documentPlace.adding && can.edit && !openDocument, edit: isEditing, filters: documentFilterIds,
+    } : viewMode === 'tree' ? { page: 'tree', ...treePlace } : onUploadPage ? { page: 'upload' } : {
+      page: 'photos', photo: selectedPhoto?.id, series: seriesShown, mode: selectedPhoto && (presenting ? 'play' : reviewing ? 'review' : undefined),
+      edit: isEditing, filters: photoFilterIds,
+    }),
+    settings: settingsTab ?? undefined,
+  };
+  // As the app opens on its own: this has the app's own address.
+  const homeAddress = formatRoute({ page: 'photos', edit: can.edit });
+  const photosAddress = isEditing === can.edit ? '' : formatRoute({ page: 'photos', edit: isEditing });
+  const routeAddress = formatRoute(route);
+  const archiveOpen = !isLoading && !archiveBlocked && member !== null;
+  useAddress(route, routeAddress === homeAddress ? '' : routeAddress, archiveOpen && !linkTo && !opening && !(documentPlace.id && viewMode === 'documents' && documents.loading), t.leaveConfirm,
+    (next, closing) => setLinkTo({ route: next, closing, travelled: true }));
+
+  const busy = Boolean(uploadProgress || documents.progress) || tree.saving; // Settings stays closed meanwhile
+  useLayoutEffect(() => {
+    if (!linkTo || !archiveOpen) return;
+    const next: Route = { ...(linkTo.route || { page: 'photos', edit: true }) }, { chosen } = linkTo;
+    if (chosen?.filters) next.filters = next.page === 'documents' ? documentFilterIds : photoFilterIds;
+    if (chosen?.edit) next.edit = editingChosen;
+    const view = VIEW_OF_PAGE[next.page];
+    if (view !== viewMode) { setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); setViewMode(view); }
+    // What it needs may still be loading, or could not be read; the page then says so, and "Try again" comes back here.
+    const documentsReady = !documents.loading && !documents.loadError;
+    if (next.page === 'photos' && photoLoadError && (next.photo || next.series || next.filters)) return;
+    if (next.page === 'documents' && !documentsReady && (next.document || next.filters)) return;
+    const people = next.filters?.people || [], inDocuments = people.some(id => id.startsWith('~'));
+    if (inDocuments && documents.loading) return;
+    if (inDocuments && documents.loadError || treeLoadError && people.some(id => !id.startsWith('~'))) { setLinkProblem('unread'); return; }
+    if (next.page === 'tree' && next.person && (treeLoadError || !tree.shown)) return;
+
+    setLinkTo(null);
+    setShowJobs(false);
+    let problem: typeof linkProblem = null;
+    // Going back out of something keeps the mode chosen in there, as closing it does.
+    if ((next.page === 'photos' || next.page === 'documents') && !next.mode && !linkTo.closing) setIsEditing(Boolean(next.edit));
+    if (next.page === 'photos' || next.page === 'documents') {
+      const onPhotos = next.page === 'photos';
+      if (formatRoute({ page: next.page, filters: next.filters }) !== formatRoute({ page: next.page, filters: onPhotos ? photoFilterIds : documentFilterIds })) {
+        const { filters: found, missing } = filtersFromIds(next.filters, {
+          people: directory.people.map(person => person.key), places: collectArchiveLocations(onPhotos ? photos : documents.documents), viewerId, groupsOf,
+        });
+        if (missing) problem = 'filters';
+        if (onPhotos) handleFiltersChange(found); else setDocumentFilters(found);
+      }
+    }
+    if (next.page === 'photos') {
+      const seriesThere = !next.series || collectSeries(photos).some(series => series.id === next.series);
+      if (!seriesThere) problem = 'gone';
+      setOpenSeriesId(seriesThere && next.series || null);
+      if (!next.photo) setSelectedPhoto(null);
+      else setOpening(next);
+    } else setSelectedPhoto(null);
+    if (next.page === 'documents') {
+      const document = next.document ? documents.documents.find(item => item.id === next.document) : undefined;
+      if (next.document && !document) problem = 'gone';
+      setDocumentPlace({ id: document?.id ?? null, pageId: document ? (document.pages[(next.p || 1) - 1] || document.pages[0]).id : '', adding: Boolean(next.add) && can.edit });
+    }
+    if (next.page === 'tree') {
+      const there = !next.person || tree.shown!.people.some(person => person.id === next.person);
+      if (!there) problem = 'gone';
+      const place: TreePlace = { person: there ? next.person : undefined, edit: there && Boolean(next.person && next.edit) && can.edit, chart: next.chart };
+      setTreePlace(place); setTreeGoal(place);
+    }
+    setLinkProblem(problem);
+    // Settings opened while a link was waiting for its data stay open; only Back and Forward close them.
+    if (showSettings && !next.settings) { if (linkTo.travelled) handleSettingsClosed(); }
+    else setSettingsTab(!busy && next.settings || null);
+  });
+  // The photo comes a render later, when the gallery it is part of has the filters of the address.
+  useLayoutEffect(() => {
+    if (!opening || !archiveOpen) return;
+    setOpening(null);
+    const photo = photosById.get(opening.photo!);
+    if (!photo) { setSelectedPhoto(null); setLinkProblem('gone'); return; }
+    const review = opening.mode === 'review' && can.edit;
+    const among = (review ? reviewQueue : shownPhotos).map(item => item.id);
+    setPhotoSequence(among.includes(photo.id) ? among : review ? [photo.id, ...among] : photos.map(item => item.id));
+    setReviewing(review);
+    setPresenting(opening.mode === 'play');
+    setSelectedPhoto(photo);
+  });
+
   // Edits that failed to save exist only on this page.
   useUnsavedInput(Object.values(photoSaveErrors).includes(true)); // a refused one was taken back
 
@@ -1013,16 +1150,16 @@ const App: React.FC = () => {
       {archiveProblem && <p className="text-sm text-ink-soft">{t.archiveHelp[archiveProblem]}</p>}
       {storageService.getSettings().storageType === 'filesystem' && <p className="text-sm text-ink-soft">{t.photosFileHelp}</p>}
       <button type="button" onClick={() => void loadData()} className="rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.treeRetry}</button>
-      {archiveProblem && <button type="button" onClick={() => setShowSettings(true)} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}
+      {archiveProblem && <button type="button" onClick={() => setSettingsTab('general')} className="ml-3 rounded border border-edge bg-paper px-4 py-2 text-sm font-semibold">{t.settings}</button>}
     </div>
   );
 
   const galleryProps = {
-    onPhotoClick: handlePhotoClick, selection: selection ?? undefined, onSelect: selectPhotos, language,
+    onPhotoClick: handlePhotoClick, isEditing, selection: selection ?? undefined, onSelect: selectPhotos, language,
     peopleLabels: (photo: Photo) => directory.onPhoto(photo).map(directory.label), showPlaces: storageService.getSettings().showPlaces !== false,
   };
   const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink disabled:text-sepia sm:h-10 sm:w-10'; // header: hover darkens the ink, no background
-  const upload = can.edit ? () => setViewMode('upload') : undefined;
+  const upload = can.edit ? () => openPage('upload') : undefined;
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
       className={`flex h-10 items-center gap-2 rounded border px-3 text-sm font-semibold lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
@@ -1030,9 +1167,9 @@ const App: React.FC = () => {
     </button>
   );
   const pageTabs = [
-    { mode: 'gallery', label: t.gallery, Icon: LayoutGrid },
-    { mode: 'documents', label: documentTranslations[language].title, Icon: FileText },
-    { mode: 'tree', label: t.familyTree, Icon: GitBranch },
+    { mode: 'gallery', to: photosAddress, label: t.gallery, Icon: LayoutGrid },
+    { mode: 'documents', to: formatRoute({ page: 'documents', edit: isEditing }), label: documentTranslations[language].title, Icon: FileText },
+    { mode: 'tree', to: formatRoute({ page: 'tree' }), label: t.familyTree, Icon: GitBranch },
   ] as const;
 
   return (
@@ -1047,11 +1184,11 @@ const App: React.FC = () => {
           </button>
 
           <nav className="ml-auto hidden h-full items-stretch gap-1 sm:flex" aria-label={t.appTitle}>
-            {pageTabs.map(({ mode, label, Icon }) => (
-              <button key={mode} type="button" onClick={() => mode === 'gallery' ? openGallery() : setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+            {pageTabs.map(({ mode, to, label, Icon }) => (
+              <AddressLink key={mode} to={to} onOpen={() => openPage(mode)} aria-current={viewMode === mode ? 'page' : undefined}
                 className={`flex items-center gap-2 border-b-2 px-3 pt-0.5 text-sm font-semibold transition-colors ${viewMode === mode ? 'border-oxblood text-ink' : 'border-transparent text-ink-soft hover:text-ink'}`}>
                 <Icon size={18} strokeWidth={1.5} aria-hidden="true" />{label}
-              </button>
+              </AddressLink>
             ))}
           </nav>
 
@@ -1059,7 +1196,7 @@ const App: React.FC = () => {
             {(isLoading || uploadProgress) && !(viewMode === 'gallery' && galleryLoading) && <RefreshCw className="mx-2 animate-spin text-ink-soft" size={18} aria-hidden="true" />}
             {can.edit && <JobsButton language={language} onClick={() => setShowJobs(true)} expanded={showJobs}
               active={!isLoading && !archiveBlocked && ((recognition.running && !recognition.paused) || (similarityIndexing.running && !similarityIndexing.paused))} />}
-            <button type="button" onClick={() => setShowSettings(true)} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
+            <button type="button" onClick={() => setSettingsTab('general')} className={iconButton} title={t.settings} aria-label={t.settings} disabled={Boolean(uploadProgress || documents.progress) || tree.saving}>
               <Settings size={20} strokeWidth={1.5} aria-hidden="true" />
             </button>
             {cloudEmail && (
@@ -1086,6 +1223,10 @@ const App: React.FC = () => {
           </div>
         )}
         {saveRefused && <p role="alert" className="mb-6 border-l-[3px] border-oxblood bg-vellum px-6 py-4 text-ink">{t.noPermission}</p>}
+        {linkProblem && <div role="status" className="mb-6 flex items-center justify-between gap-3 border-l-[3px] border-oxblood bg-vellum px-6 py-2 text-ink">
+          <p>{linkProblem === 'gone' ? t.linkGone : linkProblem === 'unread' ? t.linkUnread : t.linkFiltersGone}</p>
+          <button type="button" onClick={() => { setLinkTo(null); setLinkProblem(null); }} className="-mr-3 flex h-11 w-11 shrink-0 items-center justify-center rounded text-ink-soft hover:text-ink" aria-label={t.dismiss} title={t.dismiss}><X size={16} strokeWidth={1.5} aria-hidden="true" /></button>
+        </div>}
         {/* Drive Reconnection Alert */}
         {fsNeeded && (
             <div className="bg-amber-900/20 border border-amber-700/50 rounded-xl p-6 text-center mb-8 flex flex-col items-center gap-4">
@@ -1131,11 +1272,11 @@ const App: React.FC = () => {
               <button type="button" onClick={() => void loadData()} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
-            <FamilyTree tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
+            <FamilyTree place={treePlace} goal={treeGoal} onPlaceChange={setTreePlace} tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
-          !archiveBlocked && <DocumentsView api={documents} can={can} family={family} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
-            filters={documentFilters} onFiltersChange={setDocumentFilters} isEditing={isEditing} onEditingChange={setIsEditing} navigationEdge={navigationEdge} language={language} />
+          !archiveBlocked && <DocumentsView place={documentPlace} onPlaceChange={setDocumentPlace} api={documents} can={can} family={family} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
+            filters={documentFilters} onFiltersChange={next => { chosenMeanwhile('filters'); setDocumentFilters(next); }} isEditing={isEditing} onEditingChange={changeEditing} navigationEdge={navigationEdge} language={language} />
         ) : viewMode === 'upload' && can.edit ? (
           <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div className="text-center space-y-2">
@@ -1176,7 +1317,7 @@ const App: React.FC = () => {
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={can.edit ? setIsEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload}
+              isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload}
               sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
 
             <div className="pt-6 sm:pt-8">
@@ -1255,11 +1396,11 @@ const App: React.FC = () => {
 
       {/* Phone page tabs (Rieky v2 bottom bar) */}
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-hairline bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden" aria-label={t.appTitle}>
-        {pageTabs.map(({ mode, label, Icon }) => (
-          <button key={mode} type="button" onClick={() => mode === 'gallery' ? openGallery() : setViewMode(mode)} aria-current={viewMode === mode ? 'page' : undefined}
+        {pageTabs.map(({ mode, to, label, Icon }) => (
+          <AddressLink key={mode} to={to} onOpen={() => openPage(mode)} aria-current={viewMode === mode ? 'page' : undefined}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 border-t-2 text-xs font-semibold ${viewMode === mode ? 'border-oxblood text-oxblood' : 'border-transparent text-ink-soft'}`}>
             <Icon size={20} strokeWidth={1.5} aria-hidden="true" />{label}
-          </button>
+          </AddressLink>
         ))}
       </nav>
 
@@ -1282,7 +1423,7 @@ const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
-          <SettingsModal can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? family?.targets : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
+          <SettingsModal tab={settingsTab} onTabChange={setSettingsTab} can={member ? can : permissionsOf('owner')} family={cloudUser && can.managePeople && familyTree ? { people: familyTree.people, directory } : undefined} historyOf={cloudUser && member && can.edit ? family?.targets : undefined} language={language} onLanguageChange={handleLanguageChange} onClose={handleSettingsClosed} />
         </div>
       )}
 
