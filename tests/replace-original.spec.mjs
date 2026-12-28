@@ -149,7 +149,7 @@ test('failed folder commit preserves original bytes, preview, AI version, and me
 test('replacement supports TIFF and a photo with no AI version', async ({ page }) => {
   const { editor } = await seed(page, false, false);
   const width = 20, height = 10;
-  const rgba = new Uint8Array(width * height * 4).fill(255);
+  const rgba = Uint8Array.from({ length: width * height * 4 }, (_, at) => at % 4 === 3 ? 255 : at * 7 % 256); // one colour would be a broken-off scan
   const buffer = Buffer.from(UTIF.encodeImage(rgba, width, height));
   await replace(page, editor, { name: 'new-scan.tif', mimeType: 'image/tiff', buffer });
   await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();

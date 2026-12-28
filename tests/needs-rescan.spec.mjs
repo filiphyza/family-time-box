@@ -116,6 +116,28 @@ test('the mark is switched off for good', async ({ page }) => {
   await expect(checkbox(page)).not.toBeChecked();
 });
 
+test('a replaced original has the mark only when the new scan breaks off too', async ({ page }) => {
+  await start(page, { a: true, b: null });
+  page.on('dialog', dialog => dialog.accept());
+  const replace = async (id, buffer) => {
+    const before = (await stored(page)).find(photo => photo.id === id).originalRevision;
+    await page.getByLabel('Replace original', { exact: true }).and(page.locator('input')).setInputFiles({ name: 'new.tif', mimeType: 'image/tiff', buffer });
+    const now = async () => (await stored(page)).find(photo => photo.id === id);
+    await expect.poll(async () => (await now()).originalRevision).not.toBe(before);
+    return (await now()).needsRescan;
+  };
+  await tile(page, 'a').click();
+  expect(await replace('a', scan(90))).toBe(true);
+  await expect(checkbox(page)).toBeChecked();
+  expect(await replace('a', scan())).toBeUndefined();
+  await expect(checkbox(page)).not.toBeChecked();
+  await page.goto('/');
+  await tile(page, 'b').click();
+  await expect(checkbox(page)).not.toBeChecked();
+  expect(await replace('b', scan(90))).toBe(true); // it had no mark before
+  await expect(checkbox(page)).toBeChecked();
+});
+
 test('another scan starts without the mark, the same one turned keeps it', async ({ page }) => {
   await start(page, { a: true, b: true });
   const marks = await page.evaluate(async () => {

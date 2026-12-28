@@ -1623,12 +1623,14 @@ class StorageService {
     return write;
   }
 
-  public async replaceOriginal(photo: Photo, originalUrl: string): Promise<Photo> {
+  /** `brokenOff`: the new scan breaks off. */
+  public async replaceOriginal(photo: Photo, originalUrl: string, brokenOff = false): Promise<Photo> {
     const replacement = { ...photo };
     delete replacement.restoredUrl;
     delete replacement.restoredFrame;
     delete replacement.rejectedFaces;
-    delete replacement.needsRescan; // it was about the old scan
+    // The mark was about the old scan.
+    if (brokenOff) replacement.needsRescan = true; else delete replacement.needsRescan;
     delete replacement.autoSuggestions;
     return this.saveImages(replacement, originalUrl);
   }

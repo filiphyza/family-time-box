@@ -73,7 +73,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
     <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
       <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
       <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2">
-        <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs lg:basis-28">
+        <label className={`relative min-w-0 flex-1 basis-40 lg:max-w-xs ${rescanFilter ? 'lg:basis-28' : ''}`}>
           <span className="sr-only">{searchPlaceholder}</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
           <input ref={searchInput} type="search" placeholder={searchPlaceholder} value={filters.searchTerm}

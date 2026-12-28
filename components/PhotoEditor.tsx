@@ -68,7 +68,7 @@ interface PhotoEditorProps {
   /** Saves a result into the photo it was ordered for, also when that is not open any more. */
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onReplaceOriginal: (id: string, originalUrl: string) => Promise<void>;
+  onReplaceOriginal: (id: string, originalUrl: string, brokenOff?: boolean) => Promise<void>;
   /** Removes the AI-enhanced version, so that the original is shown again. */
   onRemoveRestored: (id: string) => Promise<void>;
   onRotate: (id: string, turns: QuarterTurns) => Promise<void>;
@@ -215,7 +215,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
       const image = new Image();
       image.src = prepared.dataUrl;
       await image.decode();
-      await onReplaceOriginal(photo.id, prepared.dataUrl);
+      await onReplaceOriginal(photo.id, prepared.dataUrl, prepared.brokenOff);
       setViewOriginal(true);
       setReplaceSuccess(true);
     } catch (error) {

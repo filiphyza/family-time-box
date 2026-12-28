@@ -703,7 +703,7 @@ const App: React.FC = () => {
     }
   };
 
-  const handleReplaceOriginal = (id: string, originalUrl: string) => changeImages(id, photo => storageService.replaceOriginal(photo, originalUrl));
+  const handleReplaceOriginal = (id: string, originalUrl: string, brokenOff?: boolean) => changeImages(id, photo => storageService.replaceOriginal(photo, originalUrl, brokenOff));
 
   const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
     await changeImages(id, photo => storageService.rotatePhoto(photo, turns));
