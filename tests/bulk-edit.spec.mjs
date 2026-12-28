@@ -76,7 +76,7 @@ test('date and place are entered on the selected photos only, and undone with th
   await save.click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('Photos changed: 2')).toBeVisible();
-  await expect(page.locator('.rk-check')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Select photos' })).toHaveCount(0);
   const changed = row('1970-02-28', 'Senica', [false, true]);
   expect(await stored(page)).toEqual({ ...original, one: changed, two: changed });
   await expect(tile(page, 'one')).toContainText('February 28, 1970');
@@ -175,6 +175,48 @@ test('selecting belongs to edit mode', async ({ page }) => {
   await page.getByRole('switch', { name: 'Edit mode' }).click();
   await expect(page.getByRole('region', { name: 'Select photos' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
+});
+
+for (const width of [700, 1024, 1280, 1440]) test(`Select stays in reach on a scrolled page (${width}px)`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 400 });
+  await seed(page);
+  await expect(page.locator('main .rk-tile')).toHaveCount(5);
+  await page.evaluate(() => { document.querySelector('main').style.minHeight = '3000px'; window.scrollTo(0, 600); });
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(600);
+  const select = page.getByRole('button', { name: 'Select', exact: true });
+  await expect(select).toHaveCount(1);
+  await expect(select).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('with a mouse the circle on a photo starts selecting', async ({ page }) => {
+  await seed(page);
+  const circle = name => tile(page, name).locator('.rk-check');
+  const bar = page.getByRole('region', { name: 'Select photos' });
+  await expect(page.locator('main .rk-check')).toHaveCount(5);
+  await circle('two').click();
+  await expect(bar).toContainText('Photos selected: 1');
+  await circle('four').click({ modifiers: ['Shift'] });
+  await expect(bar).toContainText('Photos selected: 3');
+  await circle('two').click();
+  await expect(bar).toContainText('Photos selected: 2');
+  await bar.getByRole('button', { name: 'Stop selecting', exact: true }).click();
+  await circle('one').click({ modifiers: ['Shift'] }); // a new selection has no range to go on from
+  await expect(bar).toContainText('Photos selected: 1');
+  await bar.getByRole('button', { name: 'Stop selecting', exact: true }).click();
+  await page.getByRole('switch', { name: 'Edit mode' }).click();
+  await expect(page.locator('main .rk-check')).toHaveCount(0);
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 900, height: 700 } });
+  test('the circles appear only while selecting', async ({ page }) => {
+    await seed(page);
+    await expect(page.locator('main .rk-tile')).toHaveCount(5);
+    await expect(page.locator('main .rk-check')).toHaveCount(0);
+    await startSelecting(page);
+    await expect(page.locator('main .rk-check')).toHaveCount(5);
+  });
 });
 
 for (const language of ['en', 'sk']) test(`everything fits a phone (${language})`, async ({ page }) => {

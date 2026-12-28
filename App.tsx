@@ -1354,7 +1354,7 @@ const App: React.FC = () => {
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
       className={`flex h-10 items-center gap-1.5 rounded border px-2.5 text-sm font-semibold sm:gap-2 sm:px-3 lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
-      <CheckSquare size={16} strokeWidth={1.5} aria-hidden="true" />{t.select}
+      <CheckSquare size={16} strokeWidth={1.5} aria-hidden="true" />{/* Only the icon where the toolbar would otherwise need another row. */}<span className="sm:max-md:sr-only lg:max-[1365px]:sr-only">{t.select}</span>
     </button>
   );
   const duplicatesButton = duplicatePairs.length > 0 && !archiveBlocked && (
@@ -1506,7 +1506,6 @@ const App: React.FC = () => {
                   className="flex h-10 items-center gap-2 rounded border border-edge bg-paper px-3 text-sm font-semibold text-ink hover:bg-vellum lg:h-9">
                   <Pencil size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden lg:inline">{t.seriesEdit}</span>
                 </button>}
-                <div className="hidden sm:block">{selectButton}</div>
                 {!archiveBlocked && <FamilySuggestionsButton family={family} suggestions={orphaned} language={language} />}
                 <div className="hidden sm:block">{duplicatesButton}</div>
                 {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} types={reviewTypes} onTypesChange={handleReviewTypesChange}
@@ -1516,7 +1515,7 @@ const App: React.FC = () => {
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
               isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload} rescanFilter={can.edit}
-              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={(selectButton || duplicatesButton) && <div className="flex gap-2">{selectButton}{duplicatesButton}</div>} />
+              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} action={<>{selectButton}{duplicatesButton && <div className="sm:hidden">{duplicatesButton}</div>}</>} />
 
             <div className="pt-6 sm:pt-8">
             {showingNewUploads && (
