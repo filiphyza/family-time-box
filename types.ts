@@ -25,6 +25,16 @@ export interface RestoredFrame {
   turns?: QuarterTurns;
 }
 
+/** A tiny grayscale copy of an original, for finding likely duplicates. */
+export interface GrayCopy { width: number; height: number; data: string } // base64, one byte a pixel, longest side 64
+
+/** Where one scan lies in another. `frame` places points of the outer photo on the inner one, as RestoredFrame does. */
+export interface ScanMatch { similarity: number; outer: 'first' | 'second'; frame: RestoredFrame }
+
+export interface DuplicateMatch extends ScanMatch { photoId: string; originalRevision: string } // this photo is 'first'
+
+export interface DuplicateIndex { version: number; originalRevision: string; copy: GrayCopy; matches?: DuplicateMatch[] } // no matches: not compared yet
+
 export interface FaceRecognitionIndex {
   modelId: string;
   faces: Array<{
