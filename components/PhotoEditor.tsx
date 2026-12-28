@@ -6,6 +6,7 @@ import { duplicateTranslations } from '../utils/duplicateTranslations';
 import { HistoryButton } from './HistoryButton';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
+import { storageService } from '../services/storageService';
 import * as AiService from '../services/aiProvider';
 import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
 import { trackWork } from '../utils/unsavedWork';
@@ -260,7 +261,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
   const handleDelete = async () => {
     if (isChanging() || isRestoring || isAnalyzing) return;
-    if (!window.confirm(t.deletePhotoConfirm.replace('{fileName}', photo.fileName))) return;
+    if (!window.confirm(duplicateTranslations[language].deletePhotoConfirm(photo.fileName, storageService.getSettings().storageType || 'local', photo.otherScans?.length || 0))) return;
     deletingRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);

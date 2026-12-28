@@ -234,7 +234,7 @@ test('the texts fit the number in both languages', async ({ page }) => {
   });
   expect(said).toEqual([
     [['1 new photo looks like one you already have', '1 person', '1 pair is left for later.'], ['2 new photos look like ones you already have', '2 people', '2 pairs are left for later.'], ['5 new photos look like ones you already have', '5 people', '5 pairs are left for later.']],
-    [['1 nová fotka sa podobá na fotku, ktorú už máte', '1 osoba', '1 dvojica zostáva na neskôr.'], ['2 nové fotky sa podobajú na fotky, ktoré už máte', '2 osoby', '2 dvojice zostávajú na neskôr.'], ['5 nových fotiek sa podobá na fotky, ktoré už máte', '5 osôb', '5 dvojíc zostáva na neskôr.']],
+    [['1 nová fotografia sa podobá na fotografiu, ktorú už máte', '1 osoba', '1 dvojica zostáva na neskôr.'], ['2 nové fotografie sa podobajú na fotografie, ktoré už máte', '2 osoby', '2 dvojice zostávajú na neskôr.'], ['5 nových fotografií sa podobá na fotografie, ktoré už máte', '5 osôb', '5 dvojíc zostáva na neskôr.']],
   ]);
 });
 
