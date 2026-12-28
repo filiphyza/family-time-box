@@ -72,7 +72,10 @@ async function check() {
   for (const first of ids) for (const { id: second, turns } of shortlist.nearest(first)) {
     if (!pairs.has(key(first, second))) pairs.set(key(first, second), { first, second, turns });
   }
-  const known = JSON.parse(fs.readFileSync(referenceFile, 'utf8')).duplicateGroups.flatMap(group => group.flatMap((one, at) => group.slice(at + 1).map(other => key(one, other))));
+  const groups = JSON.parse(fs.readFileSync(referenceFile, 'utf8')).duplicateGroups, present = new Set(ids);
+  const missing = new Set(groups.flat().filter(id => !present.has(id))).size;
+  if (missing) console.log(`${missing} photos of the reference have no preview; their pairs are left out`);
+  const known = groups.map(group => group.filter(id => present.has(id))).flatMap(group => group.flatMap((one, at) => group.slice(at + 1).map(other => key(one, other))));
   console.log(`Shortlist: ${pairs.size} pairs, ${known.filter(pair => pairs.has(pair)).length} of ${known.length} known ones: ${seconds()} with 1 thread`);
   const list = [...pairs.values()], matches = await share(list);
   const shown = list.map((pair, index) => ({ ...pair, match: matches[index] })).filter(({ match }) => match && match.similarity >= SHOWN_FROM)

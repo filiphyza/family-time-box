@@ -137,6 +137,50 @@ test('a point outside the other scan has no place', async ({ page }) => {
   expect(places[2]).not.toBeNull();
 });
 
+test('a point at the edge keeps its place, one clearly outside has none', async ({ page }) => {
+  await prepare(page);
+  const places = await page.evaluate(() => {
+    const { placePoint } = window.lab, frame = { x: 7.33, y: 11.17, width: 81.29, height: 70.13 };
+    const match = { similarity: 0.9, outer: 'first', frame };
+    const beyond = percent => placePoint({ x: frame.x + frame.width * (1 + percent / 100), y: frame.y - frame.height * percent / 100 }, match, 'first');
+    // Lining up may find that a scan lies up to 3 percent over the edge of the other.
+    const over = { similarity: 0.9, outer: 'second', frame: { x: -2, y: 0, width: 107, height: 100, turns: 1 } };
+    return { edge: beyond(0), near: beyond(2), far: beyond(5), back: placePoint({ x: 0, y: 50 }, over, 'first'), farBack: placePoint({ x: 100, y: 50 }, over, 'first') };
+  });
+  expect(places.edge.x).toBeCloseTo(100, 6);
+  expect(places.edge.x).toBeLessThanOrEqual(100);
+  expect(places.edge.y).toBeCloseTo(0, 6);
+  expect(places.near).toEqual({ x: 100, y: 0 });
+  expect(places.far).toBeNull();
+  expect(places.back).toEqual({ x: 50, y: 100 });
+  expect(places.farBack).toBeNull();
+});
+
+test('a swapped match does not keep what belongs to one photo', async ({ page }) => {
+  await prepare(page);
+  const frame = { x: 5, y: 6, width: 80, height: 90, turns: 1 };
+  const flipped = await page.evaluate(frame => window.lab.flipMatch({ similarity: 0.8, outer: 'first', frame, photoId: 'other', originalRevision: 'one' }), frame);
+  expect(flipped).toEqual({ similarity: 0.8, outer: 'second', frame });
+});
+
+test('measuring again with the other scan turned never makes a match worse', async ({ page }) => {
+  await prepare(page);
+  const losses = await page.evaluate(async () => {
+    const { picture, variants, turnGray, matchScans } = window.lab, { alignImages, resample } = await import('/utils/imageAlignment.ts');
+    const small = ({ width, height, data }) => resample({ width, height, data }, Math.round(width / 6), Math.round(height / 6));
+    const losses = [];
+    for (const seed of [1, 6]) for (const { name, image } of variants(seed).filter(({ name }) => name.includes('turned'))) {
+      const turns = name.includes('three') ? 1 : name.includes('twice') ? 2 : 3;
+      for (const [first, second, by] of [[small(image), small(picture(seed).image), turns], [small(picture(seed).image), small(image), 4 - turns]]) {
+        const loss = (alignImages(turnGray(first, by), second)?.similarity ?? 0) - (matchScans(first, second, by)?.similarity ?? 0);
+        if (loss > 0) losses.push(`picture ${seed} ${name}: ${loss}`);
+      }
+    }
+    return losses;
+  });
+  expect(losses).toEqual([]);
+});
+
 test('an even picture matches nothing', async ({ page }) => {
   await prepare(page);
   const found = await page.evaluate(() => {

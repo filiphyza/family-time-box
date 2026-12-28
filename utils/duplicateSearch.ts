@@ -163,7 +163,7 @@ export const matchScans = (first: GrayImage, second: GrayImage, turns?: 0 | Quar
   if (inSecond && (!inFirst || inSecond.similarity > inFirst.similarity)) {
     // A frame turns the outer scan. Here that is the second one, so it is measured again with that one turned.
     if (by) inSecond = alignImages(turnGray(second, opposite(by)), first);
-    if (inSecond) return result('second', inSecond, opposite(by));
+    if (inSecond && (!inFirst || inSecond.similarity > inFirst.similarity)) return result('second', inSecond, opposite(by));
   }
   return inFirst && result('first', inFirst, by);
 };
