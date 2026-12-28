@@ -106,6 +106,36 @@ test.describe('joining', () => {
     await expect(page.getByRole('button', { name: 'Duplicates (1)', exact: true })).toBeVisible();
   });
 
+  test('photos in a series: compared while the series is one item, counted once, and found by the old address', async ({ page }) => {
+    const series = { id: 'trip', name: 'Trip' }, in_ = people => ({ series, people });
+    await start(page, { prints: [['a', 'b'], ['c', 'd']], changes: { a: in_(['Anna']), b: { series: { ...series, cover: true }, people: ['Anna', 'Boris'] }, c: in_(['Eva']) } });
+    const card = page.locator('[data-series="trip"]:visible'), meta = page.locator('.rk-title-meta'), duplicates = page.getByRole('button', { name: 'Duplicates (1)', exact: true });
+    await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 2');
+    await expect(card).toHaveAccessibleName(/^Trip, .*3$/);
+    await join(page);
+    await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(card).toHaveAccessibleName(/^Trip, .*2$/);
+    await expect(meta).toHaveText('3 photos · 3 people');
+    expect((await stored(page)).a.series).toEqual({ ...series, cover: true });
+
+    // From an open series all pairs are compared, and Escape closes only the comparison.
+    await card.click();
+    await expect(page.getByRole('heading', { name: 'Trip', exact: true })).toBeVisible();
+    await duplicates.click();
+    await expect(dialog(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Trip', exact: true })).toBeVisible();
+    await expect(tile(page, 'a')).toBeVisible();
+    await expect(tile(page, 'd')).toHaveCount(0);
+
+    await page.goto('/?page=photos&series=trip&photo=b&edit');
+    await expect(scans(page).getByRole('listitem')).toHaveCount(2);
+    await expect.poll(() => new URL(page.url()).searchParams.get('photo')).toBe('a');
+  });
+
   test('two people on one face: one tag is chosen and both people stay', async ({ page }) => {
     await start(page, { changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[0]))] }, b: { people: ['Eva'], faceTags: [tag('t2', 'Eva', middle(faces.b[0]))] } }) });
     await startJoining(page);
