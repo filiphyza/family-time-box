@@ -129,10 +129,11 @@ const App: React.FC = () => {
 
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
-  const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number } | null>(null);
-  // Passing news fades after 4s; failures stay until dismissed (Rieky v2 Toast).
+  const [uploadSummary, setUploadSummary] = useState<{ saved: number; failed: number; total: number; incomplete: number } | null>(null);
+  // Passing news fades after 4s; what needs someone's attention stays until dismissed (Rieky v2 Toast).
+  const uploadNeedsAttention = Boolean(uploadSummary && (uploadSummary.failed || uploadSummary.incomplete));
   useEffect(() => {
-    if (!uploadSummary || uploadSummary.failed > 0) return;
+    if (!uploadSummary || uploadNeedsAttention) return;
     const timer = setTimeout(() => setUploadSummary(null), 4000);
     return () => clearTimeout(timer);
   }, [uploadSummary]);
@@ -162,7 +163,9 @@ const App: React.FC = () => {
   const t = translations[language];
 
   // Filters
-  const [filters, setFilters] = useState<FilterState>(emptyFilters);
+  const [chosenFilters, setFilters] = useState<FilterState>(emptyFilters);
+  // A relative may open an editor's address, but does not see which scans are damaged.
+  const filters = useMemo(() => chosenFilters.rescan && !can.edit ? { ...chosenFilters, rescan: undefined } : chosenFilters, [chosenFilters, can.edit]);
   const [photoSort, setPhotoSort] = useState<PhotoSort>(loadPhotoSort);
   // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
   // otherwise land after every dated photo, far below the screen.
@@ -388,7 +391,7 @@ const App: React.FC = () => {
     setUploadErrors([]);
     setUploadSummary(null);
     const failures: string[] = [];
-    let imported = 0;
+    let imported = 0, incomplete = 0;
     let upload: UploadTime | null = null;
     setUploadProgress({ total: selectedFiles.length, completed: 0, saved: 0, failed: 0, currentFile: selectedFiles[0].name, phase: 'reading' });
     try {
@@ -406,8 +409,10 @@ const App: React.FC = () => {
             id, originalUrl: prepared.dataUrl, fileName: prepared.fileName,
             uploadDate, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
             ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}),
+            ...(prepared.brokenOff ? { needsRescan: true } : {}),
           });
           imported++;
+          if (prepared.brokenOff) incomplete++;
           upload = { from: Math.min(upload?.from ?? uploadDate, uploadDate), to: Math.max(upload?.to ?? uploadDate, uploadDate) };
         } catch (error) {
           console.error('Photo import failed', file.name, error);
@@ -431,7 +436,7 @@ const App: React.FC = () => {
       }
     } finally {
       setUploadErrors(failures);
-      setUploadSummary({ saved: imported, failed: failures.length, total: selectedFiles.length });
+      setUploadSummary({ saved: imported, failed: failures.length, total: selectedFiles.length, incomplete });
       setUploadProgress(null);
       setIsLoading(false);
       uploadingRef.current = false;
@@ -803,7 +808,7 @@ const App: React.FC = () => {
   const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUpload(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
     texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
-    personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto,
+    personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto, needsRescan: photo.needsRescan,
   })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
 
@@ -1321,7 +1326,7 @@ const App: React.FC = () => {
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload}
+              isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload} rescanFilter={can.edit}
               sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
 
             <div className="pt-6 sm:pt-8">
@@ -1412,10 +1417,11 @@ const App: React.FC = () => {
       {uploadSummary && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
           <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2.5 text-sm text-ink shadow-float animate-[rk-fade_.2s_ease-out]">
-            <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${uploadSummary.failed > 0 ? 'bg-oxblood' : 'bg-poplar'}`} />
+            <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${uploadNeedsAttention ? 'bg-oxblood' : 'bg-poplar'}`} />
             <span>
               {t.uploadComplete} · {t.uploadSaved}: {uploadSummary.saved} / {uploadSummary.total}
               {uploadSummary.failed > 0 && ` · ${t.uploadFailedCount}: ${uploadSummary.failed}`}
+              {uploadSummary.incomplete > 0 && ` · ${t.scansIncomplete(uploadSummary.incomplete)}`}
             </span>
             <button type="button" onClick={() => setUploadSummary(null)} className="-mr-1 rounded p-1 text-ink-soft hover:text-ink" aria-label={t.dismiss} title={t.dismiss}>
               <X size={16} strokeWidth={1.5} aria-hidden="true" />

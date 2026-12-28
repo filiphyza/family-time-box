@@ -1,3 +1,4 @@
+import { isBrokenOff } from './brokenScan';
 import { loadOnDemand } from './lazyLoad';
 import { convertedTiffName, decodeFirstTiffPage, decodeTiffPages, ORIENTATION_TRANSFORMS, UNSUPPORTED_TIFF, uploadKind, type DecodedTiff } from './imageUploadCore';
 
@@ -5,6 +6,8 @@ export interface PreparedUpload {
   dataUrl: string;
   fileName: string;
   dateOfPhoto?: string;
+  /** The scan breaks off. Only known for a TIFF: other files are looked at in the background. */
+  brokenOff?: boolean;
 }
 
 const readDataUrl = (file: Blob): Promise<string> => new Promise((resolve, reject) => {
@@ -58,7 +61,7 @@ export const prepareImageUpload = async (file: File, onProgress?: (phase: 'readi
   // Give React and the browser a chance to paint before synchronous TIFF decoding.
   await new Promise<void>(resolve => setTimeout(resolve, 0));
   const page = decodeFirstTiffPage(UTIF, buffer);
-  return { dataUrl: tiffPageToJpeg(page), fileName: convertedTiffName(file.name), dateOfPhoto: page.dateOfPhoto };
+  return { dataUrl: tiffPageToJpeg(page), fileName: convertedTiffName(file.name), dateOfPhoto: page.dateOfPhoto, brokenOff: isBrokenOff(page) };
 };
 
 /** Every page in a file added to a document: a TIFF may hold several, any other image is one page. */

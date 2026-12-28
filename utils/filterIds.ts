@@ -3,7 +3,7 @@ import { emptyFilters } from './archiveFilters';
 import { locationKey } from './locations';
 
 /** Search and filters as the address has them: ids of the chosen options, never their names. */
-export interface FilterIds { q: string; people: string[]; places: string[]; from: string; to: string }
+export interface FilterIds { q: string; people: string[]; places: string[]; from: string; to: string; rescan?: boolean }
 
 /** A family group as filter options: `members` are person keys. */
 export interface FilterGroup { key: string; members: string[] }
@@ -53,8 +53,8 @@ export const filterIds = (filters: FilterState, { viewerId, groupsOf }: Pick<Fil
   }
   people.push(...[...left].map(personId));
   const year = (value: string) => YEAR.test(value) ? value : ''; // half-typed years do not filter
-  const ids = { q: filters.searchTerm, people, places: [...new Set(filters.locations.map(placeId))], from: year(filters.startDate), to: year(filters.endDate) };
-  return ids.q || people.length || ids.places.length || ids.from || ids.to ? ids : undefined;
+  const ids = { q: filters.searchTerm, people, places: [...new Set(filters.locations.map(placeId))], from: year(filters.startDate), to: year(filters.endDate), ...(filters.rescan ? { rescan: true } : {}) };
+  return ids.q || people.length || ids.places.length || ids.from || ids.to || ids.rescan ? ids : undefined;
 };
 
 /** `missing`: something in the address is no longer an option, and was left out. */
@@ -70,5 +70,5 @@ export const filtersFromIds = (ids: FilterIds | undefined, options: FilterOption
     return found || [];
   });
   const locations = ids.places.flatMap(id => { const place = placesById.get(id); if (!place) missing = true; return place ? [place] : []; });
-  return { filters: { searchTerm: ids.q, people: [...new Set(people)], locations, startDate: ids.from, endDate: ids.to }, missing };
+  return { filters: { searchTerm: ids.q, people: [...new Set(people)], locations, startDate: ids.from, endDate: ids.to, ...(ids.rescan ? { rescan: true } : {}) }, missing };
 };

@@ -1628,6 +1628,7 @@ class StorageService {
     delete replacement.restoredUrl;
     delete replacement.restoredFrame;
     delete replacement.rejectedFaces;
+    delete replacement.needsRescan; // it was about the old scan
     delete replacement.autoSuggestions;
     return this.saveImages(replacement, originalUrl);
   }

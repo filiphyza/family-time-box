@@ -3,13 +3,13 @@ import { locationKey } from './locations';
 import { searchMatcher } from './textSearch';
 
 /** What the search box and the filters look at, for photos and documents alike. */
-export interface Filterable { texts: unknown[]; personKeys: string[]; location?: string; date?: string }
+export interface Filterable { texts: unknown[]; personKeys: string[]; location?: string; date?: string; needsRescan?: boolean }
 
 export const emptyFilters = (): FilterState => ({ searchTerm: '', people: [], locations: [], startDate: '', endDate: '' });
 
 /** Whether anything is searched for or filtered by. */
-export const hasFilters = ({ searchTerm, people, locations, startDate, endDate }: FilterState) =>
-  Boolean(searchTerm || people.length || locations.length || startDate || endDate);
+export const hasFilters = ({ searchTerm, people, locations, startDate, endDate, rescan }: FilterState) =>
+  Boolean(searchTerm || people.length || locations.length || startDate || endDate || rescan);
 
 export const filterArchive = <T>(items: T[], filters: FilterState, describe: (item: T) => Filterable): T[] => {
   const matches = searchMatcher(filters.searchTerm);
@@ -18,7 +18,8 @@ export const filterArchive = <T>(items: T[], filters: FilterState, describe: (it
   const fromYear = /^\d{4}$/.test(filters.startDate) ? Number(filters.startDate) : null;
   const toYear = /^\d{4}$/.test(filters.endDate) ? Number(filters.endDate) : null;
   return items.filter(item => {
-    const { texts, personKeys, location, date } = describe(item);
+    const { texts, personKeys, location, date, needsRescan } = describe(item);
+    if (filters.rescan && !needsRescan) return false;
     if (!matches(...(texts as (string | undefined)[]))) return false;
     // Several people or places: an item matches when it has any of them.
     if (people.size && !personKeys.some(key => people.has(key))) return false;

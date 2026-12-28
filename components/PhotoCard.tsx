@@ -6,7 +6,7 @@ import { hasThumbnail } from '../utils/thumbnails';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import { formatRoute } from '../utils/route';
 import { AddressLink } from './AddressLink';
-import { Check, Loader2, Sparkles } from 'lucide-react';
+import { Check, Loader2, ScanLine, Sparkles } from 'lucide-react';
 import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
 
 interface PhotoCardProps {
@@ -60,6 +60,12 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
         {selected !== undefined && <span aria-hidden="true" className="rk-check">{selected && <Check size={16} strokeWidth={3} />}</span>}
         <span className="rk-badges">
           {hasAiSuggestions(photo) && <AiSuggestionBadge language={language} compact />}
+          {isEditing && photo.needsRescan && (
+            <span title={t.needsRescan} className="inline-flex items-center border border-oxblood bg-paper px-1.5 py-1 text-xs leading-none text-oxblood">
+              <ScanLine size={12} aria-hidden="true" />
+              <span className="sr-only">{t.needsRescan}</span>
+            </span>
+          )}
           {isRestoring && (
             <span className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold text-ink-soft">
               <Loader2 size={12} className="animate-spin" aria-hidden="true" />

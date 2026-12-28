@@ -35,15 +35,17 @@ export const parseRoute = (search: string): Route | null => {
   const named = oneOf(PAGES, params.get('page')), settings = oneOf(TABS, params.get('settings'));
   const year = (name: string) => YEAR.test(params.get(name) || '') ? params.get(name)! : '';
   const filters: FilterIds = { q: params.get('q') || '', people: list('people'), places: list('places'), from: year('from'), to: year('to') };
+  const rescan = params.has('rescan'); // of photos only
   const filtered = Boolean(filters.q || filters.people.length || filters.places.length || filters.from || filters.to);
   const uploaded = id('uploaded');
-  if (!named && !photo && !series && !document && !person && !settings && !filtered && !uploaded) return null;
+  if (!named && !photo && !series && !document && !person && !settings && !filtered && !rescan && !uploaded) return null;
 
   const page = photo || series ? 'photos' : document ? 'documents' : person ? 'tree' : named || 'photos';
   const route: Route = { page };
   if (settings) route.settings = settings;
   if (filtered && (page === 'photos' || page === 'documents')) route.filters = filters;
   if (page === 'photos') {
+    if (rescan) route.filters = { ...filters, rescan };
     if (uploaded) route.uploaded = uploaded;
     if (series) route.series = series;
     if (photo) { route.photo = photo; route.mode = params.has('play') ? 'play' : params.has('review') ? 'review' : undefined; }
@@ -74,7 +76,7 @@ export const formatRoute = (route: Route): string => {
   else if (edit) parts.push('edit');
   if (page === 'tree') put('chart', chart);
   if (page === 'photos') put('uploaded', uploaded);
-  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); }
+  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); if (filters.rescan) parts.push('rescan'); }
   put('settings', settings);
   return `?${parts.join('&')}`;
 };

@@ -104,6 +104,8 @@ export interface Photo {
   similarityIndex?: PhotoSimilarityIndex;
   dateOfPhoto: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
   
+  needsRescan?: boolean; // About the shown scan. False: switched off by hand, so the app does not set it again.
+
   // What the family is not sure about; set by hand, unlike aiMetadata.
   unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };
 
@@ -154,6 +156,7 @@ export interface FilterState {
   locations: string[]; // photos taken at any of these places (empty: everywhere)
   startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
+  rescan?: boolean; // only photos whose scan is to be made again
 }
 
 export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree' | 'documents';

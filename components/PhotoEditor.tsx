@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useId, useMemo, MouseEvent } from '
 import { Photo, FaceTag, Language, FamilyTreePerson, type QuarterTurns, type RestoredFrame } from '../types';
 import { shownFaceTags, toOriginal } from '../utils/restoredFrame';
 import { translations } from '../utils/translations';
+import { duplicateTranslations } from '../utils/duplicateTranslations';
 import { HistoryButton } from './HistoryButton';
 import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
@@ -794,6 +795,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               </button>
               <p className="text-xs text-slate-400">{t.removeEnhancedHint}</p>
             </div>}
+
+            <div className="space-y-1">
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+                <input type="checkbox" checked={Boolean(photo.needsRescan)} onChange={event => updateField('needsRescan', event.target.checked)} className="h-4 w-4 accent-[var(--oxblood)]" />
+                {t.needsRescan}
+              </label>
+              <p className="text-xs text-slate-400">{duplicateTranslations[language].needsRescanHelp}</p>
+            </div>
 
             {can.remove && <div className="space-y-2">
               <input
