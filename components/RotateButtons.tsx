@@ -7,12 +7,13 @@ interface RotateButtonsProps {
   language: Language;
   onRotate: (turns: QuarterTurns) => void;
   busy: boolean;
-  failed: boolean;
+  /** What went wrong the last time. */
+  problem?: string;
   disabled?: boolean;
   hint?: string;
 }
 
-export const RotateButtons: React.FC<RotateButtonsProps> = ({ language, onRotate, busy, failed, disabled, hint }) => {
+export const RotateButtons: React.FC<RotateButtonsProps> = ({ language, onRotate, busy, problem, disabled, hint }) => {
   const t = translations[language];
   const labelId = useId();
   const choices: { turns: QuarterTurns; label: string; icon?: React.ReactNode }[] = [
@@ -33,7 +34,7 @@ export const RotateButtons: React.FC<RotateButtonsProps> = ({ language, onRotate
       </div>
       {hint && <p className="text-xs text-slate-400">{hint}</p>}
       {busy && <p role="status" className="flex items-center gap-2 text-sm text-sepia-200"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{t.rotating}</p>}
-      {failed && !busy && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{t.rotateFailed}</p>}
+      {problem && !busy && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{problem}</p>}
     </div>
   );
 };

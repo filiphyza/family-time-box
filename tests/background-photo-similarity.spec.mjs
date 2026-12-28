@@ -237,7 +237,7 @@ test('an imported photo alone joins the catalogue', async ({ page }) => {
   expect(await page.evaluate(() => window.similarityStarts)).toEqual([600, 601, 602, 604]);
 });
 
-test('replacing an active original rejects the late result and indexes its new revision', async ({ page }) => {
+test('a photo that gets another scan is indexed again, for its new revision', async ({ page }) => {
   await fakeWorkers(page, { held: true });
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.similarityStarts)).toEqual([600]);
@@ -250,9 +250,10 @@ test('replacing an active original rejects the late result and indexes its new r
   });
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'new-original.png', mimeType: 'image/png', buffer: Buffer.from(source.split(',')[1], 'base64') });
-  await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.similarityStarts)).toEqual([600, 603]);
-  await page.evaluate(() => window.similarityPending.shift()?.());
+  // Comparing the two scans waits for the photo that is being read.
+  await page.evaluate(() => window.similarityPending.shift()());
+  await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
+  await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
   expect((await stored(page)).find(photo => photo.id === 'similarity-0').similarityIndex).toBeUndefined();
   await finishAll(page);
   await expect.poll(async () => indexed(await stored(page)).length).toBe(3);
@@ -260,7 +261,7 @@ test('replacing an active original rejects the late result and indexes its new r
   expect(after.originalRevision).not.toBe(before.originalRevision);
   expect(after.similarityIndex.originalRevision).toBe(after.originalRevision);
   expect(after.description).toBe(before.description);
-  expect(await page.evaluate(() => window.similarityStarts)).toEqual([600, 603, 601, 602]);
+  expect(new Set(await page.evaluate(() => window.similarityStarts))).toEqual(new Set([600, 601, 602, 603])); // an interrupted one starts again
 });
 
 test('deleting an active photo cannot restore its fingerprint or photo record', async ({ page }) => {

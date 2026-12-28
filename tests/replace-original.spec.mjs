@@ -162,6 +162,30 @@ test('invalid images and failed browser saves leave the old photo intact and all
   await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
 });
 
+test('trying again waits for a running description, like the first try', async ({ page }) => {
+  const { editor, replacement } = await seed(page);
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), { addScan } = storageService;
+    window.tries = 0;
+    storageService.addScan = async (...args) => { if (!window.tries++) throw new Error('Test failure'); return addScan.apply(storageService, args); };
+  });
+  await replace(page, editor, payload(replacement));
+  const again = editor.getByRole('button', { name: 'Try again', exact: true });
+  await expect(again).toBeVisible();
+  let request;
+  await page.route('https://generativelanguage.googleapis.com/**', route => { request = route; });
+  await editor.getByRole('button', { name: 'Describe with AI', exact: true }).click();
+  await expect.poll(() => Boolean(request)).toBe(true);
+  await again.click();
+  await page.waitForTimeout(500); // it must also stay away
+  expect(await page.evaluate(() => window.tries)).toBe(1);
+  page.on('dialog', dialog => dialog.accept());
+  await request.abort();
+  await expect(editor.getByRole('button', { name: 'Add a better scan', exact: true })).toBeEnabled();
+  await again.click();
+  await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
+});
+
 test('failed folder commit preserves original bytes, preview, AI version, and metadata', async ({ page }) => {
   const { editor, replacement } = await seed(page, true);
   const before = await stored(page);

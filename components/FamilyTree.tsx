@@ -56,7 +56,7 @@ interface Props {
   photos: Photo[];
   language: Language;
   /** `before` is the tree that the user has changed. */
-  onSave: (tree: FamilyTreeData, before: FamilyTreeData) => Promise<void>;
+  onSave: (tree: FamilyTreeData, before: FamilyTreeData) => Promise<unknown>;
   suggestions?: FamilyTreeSuggestion[];
   onSuggestion?: (suggestions: FamilyTreeSuggestion[], confirm: boolean) => Promise<void>;
   /** Some edits are not in the archive yet. */

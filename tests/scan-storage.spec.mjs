@@ -67,7 +67,7 @@ const open = async (page, kind, photos) => {
       /** Saves something in a photo as another device would: this page does not notice. */
       elsewhere: async (id, details) => {
         const { adapter } = storageService, known = await adapter.loadPhoto(shown(id));
-        await adapter.savePhoto({ ...known, ...details }, false, false, known);
+        await adapter.savePhoto({ ...known, ...details }, false, known);
       },
       /** Makes one step fail once: before it does anything, or after it is done, as when only the answer is lost. Steps that only read go on. */
       failOnce: (step, when) => {
@@ -620,4 +620,54 @@ test('folder: pictures changed in another tab are read again', async ({ page }) 
     return { same, shows: await read(latest.originalUrl) === better, fileName: latest.fileName, scans: latest.otherScans.length };
   }, SAME);
   expect(result).toEqual({ same: true, shows: true, fileName: 'better.tif', scans: 1 });
+});
+
+// --- Turning a photo
+
+/** Turns the photo to the right. `between`: another device saves this in it when everything is ready to be saved. */
+const rotate = (page, id, { between, page: changes = {} } = {}) => page.evaluate(({ id, between, changes }) => {
+  const { adapter } = storage, { savePhoto, saveResult } = adapter;
+  if (between) {
+    const first = async () => { Object.assign(adapter, { savePhoto, saveResult }); await elsewhere(id, between); };
+    adapter.savePhoto = async (...args) => { await first(); return savePhoto.apply(adapter, args); };
+    adapter.saveResult = async (...args) => { if (args[3]) await first(); return saveResult.apply(adapter, args); }; // with new pictures
+  }
+  return outcome(() => storage.rotatePhoto({ ...shown(id), ...changes }, 1)).finally(() => Object.assign(adapter, { savePhoto, saveResult }));
+}, { id, between, changes });
+const sizeOf = (page, source) => page.evaluate(async source => { const { width, height } = await createImageBitmap(await (await fetch(source)).blob()); return [width, height]; }, source);
+
+for (const kind of KINDS) {
+  test(`turning does not undo what another device joined just before it is saved (${kind})`, async ({ page }) => {
+    const { server } = await open(page, kind, pair());
+    const joinedElsewhere = { mergedIds: ['x'], otherScans: [{ id: 'x-1', originalUrl: 'data:image/png;base64,AAAA', fileName: 'x.tif', width: 1, height: 1 }] };
+    const before = await look(page), kept = await files(page, kind, server);
+    expect(await rotate(page, 'b', { between: joinedElsewhere })).toBe('PhotoChangedElsewhere');
+    const after = await look(page);
+    expect(after.b).toMatchObject({ ...before.b, mergedIds: ['x'], otherScans: [{ id: 'x-1', fileName: 'x.tif' }] });
+    expect(after.a).toEqual(before.a);
+    expect(await files(page, kind, server)).toEqual(expect.arrayContaining(kept));
+    // Seen now, so it can be turned, and keeps what was joined.
+    expect(await rotate(page, 'b')).toBe('done');
+    const { b } = await look(page);
+    expect(b).toMatchObject({ mergedIds: ['x'], otherScans: [{ id: 'x-1', fileName: 'x.tif' }], faceTags: [{ id: 't2', name: 'Boris', x: 80, y: 80 }], thumbnailSource: 'restored', preview: true, needsRescan: true });
+    expect(b.originalRevision).not.toBe(before.b.originalRevision);
+    expect(await sizeOf(page, b.original)).toEqual([60, 80]);
+    expect(await sizeOf(page, b.restored)).toEqual([60, 80]);
+  });
+
+  test(`turning keeps what another device did before, and what is not saved yet on this page (${kind})`, async ({ page }) => {
+    await open(page, kind, pair('', { notes: 'Album' }));
+    await page.evaluate(() => elsewhere('a', { location: 'Nitra', faceTags: [...shown('a').faceTags, { id: 't9', name: 'Eva', x: 10, y: 20 }] }));
+    expect(await rotate(page, 'a', { page: { description: 'Typed here', notes: 'Attic' } })).toBe('done');
+    const expected = { description: 'Typed here', notes: 'Attic', location: 'Nitra', faceTags: [{ id: 't1', x: 50, y: 50 }, { id: 't9', x: 80, y: 10 }] };
+    expect((await look(page)).a).toMatchObject(expected);
+    expect(await page.evaluate(() => shown('a'))).toMatchObject(expected);
+  });
+}
+
+test('an edit never puts back the old picture of a photo', async ({ page }) => {
+  await open(page, 'browser', pair());
+  const before = await look(page);
+  expect(await page.evaluate(() => outcome(() => storage.savePhoto({ ...shown('a'), originalUrl: picture('old') })))).toBe('PhotoChangedElsewhere');
+  expect(await look(page)).toEqual(before);
 });

@@ -126,6 +126,11 @@ async function release(page, starts) {
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(starts);
   await page.evaluate(() => window.backgroundPending.shift()?.());
 }
+/** Until all three photos have signatures. A photo whose reading was interrupted is read again. */
+const releaseAll = page => expect.poll(async () => {
+  await page.evaluate(() => window.backgroundPending.splice(0).forEach(complete => complete()));
+  return (await stored(page)).filter(photo => photo.faceRecognition).length;
+}).toBe(3);
 
 for (const folder of [false, true]) {
   test(`automatically indexes every photo sequentially and reuses saved results (${folder ? 'folder' : 'browser'})`, async ({ page }) => {
@@ -287,7 +292,7 @@ test('an imported photo joins the automatic queue without reindexing cached phot
   expect(await page.evaluate(() => window.backgroundStarts)).toEqual([620, 621, 622, 624]);
 });
 
-test('replacing a photo cancels its old inference and queues the new original', async ({ page }) => {
+test('a photo that gets another scan loses its old signatures, and the new scan is queued', async ({ page }) => {
   await fakeWorker(page, { held: true });
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
@@ -299,13 +304,13 @@ test('replacing a photo cancels its old inference and queues the new original', 
   });
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'better-original.png', mimeType: 'image/png', buffer: Buffer.from(source.split(',')[1], 'base64') });
-  await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.backgroundStarts)).toEqual([620, 623]);
-  await page.evaluate(() => window.backgroundPending.shift()());
+  // Comparing the two scans waits for the photo that is being read, and the next one is read while the owner thinks.
+  await release(page, 1);
+  await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
+  await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
   expect((await stored(page)).find(photo => photo.id === 'background-0').faceRecognition).toBeUndefined();
-  for (let count = 2; count <= 4; count++) await release(page, count);
-  await expect.poll(async () => (await stored(page)).filter(photo => photo.faceRecognition).length).toBe(3);
-  expect(await page.evaluate(() => window.backgroundStarts)).toEqual([620, 623, 621, 622]);
+  await releaseAll(page);
+  expect(new Set(await page.evaluate(() => window.backgroundStarts))).toEqual(new Set([620, 621, 622, 623]));
   expect(await page.evaluate(() => window.backgroundMaxActive)).toBe(1);
 });
 
@@ -357,7 +362,7 @@ test('recognition starts automatically when no pause preference has been saved',
 });
 
 
-test('a failed original replacement resumes recognition of the preserved source', async ({ page }) => {
+test('a better scan that cannot be saved keeps the signatures, and recognition goes on', async ({ page }) => {
   await fakeWorker(page, { held: true });
   await seed(page);
   await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
@@ -379,13 +384,12 @@ test('a failed original replacement resumes recognition of the preserved source'
   });
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'failed-replacement.png', mimeType: 'image/png', buffer: Buffer.from(replacement.split(',')[1], 'base64') });
-  await expect(editor.getByRole('alert')).toContainText('Your photo and metadata are unchanged');
-  await expect.poll(() => page.evaluate(() => window.backgroundStarts)).toEqual([620, 620]);
+  await release(page, 1); // comparing the two scans waits for it
+  await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
+  await expect(editor.getByRole('alert')).toContainText('Nothing was lost');
   expect((await stored(page)).find(photo => photo.id === 'background-0').originalUrl).toBe(original);
-  await page.evaluate(() => window.backgroundPending.shift()());
-  for (let count = 2; count <= 4; count++) await release(page, count);
-  await expect.poll(async () => (await stored(page)).filter(photo => photo.faceRecognition).length).toBe(3);
-  expect(await page.evaluate(() => window.backgroundStarts)).toEqual([620, 620, 621, 622]);
+  await releaseAll(page);
+  expect(new Set(await page.evaluate(() => window.backgroundStarts))).toEqual(new Set([620, 621, 622]));
 });
 
 test('deleting the active photo discards its result and continues with remaining photos', async ({ page }) => {

@@ -15,18 +15,18 @@ const middle = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height /
 const near = (point, expected) => { expect(Math.abs(point.x - expected.x)).toBeLessThan(1.5); expect(Math.abs(point.y - expected.y)).toBeLessThan(1.5); };
 const tag = (id, name, point, more = {}) => ({ id, name, x: point.x, y: point.y, ...more });
 
-/** Puts prints that were scanned more than once in the archive of this browser. The first scan of a print shows all of it, the others a part. `changes`: details by photo id, or a function of the painted faces. */
-const start = async (page, { prints = [['a', 'b']], changes = {}, matches, address = '?page=photos&edit&duplicates', tree, folder = false } = {}) => {
+/** Puts prints that were scanned more than once in the archive of this browser. The first scan of a print shows all of it, the others a part. `changes`: details by photo id, or a function of the painted faces. `stained`: scans that are so damaged that nobody can be sure what they show. */
+const start = async (page, { prints = [['a', 'b']], changes = {}, stained = [], language = 'en', matches, address = '?page=photos&edit&duplicates', tree, folder = false } = {}) => {
   await page.goto('/');
   const photos = [], faces = {};
   for (const [seed, ids] of prints.entries()) for (const [index, id] of ids.entries()) {
-    const painted = await paintPhoto(page, { seed: 5 + seed, size: index ? 700 : 900, part: index ? PART : WHOLE });
+    const painted = await paintPhoto(page, { seed: 5 + seed, size: index ? 700 : 900, part: index ? PART : WHOLE, stain: stained.includes(id) ? 20 : 0 });
     faces[id] = painted.faces;
     photos.push({ id, fileName: `${id}.png`, originalUrl: painted.url, uploadDate: photos.length + 1, description: 'Garden' });
   }
   const details = typeof changes === 'function' ? changes(faces) : changes;
   const found = matches ?? Object.fromEntries(prints.map(([first, ...others], index) => [first, Object.fromEntries(others.map((id, position) => [id, 0.9 - index / 10 - position / 100]))]));
-  await savePainted(page, photos.map(photo => ({ ...photo, ...details[photo.id] })), found, 'en', folder);
+  await savePainted(page, photos.map(photo => ({ ...photo, ...details[photo.id] })), found, language, folder);
   if (tree) await page.evaluate(async tree => (await import('/services/storageService.ts')).storageService.saveFamilyTree(tree), typeof tree === 'function' ? tree(faces) : tree);
   await page.goto(`/${address}`);
   return faces;
@@ -41,7 +41,7 @@ const failOnce = (page, step) => page.evaluate(async step => {
 /** Another device saves something in a photo. */
 const elsewhere = (page, id, details) => page.evaluate(async ({ id, details }) => {
   const { storageService: { adapter } } = await import('/services/storageService.ts'), known = (await adapter.loadPhotos()).find(photo => photo.id === id);
-  await adapter.savePhoto({ ...known, ...details }, false, false, known);
+  await adapter.savePhoto({ ...known, ...details }, false, known);
 }, { id, details });
 
 test.describe('joining', () => {
@@ -214,7 +214,10 @@ test.describe('joining', () => {
     });
     await join(page);
     await expect(joining(page).getByRole('alert')).toContainText('cannot be reached right now');
+    // The kept photo may be saved already, so it must not say that nothing was changed.
+    await expect(joining(page).getByRole('alert')).toContainText('not joined completely yet. Nothing was lost');
     await expect(joining(page).getByRole('alert')).toContainText('later');
+    await expect(joining(page).getByRole('alert')).not.toContainText('nothing was changed');
     await expect(button(joining(page), 'Try again')).toHaveCount(0);
   });
 });
@@ -238,8 +241,8 @@ test('a relative’s suggestion and a portrait of the removed photo belong to th
 
 test.describe('scans in the editor', () => {
   /** Photo a holds the scans of a and b. */
-  const joined = async (page, changes) => {
-    const faces = await start(page, { prints: [['a', 'b'], ['c', 'd']], changes });
+  const joined = async (page, changes, more = {}) => {
+    const faces = await start(page, { prints: [['a', 'b'], ['c', 'd']], changes, ...more });
     await join(page);
     await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
     await page.goto('/?photo=a&edit');
@@ -289,6 +292,85 @@ test.describe('scans in the editor', () => {
     await button(question(page), 'Show it anyway').click();
     await expect(scans(page).getByRole('listitem').first()).toContainText('b.png');
     expect((await stored(page)).a).toMatchObject({ people: ['Anna'], faceTags: [] });
+  });
+
+  const CHECK = 'Check that the face tags sit on the faces.';
+  const shows = (page, name) => expect(scans(page).getByRole('listitem').first()).toContainText(new RegExp(`${name}.*Shown now`), { timeout: 15000 });
+  const showOther = page => other(page).getByRole('button', { name: /^Show this one/ }).click();
+  const told = page => editorOf(page).getByRole('status').filter({ hasText: 'shown now. The previous one' });
+
+  test('with tags, a match that is not certain is asked about first', async ({ page }) => {
+    const faces = await joined(page, faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] } }), { stained: ['b'] });
+    const before = await stored(page);
+    await showOther(page);
+    await expect(question(page)).toContainText('not certain that these are the same picture', { timeout: 15000 });
+    await expect(question(page)).toContainText('Face tags will move to the places that were found');
+    await expect(question(page)).not.toContainText('will not be kept');
+    await button(question(page), 'Cancel').click();
+    await expect(question(page)).toHaveCount(0);
+    expect(await stored(page)).toEqual(before);
+    await showOther(page);
+    await button(question(page), 'Go on').click();
+    await shows(page, 'b\\.png');
+    await expect(told(page)).toContainText(CHECK);
+    near((await stored(page)).a.faceTags[0], middle(faces.b[1]));
+  });
+
+  test('that and tags without a place are one question', async ({ page }) => {
+    await joined(page, faces => ({ a: { people: ['Anna', 'Eva'], faceTags: [tag('t1', 'Anna', { x: 1, y: 50 }), tag('t2', 'Eva', middle(faces.a[1]))] } }), { stained: ['b'] });
+    await showOther(page);
+    await expect(question(page)).toContainText('not certain that these are the same picture', { timeout: 15000 });
+    await expect(question(page)).toContainText('does not show the faces of: Anna.');
+    await button(question(page), 'Go on').click();
+    await shows(page, 'b\\.png');
+    expect((await stored(page)).a.faceTags.map(({ name }) => name)).toEqual(['Eva']);
+  });
+
+  test('without tags nothing is asked, and nothing has to be checked', async ({ page }) => {
+    await joined(page, {}, { stained: ['b'] });
+    await showOther(page);
+    await shows(page, 'b\\.png');
+    await expect(told(page)).toBeVisible();
+    await expect(told(page)).not.toContainText(CHECK);
+  });
+
+  test('a certain match with tags asks nothing, but says what to check', async ({ page }) => {
+    await joined(page, faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] } }));
+    await showOther(page);
+    await shows(page, 'b\\.png');
+    await expect(told(page)).toContainText(CHECK);
+  });
+
+  for (const [language, uncertain, goOn, check] of [['en', 'not certain that these are the same picture', 'Go on', CHECK], ['sk', 'Nie je isté, že je to tá istá fotka', 'Pokračovať', 'Skontrolujte, či označenia tvárí sedia na tvárach.']]) {
+    test(`a better scan that may be another picture is asked about too (${language})`, async ({ page }) => {
+      const faces = await start(page, { language, address: '?photo=a&edit', prints: [['a']], changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] } }) });
+      const { url } = await paintPhoto(page, { seed: 5, size: 1200, part: PART, stain: 20 }), editor = page.locator('dialog[open], [role=dialog]').first();
+      const add = async () => {
+        page.once('dialog', asked => asked.accept());
+        await editor.locator('input[type=file]').setInputFiles({ name: 'better.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(url.split(',')[1], 'base64') });
+      };
+      const before = await stored(page);
+      await add();
+      const asked = page.locator('dialog[open]').filter({ hasText: uncertain });
+      await expect(asked).toBeVisible({ timeout: 15000 });
+      await asked.getByRole('button', { name: language === 'en' ? 'Cancel' : 'Zrušiť', exact: true }).click();
+      await expect(asked).toHaveCount(0);
+      expect(await stored(page)).toEqual(before);
+      await add();
+      await button(asked, goOn).click();
+      await expect(page.getByRole('status').filter({ hasText: check })).toBeVisible({ timeout: 15000 });
+      expect((await stored(page)).a).toMatchObject({ fileName: 'better.jpg', otherScans: [{ fileName: 'a.png' }] });
+      expect(faces.a).toHaveLength(4);
+    });
+  }
+
+  test('a portrait that could not be moved along is told', async ({ page }) => {
+    await joined(page, {}, { tree: faces => ({ rootId: 'anna', people: [{ id: 'anna', name: 'Anna', avatarPhotoId: 'a', avatarCrop: { ...middle(faces.a[1]), zoom: 3 } }], families: [] }) });
+    await page.evaluate(async () => { (await import('/services/storageService.ts')).storageService.editFamilyTree = async () => { throw new Error('Test failure'); }; });
+    await showOther(page);
+    await shows(page, 'b\\.png');
+    await expect(told(page)).toBeVisible();
+    await expect(editorOf(page).getByRole('alert').filter({ hasText: 'portrait' })).toContainText('family tree');
   });
 
   test('leaving the photo before a question comes up changes nothing', async ({ page }) => {
@@ -398,4 +480,88 @@ test('the texts fit the number in both languages', async ({ page }) => {
     return ['en', 'sk'].map(language => [1, 2, 5].map(count => duplicateTranslations[language].rejectionsLost(count).split(' ').slice(0, 2).join(' ')));
   });
   expect(said).toEqual([['1 note', '2 notes', '5 notes'], ['1 poznámka', '2 poznámky', '5 poznámok']]);
+});
+
+test.describe('joining in the cloud', () => {
+  const link = path => `https://firebasestorage.googleapis.com/v0/b/x/o/${encodeURIComponent(path)}?alt=media&token=token`;
+  /** Two scans of one print, with notes, search data and files of their own. `portrait`: the family tree shows a face of the second one. */
+  const openPair = async (page, { portrait = true } = {}) => {
+    await page.goto('/');
+    const version = await page.evaluate(async () => (await import('/utils/duplicateSearch.ts')).DUPLICATE_VERSION);
+    const photos = {}, photoIndexes = {}, photoNotes = {}, contents = {}, faces = {};
+    for (const [index, id] of ['one', 'two'].entries()) {
+      const painted = await paintPhoto(page, { seed: 5, size: index ? 300 : 400, part: index ? PART : WHOLE });
+      faces[id] = painted.faces;
+      contents[`photos/${id}/original`] = Buffer.from(painted.url.split(',')[1], 'base64');
+      const { notes: _notes, ...record } = cloudPhoto(id, { description: 'Garden', thumbnailUrl: painted.url, originalUrl: link(`photos/${id}/original`), originalRevision: `${id}-1` });
+      photos[id] = record;
+      photoNotes[id] = { notes: `Note ${id}` };
+      photoIndexes[id] = { duplicateCheck: { version, originalRevision: `${id}-1`, copy: { width: 1, height: 1, data: 'AA==' }, matches: index ? [] : [{ photoId: 'two', similarity: 0.9, originalRevision: 'two-1', outer: 'first', frame: PART }] } };
+    }
+    const tree = structuredClone(TREE);
+    if (portrait) Object.assign(tree.people[0], { avatarPhotoId: 'two', avatarCrop: { ...middle(faces.two[1]), zoom: 3 } });
+    const opened = await openCloudApp(page, { role: 'owner', data: archive({ photos, photoIndexes, photoNotes, archive: { familyTree: tree } }), waitFor: false });
+    for (const [name, body] of Object.entries(contents)) { opened.server.files.add(name); opened.server.contents.set(name, { type: 'image/jpeg', body }); }
+    await page.goto('/?page=photos&edit&duplicates');
+    await button(dialog(page), 'Same picture').click();
+    await expect(joining(page)).toContainText(/400 × \d+/);
+    await expect(joining(page)).toContainText(/300 × \d+/);
+    return { ...opened, faces, contents };
+  };
+  const person = records => records.archive.familyTree.people[0];
+  /** Saving the family tree takes until `treeAnswers()`. */
+  const slowTree = page => page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), edit = storageService.editFamilyTree, answer = new Promise(resolve => { window.treeAnswers = resolve; });
+    window.treeEdits = 0;
+    storageService.editFamilyTree = async (...args) => { window.treeEdits++; args[1]?.progress?.(false); await answer; return edit.apply(storageService, args); };
+  });
+
+  test('everything of both photos is in one, and nothing of the other is left', async ({ page }) => {
+    const { records, server, faces, contents } = await openPair(page);
+    await button(joining(page), 'Join photos').click();
+    await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+    expect(Object.keys(records.photos)).toEqual(['one']);
+    expect(records.photos.one).toMatchObject({ mergedIds: ['two'], originalUrl: link('photos/one/original'), otherScans: [{ id: 'two-1', fileName: 'two.png', width: 300 }] });
+    expect(records.photos.one.notes).toBeUndefined(); // they have a record of their own
+    expect(records.photoNotes).toEqual({ one: expect.objectContaining({ notes: 'Note one\n\nNote two' }) });
+    expect(Object.keys(records.photoIndexes)).toEqual(['one']);
+    expect([...server.files].filter(name => name.startsWith('photos/two/'))).toEqual([]);
+    const copy = decodeURIComponent(new URL(records.photos.one.otherScans[0].originalUrl).pathname.split('/o/')[1]);
+    expect(copy).toMatch(/^photos\/one\//);
+    expect(server.contents.get(copy).body.equals(contents['photos/two/original'])).toBe(true);
+    expect(person(records).avatarPhotoId).toBe('one');
+    near(person(records).avatarCrop, middle(faces.one[1]));
+  });
+
+  test('the other photo stays until the portrait is stored', async ({ page }) => {
+    test.setTimeout(60000);
+    const { records, faces } = await openPair(page);
+    await slowTree(page);
+    await button(joining(page), 'Join photos').click();
+    await expect(joining(page).getByRole('alert')).toContainText('Nothing was lost', { timeout: 15000 });
+    expect(Object.keys(records.photos)).toEqual(['one', 'two']);
+    expect(person(records).avatarPhotoId).toBe('two');
+    // The portrait still waits, though the page shows it already.
+    await button(joining(page), 'Try again').click();
+    await expect(joining(page).getByRole('button', { name: 'Try again', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(joining(page).getByRole('alert')).toContainText('Nothing was lost');
+    expect(Object.keys(records.photos)).toEqual(['one', 'two']);
+    await page.evaluate(() => window.treeAnswers());
+    await expect.poll(() => person(records).avatarPhotoId).toBe('one');
+    await button(joining(page), 'Try again').click();
+    await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+    expect(Object.keys(records.photos)).toEqual(['one']);
+    expect(records.photos.one.otherScans).toHaveLength(1);
+    expect(records.photoNotes.one.notes).toBe('Note one\n\nNote two');
+    near(person(records).avatarCrop, middle(faces.one[1]));
+    expect(await page.evaluate(() => window.treeEdits)).toBe(1);
+  });
+
+  test('without a portrait, a slow family tree does not matter', async ({ page }) => {
+    const { records } = await openPair(page, { portrait: false });
+    await slowTree(page);
+    await button(joining(page), 'Join photos').click();
+    await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+    expect(Object.keys(records.photos)).toEqual(['one']);
+  });
 });

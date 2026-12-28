@@ -108,8 +108,8 @@ test.describe('an editor', () => {
     await description.fill('Orchard');
     await description.blur();
     await expect.poll(() => records.photos.one.description).toBe('Orchard');
-    await none(page, ['Delete photo', 'Replace original', /^(90|180)°/]);
-    await expect(page.getByLabel('Replace original', { exact: true })).toHaveCount(0);
+    await none(page, ['Delete photo', 'Add a better scan', /^(90|180)°/]);
+    await expect(page.getByLabel('Add a better scan', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Remove (enhanced|restored)/ })).toBeVisible();
   });
 

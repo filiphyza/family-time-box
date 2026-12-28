@@ -96,7 +96,7 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhoto(photo: Photo, _replaceOriginal = false, _resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, _resetIndexes = false, base?: Photo): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');

@@ -337,10 +337,17 @@ test.describe('in the cloud', () => {
   test('a pair whose photo was deleted meanwhile is skipped', async ({ page }) => {
     const { records } = await openCloudApp(page, { data: await paired(page) });
     await expect(open(page)).toHaveText(/\(2\)/);
+    // A pair that comes up is read again. Photos deleted before that is done would be noticed by it.
+    await page.evaluate(async () => {
+      const { storageService } = await import('/services/storageService.ts'), refresh = storageService.refreshPhoto;
+      window.read = [];
+      storageService.refreshPhoto = async id => { try { return await refresh.call(storageService, id); } finally { window.read.push(id); } };
+    });
     delete records.photos.two;
     await open(page).click();
     await expect(position(page)).toHaveText('1 of 1');
     await expect(dialog(page).getByRole('img', { name: 'Photo three', exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => ['three', 'four'].every(id => window.read.includes(id)))).toBe(true);
     // While the pair is on screen: the decision finds out.
     delete records.photos.three;
     await action(page, 'Separate shots').click();

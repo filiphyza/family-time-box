@@ -3,31 +3,33 @@ import type { Photo, ScanMatch } from '../types';
 import { comparedPicture, createDuplicateChecker } from '../services/duplicateCheck';
 import type { NewScan, ShowOptions } from '../services/scanStorage';
 import { PhotoChangedElsewhere, PictureLost, PictureUnavailable, readPicture, ScanUnreadable, storageService } from '../services/storageService';
-import { SHOWN_FROM } from '../utils/duplicateSearch';
+import { CERTAIN_FROM, SHOWN_FROM } from '../utils/duplicateSearch';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import { placePoint } from '../utils/scanPlacement';
 import { saveTyped } from '../utils/typedText';
 import { trackWork } from '../utils/unsavedWork';
 
-/** What the owner is asked before another scan is shown: `lost` is the file of the present one. */
-export type ScanQuestion = { about: 'apart' } | { about: 'unplaced'; names: string[]; rejections: number } | { about: 'lost'; keepsPositions: boolean };
+/** What the owner is asked before another scan is shown. `places`: tags would move although the match is `uncertain`, or have no place there. `lost`: the file of the present scan. */
+export type ScanQuestion = { about: 'apart' } | { about: 'places'; uncertain: boolean; names: string[]; rejections: number } | { about: 'lost'; keepsPositions: boolean };
 export type ScanAction = 'add' | 'show' | 'separate' | 'delete';
 
-/** Saves changes of the scans of `source`, the photo that was compared. The scan it shows is the first one in a match. */
+/** Saves changes of the scans of `source`, the photo that was compared. The scan it shows is the first one in a match. `add` and `show` return false when a portrait in the family tree could not be moved along. */
 export interface ScanChanges {
-  add: (source: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions) => Promise<void>;
-  show: (source: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions) => Promise<void>;
+  add: (source: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions) => Promise<boolean>;
+  show: (source: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions) => Promise<boolean>;
   separate: (source: Photo, scanId: string, match: ScanMatch | null) => Promise<void>;
   remove: (source: Photo, scanId: string) => Promise<void>;
 }
 type Failure = 'elsewhere' | 'unavailable' | 'other';
+/** It is saved, and this is what the owner should look at. */
+interface Done { hasTags?: boolean; portraitStays?: boolean }
 
 /** Changes the scans of the open photo: lines the pictures up, asks what has to be asked, saves, and tells how it went. */
 export const useScanChange = ({ photo, directory, getCurrentPhoto, changes }: { photo: Photo; directory: PeopleDirectory; getCurrentPhoto: (id: string) => Photo | undefined; changes: ScanChanges }) => {
   const [step, setStep] = useState<'preparing' | 'comparing' | 'saving' | null>(null);
   const [action, setAction] = useState<ScanAction>('add');
   const [question, setQuestion] = useState<{ question: ScanQuestion; answer: (goOn: boolean) => void } | null>(null);
-  const [result, setResult] = useState<'done' | { failure: Failure; error: unknown; retry: () => void } | null>(null);
+  const [result, setResult] = useState<Done | { failure: Failure; error: unknown; retry: () => Promise<void> } | null>(null);
   const running = useRef(false);
   const waiting = useRef<((goOn: boolean) => void) | null>(null);
   const left = useRef(false); // the photo was closed: nobody can answer any more
@@ -38,16 +40,16 @@ export const useScanChange = ({ photo, directory, getCurrentPhoto, changes }: { 
     waiting.current = goOn => { waiting.current = null; setQuestion(null); resolve(goOn); };
     setQuestion({ question, answer: waiting.current });
   });
-  /** `work` resolves to false when the owner cancelled. */
-  const run = (what: ScanAction, work: () => Promise<boolean>): Promise<void> => trackWork(async () => {
+  /** `work` resolves to null when the owner cancelled. */
+  const run = (what: ScanAction, work: () => Promise<Done | null>): Promise<void> => trackWork(async () => {
     if (running.current) return;
     running.current = true;
     saveTyped();
     setAction(what); setResult(null); setStep('preparing');
-    try { if (await work()) setResult('done'); }
+    try { setResult(await work()); }
     catch (error) {
       console.error('Could not change the scans of a photo.', error);
-      setResult({ failure: error instanceof PhotoChangedElsewhere ? 'elsewhere' : error instanceof PictureUnavailable ? 'unavailable' : 'other', error, retry: () => { void run(what, work); } });
+      setResult({ failure: error instanceof PhotoChangedElsewhere ? 'elsewhere' : error instanceof PictureUnavailable ? 'unavailable' : 'other', error, retry: () => run(what, work) });
     } finally { running.current = false; setStep(null); }
   });
   const current = (): Photo => {
@@ -72,24 +74,28 @@ export const useScanChange = ({ photo, directory, getCurrentPhoto, changes }: { 
       return { match: null };
     } finally { checker.dispose(); }
   };
-  const showOther = async (source: Photo, picture: string, save: (match: ScanMatch | null, options?: ShowOptions) => Promise<void>): Promise<boolean> => {
-    const { match, lost } = await lineUp(source, picture);
-    if (lost) { if (!await ask({ about: 'lost', keepsPositions: true })) return false; }
-    else if (!match) { if (!await ask({ about: 'apart' })) return false; }
+  const showOther = async (source: Photo, picture: string, save: (match: ScanMatch | null, options?: ShowOptions) => Promise<boolean>): Promise<Done | null> => {
+    const { match, lost } = await lineUp(source, picture), tags = source.faceTags || [];
+    let hasTags = tags.length > 0, moved: boolean;
+    if (lost) { if (!await ask({ about: 'lost', keepsPositions: true })) return null; }
+    else if (!match) { if (!await ask({ about: 'apart' })) return null; }
     else {
-      const names = (source.faceTags || []).filter(tag => !placePoint(tag, match, 'first')).map(tag => directory.tagLabel(tag, source));
+      const unplaced = tags.filter(tag => !placePoint(tag, match, 'first')), names = [...new Set(unplaced.map(tag => directory.tagLabel(tag, source)))];
+      // Nothing else remembers where the tags were.
+      const uncertain = hasTags && match.similarity < CERTAIN_FROM;
       const rejections = (source.rejectedFaces || []).filter(face => !placePoint(face, match, 'first')).length;
-      if ((names.length || rejections) && !await ask({ about: 'unplaced', names: [...new Set(names)], rejections })) return false;
+      if ((uncertain || names.length || rejections) && !await ask({ about: 'places', uncertain, names, rejections })) return null;
+      hasTags = unplaced.length < tags.length;
     }
     setStep('saving');
-    try { await save(match, lost ? { keepUnreadable: true } : undefined); }
+    try { moved = await save(match, lost ? { keepUnreadable: true } : undefined); }
     catch (error) {
       if (!(error instanceof ScanUnreadable)) throw error;
-      if (!await ask({ about: 'lost', keepsPositions: false })) return false;
+      if (!await ask({ about: 'lost', keepsPositions: false })) return null;
       setStep('saving');
-      await save(match, { keepUnreadable: true });
+      moved = await save(match, { keepUnreadable: true });
     }
-    return true;
+    return { hasTags, portraitStays: !moved };
   };
   /** Runs `work` with an address the page can show. */
   const withPicture = async <T,>(source: Photo, scanId: string, work: (picture: string) => Promise<T>): Promise<T> => {
@@ -116,15 +122,15 @@ export const useScanChange = ({ photo, directory, getCurrentPhoto, changes }: { 
       const source = current(), hasPositions = Boolean(source.faceTags?.length || source.rejectedFaces?.length);
       // The present photo keeps every position, so only wrong ones in the new photo have to be asked about.
       const match = hasPositions ? (await withPicture(source, scanId, picture => lineUp(source, picture))).match : null;
-      if (hasPositions && !match && !await ask({ about: 'apart' })) return false;
+      if (hasPositions && !match && !await ask({ about: 'apart' })) return null;
       setStep('saving');
       await changes.separate(source, scanId, match);
-      return true;
+      return {};
     }),
     remove: (scanId: string) => run('delete', async () => {
       setStep('saving');
       await changes.remove(current(), scanId);
-      return true;
+      return {};
     }),
   };
 };

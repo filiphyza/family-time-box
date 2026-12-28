@@ -496,7 +496,7 @@ const App: React.FC = () => {
     const committedBaseline = committedPhotos.current.get(updated.id) || previous;
     const archiveVersion = loadVersion.current, version = photoSaveVersions.current.get(updated.id);
     try {
-        const saved = await trackWork(() => storageService.savePhoto(updated, previous, committedBaseline));
+        const saved = await trackWork(() => storageService.savePhoto(updated, previous ?? updated, committedBaseline));
         const sourceIsCurrent = archiveVersion === loadVersion.current && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl;
         // A later optimistic edit may already be queued. Keep the last committed
         // baseline current without discarding any unsaved fields from that edit.
@@ -752,13 +752,26 @@ const App: React.FC = () => {
   /** Family tree portraits cut from a photo keep showing the same face. */
   const savePortraits = async (fromId: string, toId: string, move: Parameters<typeof movePortraits>[3]) => {
     const before = treeRef.current.shown;
-    if (before) await treeRef.current.save(movePortraits(before, fromId, toId, move), before);
+    return before ? treeRef.current.save(movePortraits(before, fromId, toId, move), before) : 'stored';
   };
-  const portraitsStay = (error: unknown) => console.error('Could not move the family tree portraits.', error);
+  /** The same after a photo got another picture. False: a portrait could not be moved along, which the owner has to know. */
+  const portraitsFollow = (id: string, move: Parameters<typeof movePortraits>[3]) => savePortraits(id, id, move).then(() => true, error => {
+    console.error('Could not move the family tree portraits.', error);
+    return false;
+  });
+  /** Before `removedId` is deleted. An edit that only waits on this page may still be lost, and an earlier try may have left one. */
+  const portraitsJoined = async (removedId: string, keptId: string, move: Parameters<typeof movePortraits>[3]) => {
+    const saved = await savePortraits(removedId, keptId, move);
+    if (saved === 'waiting' || treeRef.current.storedNow()?.people.some(person => person.avatarPhotoId === removedId)) throw new Error('The family tree does not have the portraits yet.');
+  };
 
   const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
-    await changeImages(id, photo => storageService.rotatePhoto(photo, turns));
-    await savePortraits(id, id, point => turn(point, turns)).catch(portraitsStay);
+    try { await changeImages(id, photo => storageService.rotatePhoto(photo, turns)); }
+    catch (error) {
+      await refreshPhoto(id);
+      throw error;
+    }
+    return portraitsFollow(id, point => turn(point, turns));
   };
 
   /** `source` is the photo the owner saw and answered about. */
@@ -777,7 +790,7 @@ const App: React.FC = () => {
   };
   const showOtherScan = async (source: Photo, match: ScanMatch | null, make: Parameters<typeof changeScans>[1]) => {
     const { before, saved } = await changeScans(source, make);
-    await savePortraits(source.id, source.id, portraitPlace(before, saved, match, 'first')).catch(portraitsStay);
+    return portraitsFollow(source.id, portraitPlace(before, saved, match, 'first'));
   };
   const scanChanges: ScanChanges = {
     add: (source, picture, match, options) => showOtherScan(source, match, (archive, photo) => storageService.addScan(archive, photo, picture, match, options)),
@@ -805,7 +818,7 @@ const App: React.FC = () => {
     if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
     try {
       await guardPhotos([kept.id, removed.id], async () => {
-        const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => savePortraits(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
+        const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
         if (version !== loadVersion.current) return;
         showSaved(kept, photo);
         takeOffPage(removed.id);

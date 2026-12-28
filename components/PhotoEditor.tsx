@@ -73,7 +73,8 @@ interface PhotoEditorProps {
   scanChanges: ScanChanges;
   /** Removes the AI-enhanced version, so that the original is shown again. */
   onRemoveRestored: (id: string) => Promise<void>;
-  onRotate: (id: string, turns: QuarterTurns) => Promise<void>;
+  /** Returns false when a portrait in the family tree could not be turned along. */
+  onRotate: (id: string, turns: QuarterTurns) => Promise<boolean>;
   /** Takes back that these two are separate shots. */
   onCompareAgain: (id: string, otherId: string) => Promise<void>;
   showFaceTags: boolean;
@@ -120,7 +121,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const deletingRef = useRef(false);
   const scanChange = useScanChange({ photo, directory, getCurrentPhoto, changes: scanChanges });
   const isAddingScan = scanChange.step !== null && scanChange.action === 'add';
-  const [rotation, setRotation] = useState<'running' | 'failed' | null>(null);
+  const [rotation, setRotation] = useState<'running' | 'failed' | 'portraitStays' | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
   const changingImages = scanChange.step !== null || isRemoving || rotation === 'running';
   const rotatingRef = useRef(false);
@@ -230,8 +231,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     setRemoveResult(null);
     setPendingTag(null);
     try {
-      await onRotate(photo.id, turns);
-      setRotation(null);
+      setRotation(await onRotate(photo.id, turns) ? null : 'portraitStays');
     } catch (error) {
       console.error('Could not rotate the photo.', error);
       setRotation('failed');
@@ -753,7 +753,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             </div>
 
             <EditorSection title={t.sectionImage}>
-              {can.remove && <RotateButtons language={language} onRotate={turns => { void handleRotate(turns); }} busy={rotation === 'running'} failed={rotation === 'failed'} disabled={isRestoring || isAnalyzing} hint={t.rotateHint} />}
+              {can.remove && <RotateButtons language={language} onRotate={turns => { void handleRotate(turns); }} busy={rotation === 'running'} problem={rotation === 'failed' ? duplicateTranslations[language].rotateFailed : rotation === 'portraitStays' ? duplicateTranslations[language].portraitStays : undefined} disabled={isRestoring || isAnalyzing} hint={t.rotateHint} />}
                  <button 
                     onClick={handleRestore}
                     disabled={isRestoring}
@@ -820,7 +820,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 {isAddingScan ? t.replacingOriginal : t.replaceOriginal}
               </button>
               <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
-              <ScanProgress change={scanChange} language={language} />
+              <ScanProgress change={scanChange} language={language} onRetry={retry => void changeScan(retry)} />
             </div>}
             </EditorSection>
 

@@ -136,7 +136,7 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, m
     </fieldset>
 
     <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
-      {failure && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{failure === 'elsewhere' ? d.joinElsewhere : failure === 'unavailable' ? d.unavailable : d.joinFailed}</p>}
+      {failure && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{failure === 'elsewhere' ? d.joinElsewhere : failure === 'unavailable' ? d.joinUnavailable : d.joinFailed}</p>}
       <p role="status" className="text-sm font-semibold">{saving ? d.joining : d.bothKept}</p>
       <div className="flex flex-wrap gap-2 sm:gap-3">
         <button type="button" aria-disabled={saving || !measured || undefined} onClick={() => void join()} className={strong}>{failure === 'other' ? t.treeRetry : d.join}</button>

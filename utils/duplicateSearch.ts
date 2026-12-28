@@ -10,6 +10,8 @@ export const SHORTLIST = 3;
 export const MIN_COPY_SIMILARITY = 0.7;
 /** Pairs below this are not shown to anybody. */
 export const SHOWN_FROM = 0.55;
+/** Below this nobody can be sure: scans of one print start at 0.57, but different photos reached 0.85. */
+export const CERTAIN_FROM = 0.86;
 
 const COPY_EDGE = 64;
 const SIDE = 16; // of the pictures the shortlist compares

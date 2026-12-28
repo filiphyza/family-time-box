@@ -1,9 +1,10 @@
-import type { Photo, ScanMatch, ScanRef } from '../types';
+import type { Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
-import { applyPhotoChanges, sameValue } from '../utils/photoChanges';
+import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { indexesOf, withoutIndexes } from '../utils/photoIndexes';
+import { turnPositions } from '../utils/restoredFrame';
 import { createThumbnail } from '../utils/thumbnails';
-import { PhotoChangedElsewhere, PictureLost, readPicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
+import { PhotoChangedElsewhere, PictureLost, readPicture, rotatePicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
 
 // Several scans in one photo. The pictures are copied first, then a record names them, and only then something is
 // removed: whatever fails, or if the page closes, a scan is in two places for a while, but never in none.
@@ -192,7 +193,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
       if (!now) throw new PhotoChangedElsewhere();
       if (again) notes = joinTwoTexts(now.notes, other.notes);
       else if (plain(now.notes) !== plain(latest.notes)) notes = hasText(notes, other.notes) ? joinTwoTexts(now.notes, other.notes) : now.notes; // written elsewhere just now
-      if (plain(notes) !== plain(now.notes)) await adapter.savePhoto({ ...now, notes }, false, false, now);
+      if (plain(notes) !== plain(now.notes)) await adapter.savePhoto({ ...now, notes }, false, now);
       else notes = now.notes;
       if (notes !== undefined) remember(result = { ...result, notes });
     }
@@ -247,6 +248,25 @@ export const addScan = (turn: ScanTurn, photo: Photo, { dataUrl, fileName, broke
   await sizeOf(await readPicture(dataUrl)); // before anything is stored
   const { originalUrl } = await open.adapter.storeScan(photo.id, { originalUrl: dataUrl });
   return show(open, shown, { id: crypto.randomUUID(), originalUrl, fileName, ...(brokenOff ? { needsRescan: true } : {}) }, match, options);
+});
+
+/** Turns the scan that is shown, its enhanced version and every position on them. `known`: `photo` as it was last stored; what was typed since is saved too. */
+export const rotatePhoto = (turn: ScanTurn, photo: Photo, known: Photo, turns: QuarterTurns): Promise<Photo> => turn(async open => {
+  const { adapter } = open;
+  const read = async () => {
+    const stored = await readStored(adapter, photo.id), latest = await loadLatest(open, photo);
+    // Another device may have turned or restored it meanwhile; then the user has not seen what this would turn.
+    if (!stored || !latest || shownScanId(latest) !== shownScanId(photo) || storedAddress(latest.restoredUrl) !== storedAddress(photo.restoredUrl)) throw new PhotoChangedElsewhere();
+    return { stored, latest };
+  };
+  let shown = await read();
+  const edited = applyPhotoChanges(shown.latest, photoChanges(withoutIndexes(known) as Photo, withoutIndexes(photo) as Photo).filter(({ path }) => !NOT_COMPARED.has(path[0])));
+  if (photoChanges(shown.latest, edited).length) { await adapter.savePhoto(edited, false, shown.latest); shown = await read(); }
+  const [original, restored] = await Promise.all([photo.originalUrl, photo.restoredUrl].map(url => url && rotatePicture(url, turns)));
+  const copy = await adapter.storeScan(photo.id, { originalUrl: original!, ...(restored ? { restoredUrl: restored } : {}) }), pages = new Map<string, string>();
+  for (const address of [copy.originalUrl, copy.restoredUrl]) if (address) pages.set(address, await adapter.scanAddress(address));
+  const images: Partial<Photo> = { thumbnailUrl: await createThumbnail(restored || original!), thumbnailSource: restored ? 'restored' : 'original' };
+  return saveChange(open, shown, (now, saved) => ({ ...now, ...turnPositions(now, turns), ...saved, ...copy, originalRevision: crypto.randomUUID(), isRestoring: false }), { images, pages, newScan: true });
 });
 
 const scanIn = (photo: Photo, scanId: string): ScanRef => {
@@ -304,7 +324,7 @@ export const separateScan = (turn: ScanTurn, photo: Photo, scanId: string, newId
       separateFrom: [...new Set([...details.separateFrom || [], photo.id])],
       thumbnailUrl: await createThumbnail(pages.restoredUrl || pages.originalUrl), thumbnailSource: copy.restoredUrl ? 'restored' : 'original',
     };
-    await adapter.savePhoto(made, false, true);
+    await adapter.savePhoto(made, true);
     separate = { ...made, ...pages };
     remember(separate, true);
     if (!await madeOfIt(newId)) throw new Error('The scan is not complete in its own photo, so it also stays in the other one.');

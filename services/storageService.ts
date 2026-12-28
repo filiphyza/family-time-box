@@ -1,6 +1,5 @@
 
 import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, ScanMatch, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
-import { turnPositions } from '../utils/restoredFrame';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
@@ -77,7 +76,8 @@ export interface StorageAdapter {
    * `base`: the version `photo` was made from. Only the differences are then written, over whatever
    * is stored by now, and a photo that was deleted meanwhile is not brought back.
    */
-  savePhoto(photo: Photo, replaceOriginal?: boolean, resetIndexes?: boolean, base?: Photo): Promise<void>;
+  /** Writes what is different from `base`, or all of a new photo. */
+  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo): Promise<void>;
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void>;
@@ -371,26 +371,24 @@ class FileSystemAdapter implements StorageAdapter {
     return result as Photo;
   }
 
-  async savePhoto(photo: Photo, replaceOriginal = false, _resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, _resetIndexes = false, base?: Photo): Promise<void> {
       // 1. Load current DB state (raw paths)
       const file = this.file('photos');
-      const currentPhotos = await file.list<Photo>(!replaceOriginal && !base);
+      const currentPhotos = await file.list<Photo>(!base);
 
-      if ((replaceOriginal || base) && !currentPhotos.some(item => item.id === photo.id)) {
+      if (base && !currentPhotos.some(item => item.id === photo.id)) {
         throw new Error('The photo is no longer in this archive.');
       }
 
       // 2. Save Images as Files
       const photoToSave = { ...photo };
-      // Stage replacement files so a failed database write preserves the old images.
-      const revision = replaceOriginal ? crypto.randomUUID() : null;
 
       // Helper to write file
       const saveImageFile = async (dataUrlOrBlob: string, suffix: string): Promise<string> => {
         if (dataUrlOrBlob.startsWith('data:')) {
             const blob = await base64ToBlob(dataUrlOrBlob);
             const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'png';
-            const filename = `${photo.id}_${suffix}${revision ? `_${revision}` : ''}.${extension}`;
+            const filename = `${photo.id}_${suffix}.${extension}`;
             const fileHandle = await this.imagesHandle.getFileHandle(filename, { create: true });
             await writeFile(fileHandle, blob);
             return `images/${filename}`;
@@ -792,18 +790,16 @@ class CloudStorageAdapter implements StorageAdapter {
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
   }
 
-  async savePhoto(photo: Photo, replaceOriginal = false, resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo): Promise<void> {
     if (!this.initialized) return;
     if (base) return this.updatePhoto(base, photo);
 
     const { notes, ...photoToSave } = withoutIndexes(photo) as Photo;
-    // Keep committed cloud objects untouched until the new record is saved.
-    const revision = replaceOriginal ? `-${crypto.randomUUID()}` : '';
 
     try {
       // 1. Handle Original URL (if it's base64)
       if (photo.originalUrl.startsWith('data:')) {
-        const storageRef = ref(this.storage, `photos/${photo.id}/original${revision}`);
+        const storageRef = ref(this.storage, `photos/${photo.id}/original`);
         await uploadString(storageRef, photo.originalUrl, 'data_url');
         photoToSave.originalUrl = await getDownloadURL(storageRef);
         storedAddresses.set(photo.originalUrl, photoToSave.originalUrl);
@@ -811,14 +807,14 @@ class CloudStorageAdapter implements StorageAdapter {
 
       // 2. Handle Restored URL (if it's base64)
       if (photo.restoredUrl && photo.restoredUrl.startsWith('data:')) {
-        const storageRef = ref(this.storage, `photos/${photo.id}/restored${revision}`);
+        const storageRef = ref(this.storage, `photos/${photo.id}/restored`);
         await uploadString(storageRef, photo.restoredUrl, 'data_url');
         photoToSave.restoredUrl = await getDownloadURL(storageRef);
         storedAddresses.set(photo.restoredUrl, photoToSave.restoredUrl);
       }
 
       if (photo.thumbnailUrl?.startsWith('data:')) {
-        const thumbnailRef = ref(this.storage, `photos/${photo.id}/thumbnail${revision}`);
+        const thumbnailRef = ref(this.storage, `photos/${photo.id}/thumbnail`);
         await uploadString(thumbnailRef, photo.thumbnailUrl, 'data_url');
         photoToSave.thumbnailUrl = await getDownloadURL(thumbnailRef);
       }
@@ -1600,7 +1596,9 @@ class StorageService {
           delete current.aiMetadata[field];
         }
       }
-      if (cached && cached.originalUrl === current.originalUrl) {
+      // Other pictures come only from scanStorage.ts, which looks at what is stored. All of an old record would undo what others saved.
+      if (cached && cached.originalUrl !== current.originalUrl) throw new PhotoChangedElsewhere();
+      if (cached) {
         current.originalRevision = cached.originalRevision || 'legacy-v1';
         if (cached.faceRecognition) current.faceRecognition = cached.faceRecognition;
         else delete current.faceRecognition;
@@ -1613,10 +1611,9 @@ class StorageService {
         delete current.similarityIndex;
         delete current.duplicateCheck;
       }
-      const newOriginal = !(cached && cached.originalUrl === current.originalUrl);
-      if (newOriginal) this.indexesTouched.add(photo.id);
+      if (!cached) this.indexesTouched.add(photo.id);
       const prepared = await this.prepareThumbnail(current, adapter);
-      await adapter.savePhoto(prepared, false, newOriginal, newOriginal ? undefined : cached);
+      await adapter.savePhoto(prepared, !cached, cached);
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;
     });
@@ -1735,7 +1732,7 @@ class StorageService {
       const before = entry.photo;
       const next = transform(before);
       if (!valid()) return null;
-      if (next !== before) await adapter.savePhoto(next, false, false, before);
+      if (next !== before) await adapter.savePhoto(next, false, before);
       // A pause or manual edit can arrive during an unabortable commit. Keep
       // the committed cache current, then let the caller merge only untouched fields.
       if (adapter !== this.adapter || generation !== this.recognitionGeneration) return null;
@@ -1808,39 +1805,9 @@ class StorageService {
 
   /** Turns the photo as it is stored now: its original, its enhanced version and every position on them. */
   public async rotatePhoto(photo: Photo, turns: QuarterTurns): Promise<Photo> {
-    const adapter = this.adapter;
-    const base = this.thumbnailCache(adapter).get(photo.id)?.photo;
-    const latest = await this.refreshPhoto(photo.id);
-    // Another device may have turned or restored it meanwhile; then the user has not seen what this would turn.
-    if (!base || !latest || (latest.originalRevision || '') !== (photo.originalRevision || '') || storedAddress(latest.restoredUrl) !== storedAddress(photo.restoredUrl)) {
-      throw new Error('The photo changed meanwhile.');
-    }
-    const [original, restored] = await Promise.all([photo.originalUrl, photo.restoredUrl].map(url => url && rotatePicture(url, turns)));
-    if (adapter !== this.adapter) throw new ArchiveNotOpenError('Another archive is open.');
-    const current = rebasePhoto(latest, base, photo);
-    return this.saveImages({ ...current, ...turnPositions(current, turns), ...(restored ? { restoredUrl: restored } : {}) }, original!);
-  }
-
-  /** Saves a photo with other images. What was derived from the old ones is made again. */
-  private saveImages(photo: Photo, originalUrl: string): Promise<Photo> {
-    const adapter = this.adapter;
-    const replacement = { ...photo, originalUrl, originalRevision: crypto.randomUUID(), isRestoring: false };
-    delete replacement.thumbnailUrl;
-    delete replacement.thumbnailSource;
-    delete replacement.faceRecognition;
-    delete replacement.similarityIndex;
-    delete replacement.duplicateCheck;
-    const checkFolder = this.folderCheck(adapter);
-    const write = this.writeQueue.then(async () => {
-      checkFolder();
-      const prepared = await this.prepareThumbnail(replacement, adapter);
-      this.indexesTouched.add(photo.id);
-      await adapter.savePhoto(prepared, true, true);
-      this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
-      return prepared;
-    });
-    this.writeQueue = write.then(() => {}, () => {});
-    return write;
+    const known = this.thumbnailCache(this.adapter).get(photo.id)?.photo, archive = this.archiveKey();
+    if (!known || !archive) throw new ArchiveNotOpenError('This photo was not loaded from the open archive.');
+    return (await loadScanStorage()).rotatePhoto(this.scanTurn(archive), photo, known, turns);
   }
 
   public async backfillThumbnails(photos: Photo[], onReady: (photo: Photo) => void, shouldStop: () => boolean): Promise<void> {

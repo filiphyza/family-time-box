@@ -1,6 +1,6 @@
 /** Paints a "photograph" of a few people in a garden, as a scan of it would look: nobody real. `size`: width in pixels.
- *  `part`: only this part of the print, in percent. `smile`: 1 to -1. Returns the picture and where the faces are on it, in percent. */
-export const paintPhoto = (page, options = {}) => page.evaluate(({ size = 900, people = 4, part = { x: 0, y: 0, width: 100, height: 100 }, smile = 1, warm = true, seed = 1 }) => {
+ *  `part`: only this part of the print, in percent. `smile`: 1 to -1. `stain`: a stain covers so much of its lower part, in percent. Returns the picture and where the faces are on it, in percent. */
+export const paintPhoto = (page, options = {}) => page.evaluate(({ size = 900, people = 4, part = { x: 0, y: 0, width: 100, height: 100 }, smile = 1, warm = true, seed = 1, stain = 0 }) => {
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const W = 900, H = 620, scale = size / (W * part.width / 100);
   const canvas = Object.assign(document.createElement('canvas'), { width: size, height: Math.round(H * part.height / 100 * scale) }), context = canvas.getContext('2d');
@@ -28,6 +28,7 @@ export const paintPhoto = (page, options = {}) => page.evaluate(({ size = 900, p
     faces.push({ id: `face-${person}`, x: place(x - r, part.x, part.width, W), y: place(y - r, part.y, part.height, H), width: 2 * r / W * 1e4 / part.width, height: 2.2 * r / H * 1e4 / part.height, confidence: 0.95, embedding: [1] });
   }
   for (let grain = 0; grain < 9000; grain++) { context.fillStyle = `rgba(${random() < 0.5 ? '0,0,0' : '255,255,255'},.07)`; context.fillRect(random() * W, random() * H, 2, 2); }
+  if (stain) { context.resetTransform(); context.fillStyle = tone(238); context.fillRect(0, canvas.height * (1 - stain / 100), size, canvas.height); }
   return { url: canvas.toDataURL('image/jpeg', 0.85), faces };
 }, options);
 

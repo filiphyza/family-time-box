@@ -64,17 +64,20 @@ export const ScansSection: React.FC<ScansSectionProps> = ({ photo, canChange, la
   </section>;
 };
 
-/** What the scan change is doing, or how it went. */
-export const ScanProgress: React.FC<{ change: ReturnType<typeof useScanChange>; language: Language }> = ({ change: { step, action, question, result }, language }) => {
+/** What the scan change is doing, or how it went. `onRetry` starts it once more, if nothing else is running. */
+export const ScanProgress: React.FC<{ change: ReturnType<typeof useScanChange>; language: Language; onRetry: (retry: () => Promise<void>) => void }> = ({ change: { step, action, question, result }, language, onRetry }) => {
   const d = duplicateTranslations[language], t = translations[language];
   if (question) return null; // it waits for the owner
   if (step) return <p role="status" className="text-sm text-ink-soft">{step === 'comparing' ? d.comparing : action === 'add' ? t.replacingOriginal : d.saving}</p>;
   if (!result) return null;
-  if (result === 'done') return <p role="status" className="border-l-[3px] border-poplar bg-vellum px-4 py-2 text-sm text-ink">{done(action, language)}</p>;
+  if (!('failure' in result)) return <>
+    <p role="status" className="border-l-[3px] border-poplar bg-vellum px-4 py-2 text-sm text-ink">{done(action, language)}{result.hasTags && ` ${d.checkTags}`}</p>
+    {result.portraitStays && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm text-ink">{d.portraitStays}</p>}
+  </>;
   const { failure, error, retry } = result;
   return <div role="alert" className="space-y-2 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm text-ink">
     <p>{error instanceof AppPartError ? `${t.partFailed} ${t.partFailedHelp}` : failure === 'elsewhere' ? d.scanElsewhere : failure === 'unavailable' ? d.unavailable : action === 'add' ? t.replaceOriginalFailed : d.scanChangeFailed}</p>
-    {failure === 'other' && <button type="button" onClick={retry} className={quiet}>{t.treeRetry}</button>}
+    {failure === 'other' && <button type="button" onClick={() => onRetry(retry)} className={quiet}>{t.treeRetry}</button>}
   </div>;
 };
 const done = (action: ScanAction, language: Language) => action === 'add' ? translations[language].replaceOriginalSuccess : duplicateTranslations[language].scanDone[action];
@@ -82,11 +85,12 @@ const done = (action: ScanAction, language: Language) => action === 'add' ? tran
 /** Asks the owner before another scan is shown. Cancel, Escape and Close change nothing. */
 export const ScanQuestionDialog: React.FC<{ question: ScanQuestion; language: Language; onAnswer: (goOn: boolean) => void }> = ({ question, language, onAnswer }) => {
   const d = duplicateTranslations[language];
-  const [title, goOn] = question.about === 'apart' ? [d.apart, d.keepPositions] : question.about === 'unplaced' ? [d.scanLoses, d.showAnyway] : [d.presentLost, d.goOn];
+  const [title, goOn] = question.about === 'apart' ? [d.apart, d.keepPositions] : question.about === 'places' ? question.uncertain ? [d.uncertain, d.goOn] : [d.scanLoses, d.showAnyway] : [d.presentLost, d.goOn];
   return <ModalDialog title={title} language={language} onClose={() => onAnswer(false)}>
     <div className="space-y-3 text-sm">
       {question.about === 'apart' && <p>{d.apartHelp}</p>}
-      {question.about === 'unplaced' && <>
+      {question.about === 'places' && <>
+        {question.uncertain && <p>{d.uncertainHelp}</p>}
         {question.names.length > 0 && <p>{d.scanLosesTags(question.names)}</p>}
         {question.rejections > 0 && <p>{d.rejectionsLost(question.rejections)}</p>}
         <p>{d.scanLosesHelp}</p>
