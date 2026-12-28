@@ -59,9 +59,11 @@ const saveChange = async ({ adapter, remember }: OpenArchive, { latest, stored }
     return change(now, saved);
   };
   const changes = (await adapter.saveResult(stored.id, images, decide, newScan)).map(item =>
-    !('value' in item) || item.path.length > 1 ? item : item.path[0] === 'thumbnailUrl' ? { path: item.path, value: images.thumbnailUrl } : typeof item.value === 'string' ? { path: item.path, value: pages.get(item.value) ?? item.value } : item);
-  const photo = applyPhotoChanges(newScan ? withoutIndexes(latest) as Photo : latest, changes);
-  remember(photo, newScan);
+    !('value' in item) || item.path.length > 1 ? item : item.path[0] === 'thumbnailUrl' && images.thumbnailUrl ? { path: item.path, value: images.thumbnailUrl } : typeof item.value === 'string' ? { path: item.path, value: pages.get(item.value) ?? item.value } : item);
+  // Another device may have put another picture in place while the answer to this save was lost.
+  const replaced = newScan || changes.some(({ path }) => path[0] === 'originalUrl' || path[0] === 'originalRevision');
+  const photo = applyPhotoChanges(replaced ? withoutIndexes(latest) as Photo : latest, changes);
+  remember(photo, replaced);
   return photo;
 };
 

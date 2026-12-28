@@ -729,6 +729,23 @@ for (const [what, save] of Object.entries(SAVES)) for (const [when, then] of [['
   });
 }
 
+test('the page shows the picture that another device put in place while the answer was lost', async ({ page }) => {
+  const { server, records } = await open(page, 'cloud', pair('', {}, { otherScans: [{ id: 'x-1', originalUrl: link('photos/b/x'), fileName: 'x.tif', width: 80, height: 60 }] }));
+  await page.evaluate(() => {
+    const { photo } = storage.thumbnailCache(storage.adapter).get('b');
+    Object.assign(photo, { faceRecognition: { modelId: 'test', faces: [] }, similarityIndex: { modelId: 'test' } });
+  });
+  const theirs = link('photos/a/original');
+  const lost = loseAnswer(server, records, 'b', record => { Object.assign(record, { originalUrl: theirs, thumbnailUrl: theirs, thumbnailSource: 'original', originalRevision: 'theirs' }); delete record.restoredUrl; });
+  expect(await page.evaluate(() => outcome(() => storage.deleteScan(archiveKey, shown('b'), 'x-1')))).toBe('done');
+  expect(lost()).toBe(true);
+  const { b } = records.photos, now = await page.evaluate(() => shown('b'));
+  expect(b.otherScans).toBeUndefined();
+  expect(now).toMatchObject({ originalUrl: theirs, thumbnailUrl: theirs, thumbnailSource: 'original', originalRevision: 'theirs' });
+  // What was computed from the picture before says nothing about this one.
+  expect([now.restoredUrl, now.faceRecognition, now.similarityIndex, now.otherScans]).toEqual([undefined, undefined, undefined, undefined]);
+});
+
 test('an enhanced version is refused when there is a newer one, and its files are removed', async ({ page }) => {
   const { server, records } = await open(page, 'cloud', pair());
   records.photos.b.restoredUrl = link('photos/a/original'); // made on another device
