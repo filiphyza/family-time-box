@@ -80,6 +80,35 @@ test('date, place, description, notes: different ones are asked', async ({ page 
   expect((await join(page, kept, removed)).result).toMatchObject({ dateOfPhoto: '1967', description: 'By the river\n\nA picnic' });
 });
 
+test('a description or notes that contain the other one are preselected, and nothing is there twice', async ({ page }) => {
+  const long = photo('a', { description: 'By the river\n\nA picnic', notes: 'Attic\r\n\r\nAlbum 3' }), short = photo('b', { description: 'A picnic', notes: 'Attic' });
+  for (const [kept, removed, side] of [[long, short, 'kept'], [short, long, 'removed']]) {
+    const { questions, answers, result } = await join(page, kept, removed);
+    expect([questions.fields, answers]).toEqual([['description', 'notes'], { description: side, notes: side }]);
+    expect(result).toMatchObject({ description: long.description, notes: long.notes });
+    expect((await join(page, kept, removed, { choices: { fields: { description: 'both', notes: 'both' }, faces: {} } })).result).toMatchObject({ description: long.description, notes: long.notes });
+  }
+  // Part of a line is something else.
+  expect((await join(page, photo('a', { notes: 'Attics' }), photo('b', { notes: 'Attic' }))).result.notes).toBe('Attics\n\nAttic');
+});
+
+test('what a joined photo got afterwards is noticed, and an unchanged one is not', async ({ page }) => {
+  const kept = photo('a', { people: ['Anna'], faceTags: [tag('k', 'Anna', 50, 50)], description: 'One', unconfirmed: { date: true }, dateOfPhoto: '1950' });
+  const removed = photo('b', { people: ['Boris'], personIds: ['p1'], faceTags: [tag('r', 'Boris', 60, 40, { personId: 'p1' }), tag('s', 'Dana', 2, 2, ai)], description: 'Two', notes: 'Attic', location: 'Nitra', series: { id: 't', name: 'Trip' },
+    unconfirmed: { date: true, people: [{ name: 'Boris', personId: 'p1' }] }, dateOfPhoto: '1950', tags: ['garden'], rejectedFaces: [{ x: 5, y: 5, name: 'Cyril' }], separateFrom: ['x'], taggedAt: { 'name:boris': 4 } });
+  const misses = (result, changes, match) => page.evaluate(async ({ result, removed, match }) => (await import('/utils/joinPhotos.ts')).missesDetails(result, removed, match), { result, removed: { ...removed, ...changes }, match });
+  for (const match of [SAME, WIDER, NARROWER, null]) expect(await misses((await join(page, kept, removed, { match })).result, {}, match)).toBe(false);
+  const { result } = await join(page, kept, removed);
+  for (const changes of [{ dateOfPhoto: '1950-05-01' }, { dateOfPhoto: '1951' }, { location: 'Trnava' }, { description: 'Two\nand more' }, { notes: 'Cellar' }, { series: { id: 'w', name: 'Wedding' } }, { series: { id: 't', name: 'Trip', cover: true } }, { unconfirmed: undefined },
+    { rejectedFaces: [{ x: 5, y: 5, name: 'Cyril' }, { x: 90, y: 90, name: 'Cyril' }] }, { faceTags: [tag('r', 'Boris', 60, 80, { personId: 'p1' })] }, { tags: ['summer'] }, { mergedIds: ['c'] }, { separateFrom: ['y'] }]) {
+    expect(await misses(result, changes, SAME), JSON.stringify(changes)).toBe(true);
+  }
+  // Less precise, or on the same face: the kept photo has it already.
+  for (const changes of [{ description: '' }, { faceTags: [tag('r', 'Boris', 61, 40, { personId: 'p1' })] }]) expect(await misses(result, changes, SAME)).toBe(false);
+  expect(await misses({ ...result, dateOfPhoto: '1950-05-01', location: 'Park, Nitra' }, { unconfirmed: undefined }, SAME)).toBe(true); // Boris is certain now
+  expect(await misses({ ...result, dateOfPhoto: '1950-05-01', location: 'Park, Nitra', unconfirmed: { people: result.unconfirmed.people } }, {}, SAME)).toBe(false);
+});
+
 test('the more precise of two agreeing dates is preselected', async ({ page }) => {
   const year = photo('a', { dateOfPhoto: '1967' }), day = photo('b', { dateOfPhoto: '1967-01-21' });
   const forward = await join(page, year, day), back = await join(page, day, year);

@@ -16,7 +16,7 @@ import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFi
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore, type Transaction,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
@@ -27,7 +27,7 @@ import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, ty
 import { PHOTO_INDEX_COLLECTION, indexesOf, putScanIndex, withIndexes, withoutIndexes, type PhotoIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 import type { JoinChoices } from '../utils/joinPhotos';
-import type { NewScan, ScanTurn } from './scanStorage';
+import type { NewScan, ScanTurn, ShowOptions } from './scanStorage';
 
 
 /** Until a language is chosen: Slovak where the browser is in Slovak or Czech, otherwise English. */
@@ -97,7 +97,8 @@ export interface StorageAdapter {
   /** Left out where changeTree takes care of the photos. */
   /** Changes who is on these photos as they are stored now; those that were deleted are left out. */
   savePhotoPeople?(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void>;
-  deletePhoto(id: string): Promise<void>;
+  /** With a condition, both photos are checked in the same step, as they are stored then. */
+  deletePhoto(id: string, condition?: DeleteCondition): Promise<void>;
   init?(): Promise<boolean>; // For explicit initialization (like folder picking)
 }
 
@@ -109,6 +110,12 @@ export class ArchiveNotOpenError extends Error {}
 
 /** A photo is stored differently than the page shows it, or it is gone. */
 export class PhotoChangedElsewhere extends Error {}
+
+/** The scan that is shown now cannot be read. Another one can take its place only if the owner says so. */
+export class ScanUnreadable extends Error {}
+
+/** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. */
+export interface DeleteCondition { otherId: string; check: (photo: Photo | undefined, other: Photo | undefined) => void }
 
 /** A scan with its enhanced version. */
 export type ScanPictures = { originalUrl: string; restoredUrl?: string };
@@ -521,11 +528,12 @@ class FileSystemAdapter implements StorageAdapter {
     await file.write(photos);
   }
 
-  async deletePhoto(id: string): Promise<void> {
+  async deletePhoto(id: string, condition?: DeleteCondition): Promise<void> {
     // Remove from DB file
     // (Optional: Remove image files. Skipping for safety in this demo)
     const file = this.file('photos');
     const photos = await file.list<Photo>();
+    condition?.check(photos.find(photo => photo.id === id), photos.find(photo => photo.id === condition.otherId));
     if (photos.some(photo => photo.id === id)) await file.write(photos.filter(photo => photo.id !== id));
   }
 }
@@ -943,11 +951,19 @@ class CloudStorageAdapter implements StorageAdapter {
     });
   }
 
-  async deletePhoto(id: string): Promise<void> {
-    if (!this.initialized) return;
+  async deletePhoto(id: string, condition?: DeleteCondition): Promise<void> {
+    if (!this.initialized) { if (condition) throw new Error('Cloud storage is not initialized'); return; }
     try {
         const record = doc(this.db, "photos", id);
-        await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
+        /** Changes the record only if it, its notes and the other photo are as they have to be; otherwise the server refuses. */
+        const checked = (change: (transaction: Transaction) => void) => runTransaction(this.db, async transaction => {
+          const [photo, notes, other] = (await Promise.all([record, doc(this.db, PHOTO_NOTES, id), doc(this.db, 'photos', condition!.otherId)].map(item => transaction.get(item)))).map(item => item.data());
+          condition!.check(photo && withNotes(unsigned(photo) as Photo, notes), unsigned(other) as Photo | undefined);
+          if (photo) change(transaction);
+        });
+        // The mark is a change of its own, so there is a moment between the two. That is why both check.
+        if (condition) await deleteSigned(fields => checked(transaction => transaction.update(record, fields)), () => checked(transaction => transaction.delete(record)));
+        else await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
         // Its search data goes too; a leftover record would only cost downloads.
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
@@ -1667,11 +1683,11 @@ class StorageService {
     return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, match, choices, onKept);
   }
   /** Shows a new scan; the old one stays in the photo. In every `match` below, the scan that is shown now is the first one. */
-  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null): Promise<Photo> {
-    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, picture, match);
+  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
+    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, picture, match, options);
   }
-  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null): Promise<Photo> {
-    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, scanId, match);
+  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
+    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, scanId, match, options);
   }
   /** Makes a photo with the same details of one of the other scans. */
   public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null): Promise<{ photo: Photo; separate: Photo }> {

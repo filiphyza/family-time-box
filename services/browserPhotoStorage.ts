@@ -3,6 +3,7 @@ import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/phot
 import { putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
+import type { DeleteCondition } from './storageService';
 import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
 
 const LEGACY_KEY = 'ancestry-lens-photos';
@@ -231,13 +232,23 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async deletePhoto(id: string): Promise<void> {
+  async deletePhoto(id: string, condition?: DeleteCondition): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
-      transaction.objectStore(STORE_NAME).delete(id);
+      const store = transaction.objectStore(STORE_NAME);
+      let failure: unknown;
+      if (!condition) store.delete(id);
+      else {
+        const photo = store.get(id), other = store.get(condition.otherId);
+        // Requests are answered in order, so both are there.
+        other.onsuccess = () => {
+          try { condition.check(photo.result, other.result); store.delete(id); }
+          catch (error) { failure = error; transaction.abort(); }
+        };
+      }
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error ?? new Error('Could not delete the photo.'));
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not delete the photo.'));
       transaction.onerror = () => {};
     });
   }

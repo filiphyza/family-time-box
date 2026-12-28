@@ -1,4 +1,5 @@
 import type { AiMetadataValue, FaceTag, Photo, ScanMatch, ScanRef } from '../types';
+import { sameValue } from './photoChanges';
 import { isAiMetadata } from '../components/AiSuggestionBadge';
 import { isPartialDate } from './partialDates';
 import { isSamePerson, isUnconfirmedPerson, personNameKey } from './people';
@@ -22,13 +23,19 @@ const unique = <T>(items: T[], key: (item: T) => unknown = item => item): T[] =>
   const seen = new Set<unknown>();
   return items.filter(item => !seen.has(key(item)) && seen.add(key(item)));
 };
+/** An empty list or group says as much as none: which of them is stored depends on how it was emptied. */
+export const filled = (value: unknown) => typeof value === 'object' && value && !Object.keys(value).length ? undefined : value;
 const alreadyJoined = (kept: Photo, removed: Photo) => Boolean(kept.mergedIds?.includes(removed.id));
 
 // --- Date, place, description, notes, series
 
 const TEXT_FIELDS = ['dateOfPhoto', 'location', 'description', 'notes'] as const;
 type TextField = typeof TEXT_FIELDS[number];
-const plain = (value?: string) => (value || '').normalize('NFC').trim();
+export const plain = (value?: string) => (value || '').normalize('NFC').replace(/\r\n?/g, '\n').trim();
+/** Whether `part` is in the text, as whole lines. */
+export const hasText = (text: string | undefined, part: string | undefined) => !plain(part) || `\n${plain(text)}\n`.includes(`\n${plain(part)}\n`);
+/** Both texts, or the longer one when the other is in it: nothing is lost, and nothing is there twice. */
+export const joinTwoTexts = (kept: string | undefined, removed: string | undefined) => hasText(kept, removed) ? kept : hasText(removed, kept) ? removed : `${plain(kept)}\n\n${plain(removed)}`;
 const isSuggested = (photo: Photo, field: TextField) => field !== 'notes' && isAiMetadata(photo, field);
 
 /** Whose value stays; 'ask' when both have one and neither rule decides. */
@@ -44,7 +51,7 @@ const decide = (kept: Photo, removed: Photo, field: JoinField): 'kept' | 'remove
 const isMorePrecise = (date: string, than: string) => isPartialDate(date) && isPartialDate(than) && date.startsWith(`${than}-`);
 
 export const preselected = (kept: Photo, removed: Photo, fields: JoinField[]): JoinChoices['fields'] => Object.fromEntries(fields.map(field => [field,
-  field === 'description' || field === 'notes' ? 'both' : field === 'dateOfPhoto' && isMorePrecise(plain(removed.dateOfPhoto), plain(kept.dateOfPhoto)) ? 'removed' : 'kept']));
+  field === 'description' || field === 'notes' ? hasText(kept[field], removed[field]) ? 'kept' : hasText(removed[field], kept[field]) ? 'removed' : 'both' : field === 'dateOfPhoto' && isMorePrecise(plain(removed.dateOfPhoto), plain(kept.dateOfPhoto)) ? 'removed' : 'kept']));
 
 const joinSuggestions = (value: string, one: AiMetadataValue, other: AiMetadataValue): AiMetadataValue => {
   const reason = unique([one.reason, other.reason].filter(Boolean)).join('\n'), suggestedBy = one.suggestedBy || other.suggestedBy;
@@ -57,7 +64,7 @@ const joinTexts = (kept: Photo, removed: Photo, choices: JoinChoices['fields']):
   for (const field of TEXT_FIELDS) {
     const rule = decide(kept, removed, field), side = rule === 'ask' ? choices[field] ?? preselected(kept, removed, [field])[field] : rule;
     const both = side === 'both' && (field === 'description' || field === 'notes'), from = side === 'removed' ? removed : kept;
-    const value = both ? `${plain(kept[field])}\n\n${plain(removed[field])}` : from[field];
+    const value = both ? joinTwoTexts(kept[field], removed[field]) : from[field];
     if (value !== undefined) result[field] = value;
     if (field === 'notes') continue;
     const [mine, other] = [kept.aiMetadata?.[field], removed.aiMetadata?.[field]];
@@ -277,17 +284,6 @@ export const joinQuestions = (kept: Photo, removed: Photo, match: ScanMatch | nu
   };
 };
 
-/**
- * Whether a photo that was joined into `kept` has something that joining always brings along, but `kept` does not. Then it was
- * changed after the join was interrupted. Two different texts say nothing: one of them may have been chosen.
- */
-export const missesDetails = (kept: Photo, removed: Photo): boolean => {
-  const names = new Set((kept.people || []).map(personNameKey)), ids = new Set(kept.personIds || []);
-  return (['dateOfPhoto', 'location', 'description'] as const).some(field => plain(removed[field]) && !plain(kept[field]))
-    || Boolean(removed.series && !kept.series) || (removed.tags || []).some(tag => !kept.tags?.includes(tag)) || (removed.personIds || []).some(id => !ids.has(id))
-    || [...confirmedNames(removed)].some(name => !names.has(name) && !idsOf(removed, name).some(id => ids.has(id)));
-};
-
 /** `scans`: the removed photo's scan and its other ones, already with their addresses in the kept photo. Joining the same photo again changes nothing. */
 export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, scans: ScanRef[]): Photo => {
   if (alreadyJoined(kept, removed)) return kept;
@@ -313,4 +309,24 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
     ...(series ? { series } : {}), ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
     ...(separateFrom.length ? { separateFrom } : {}), ...(otherScans.length ? { otherScans } : {}),
   };
+};
+
+/** Whether the kept value says everything that the removed one does. */
+const holdsValue = (kept: Photo, removed: Photo, field: TextField): boolean => {
+  if (field === 'dateOfPhoto') return isMorePrecise(plain(kept[field]), plain(removed[field]));
+  const parts = (value?: string) => `,${plain(value).split(',').map(part => part.trim()).join()},`;
+  return field === 'location' ? parts(kept[field]).includes(parts(removed[field])) : hasText(kept[field], removed[field]);
+};
+/** What joining puts together without a question. */
+const JOINED_FIELDS = ['people', 'personIds', 'taggedAt', 'tags', 'faceTags', 'rejectedFaces', 'unconfirmed', 'uploadDate', 'separateFrom'] as const;
+/**
+ * Whether a photo that was joined into `kept` has something that `kept` does not: joining once more would change it. Then it was
+ * changed after the join was interrupted, or the owner chose the kept value. Nobody can tell which, so it has to be asked again.
+ */
+export const missesDetails = (kept: Photo, removed: Photo, match: ScanMatch | null): boolean => {
+  const mergedIds = kept.mergedIds || [], joined = joinPhotos({ ...kept, mergedIds: mergedIds.filter(id => id !== removed.id) }, removed, match, { fields: {}, faces: {} }, []);
+  return TEXT_FIELDS.some(field => { const rule = decide(kept, removed, field); return rule === 'removed' || rule === 'ask' && !holdsValue(kept, removed, field); })
+    || decide(kept, removed, 'series') !== 'kept' || !sameValue(joined.series, kept.series) || joined.mergedIds!.some(id => !mergedIds.includes(id))
+    || Object.keys(joined.aiMetadata || {}).some(field => !kept.aiMetadata?.[field as keyof typeof kept.aiMetadata])
+    || JOINED_FIELDS.some(field => !sameValue(filled(joined[field]), filled(kept[field])));
 };

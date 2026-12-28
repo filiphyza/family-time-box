@@ -23,7 +23,7 @@ const uploaded = request => {
 // Shared by everyone who is served the same data: when each record last changed, and the stored files.
 const archives = new WeakMap();
 const archiveOf = data => {
-  if (!archives.has(data)) archives.set(data, { versions: new Map(), count: 0, files: new Set(), contents: new Map() });
+  if (!archives.has(data)) archives.set(data, { versions: new Map(), count: 0, deleted: new Set(), files: new Set(), contents: new Map() });
   return archives.get(data);
 };
 
@@ -74,7 +74,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
     for (const { update, updateMask, updateTransforms = [], delete: removed } of list) {
       const { records, id } = place(update?.name || removed || '/////');
       if (update || removed) server.written.push({ path: (update?.name || removed).split('/').slice(-2).join('/'), ...(removed ? { deleted: true } : { fields: decodeFields(update.fields) }) });
-      if (removed) delete records[id];
+      if (removed) { delete records[id]; archive.deleted.add(removed); }
       if (!update) continue;
       const next = decodeFields(update.fields);
       if (!updateMask) { records[id] = next; continue; }
@@ -175,6 +175,8 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const asked = addTarget.query?.structuredQuery;
         const names = collection ? matching(asked, records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         // The client ignores what is not newer than "it was not there", so a record made later has to be.
+        // A client that asks again keeps what it had, unless it hears that it is gone.
+        if (collection) names.push(...[...archive.deleted].filter(name => name.startsWith(`${database}/documents/${collection}/`) && !records[collection]?.[name.split('/').at(-1)]));
         const readTime = stamp(names.some(name => { const { records, id } = place(name); return !records[id]; }) ? ++archive.count : archive.count + 1);
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {

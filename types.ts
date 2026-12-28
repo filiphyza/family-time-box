@@ -30,8 +30,8 @@ export interface ScanRef {
   id: string;
   originalUrl: string;
   fileName: string;
-  width: number;
-  height: number;
+  width?: number; // Of the original; both missing when it could not be read.
+  height?: number;
   needsRescan?: boolean;
   restoredUrl?: string;
   restoredFrame?: RestoredFrame;
