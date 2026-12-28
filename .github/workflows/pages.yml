@@ -19,6 +19,9 @@ jobs:
   # Builds while the tests run; nothing is published until both have passed.
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,10 +30,14 @@ jobs:
           cache: npm
       # postinstall downloads and hash-checks the face/scene model files
       - run: npm ci
+      # Where Pages serves the site: "/family-time-box" on github.io, "" on a custom domain.
+      # After changing the custom domain in the repository settings, run this workflow again.
+      - id: pages
+        uses: actions/configure-pages@v5
       # No Gemini key on purpose: anything in the bundle is readable by every visitor.
       - run: npm run build
         env:
-          BASE_PATH: /${{ github.event.repository.name }}/
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}/
           # Firebase web config (repository variable). It is not a secret: the
           # Firestore/Storage rules allow only people with access to see data.
           VITE_FIREBASE_CONFIG: ${{ vars.FIREBASE_CONFIG }}

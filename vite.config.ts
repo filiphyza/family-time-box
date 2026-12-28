@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
   const falKey = (env.FAL_KEY || env.VITE_FAL_KEY || '').trim();
 
   return {
-    // GitHub Pages serves the app from /family-time-box/; local dev and builds stay at /.
+    // github.io serves the app from /family-time-box/ (BASE_PATH); a custom domain, local dev and local builds use /.
     base: env.BASE_PATH || '/',
     server: {
       port: 3000,

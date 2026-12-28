@@ -71,6 +71,28 @@ for Cloud Storage. Set a budget alert.
 8. **Redeploy the site.** Push to `main`, or re-run the *Deploy to GitHub Pages* workflow. The hosted app now opens in
    cloud mode and asks visitors to sign in.
 
+## Moving to rodina.filiphyza.eu
+
+The site stays on GitHub Pages; only its address changes. Do the steps in this order:
+
+1. Merge the change that takes the base path from the Pages settings (`actions/configure-pages`). The site stays where it is.
+2. Firebase console → *Authentication → Settings → Authorized domains → Add domain*: `rodina.filiphyza.eu`.
+   Keep `filiphyza.github.io`.
+3. Allow the address to read images (bucket CORS):
+   ```powershell
+   node scripts/allow-site-origin.mjs --key E:\keys\family-time-box-sa.json --origin https://rodina.filiphyza.eu --apply
+   ```
+4. GitHub → *Repository → Settings → Pages → Custom domain*: `rodina.filiphyza.eu`. Do this before the DNS record,
+   so that nobody else can claim the address. From here until step 6 the site may be unavailable.
+5. Webglobe → DNS of `filiphyza.eu`: add `rodina` as `CNAME` to `filiphyza.github.io` (without the repository name),
+   and remove any A or AAAA record for `rodina`.
+6. GitHub → *Actions → Deploy to GitHub Pages → Run workflow*. The site is then built for `/` instead of `/family-time-box/`.
+7. When GitHub offers it (up to 24 hours), switch on *Settings → Pages → Enforce HTTPS*. Only then sign in or invite people.
+8. GoDaddy → forwarding of the subdomain `rodina` of `filiphyza.com`: permanent (301) to `https://rodina.filiphyza.eu`.
+
+Browsers keep sign-ins, settings and personal AI keys per address, so everyone signs in again and enters their keys again.
+To go back, clear the custom domain and run the workflow again.
+
 ## Day to day
 
 - **Give someone access:** *Settings → People*: their email address, who they are in the family tree, and what they may

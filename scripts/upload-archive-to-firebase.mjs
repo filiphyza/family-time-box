@@ -40,7 +40,7 @@ const projectId = serviceAccount.project_id;
 const bucketName = option('bucket') || `${projectId}.firebasestorage.app`;
 if (args.includes('--allow')) { console.error('--allow is gone. Upload the archive first, then name the members with scripts/set-members.mjs.'); process.exit(1); }
 const signature = { changedBy: 'server', changedVia: 'script' }; // for the change history
-const origins = ['https://filiphyza.github.io', 'http://127.0.0.1:3000', 'http://localhost:3000', ...options('origin')];
+const origins = ['https://rodina.filiphyza.eu', 'https://filiphyza.github.io', 'http://127.0.0.1:3000', 'http://localhost:3000', ...options('origin')];
 
 const dbPath = path.join(archive, 'ancestry_db.json');
 const treePath = path.join(archive, 'ancestry_family_tree.json');
