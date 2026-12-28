@@ -48,7 +48,7 @@ test('addresses are read and written the same way', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { parseRoute, formatRoute } = await import('/utils/route.ts');
-    const same = ['?page=photos', '?page=photos&edit', '?page=documents&add', '?page=tree&chart=fan', '?page=upload', '?photo=a', '?photo=a&edit', '?photo=a&play', '?photo=a&review',
+    const same = ['?page=photos', '?page=photos&edit', '?page=documents&add', '?page=tree&chart=fan', '?page=upload', '?page=photos&uploaded=a1-b2', '?photo=a', '?photo=a&edit', '?photo=a&play', '?photo=a&review',
       '?series=s&photo=a&edit', '?document=d&p=3&edit', '?person=x&edit&chart=tree', '?page=photos&q=a+%26+b%2B&people=x,~1,@all.me&places=z&from=1950&to=1960&settings=people'];
     return {
       changed: same.filter(address => formatRoute(parseRoute(address)) !== address),
