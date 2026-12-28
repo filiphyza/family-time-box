@@ -66,6 +66,25 @@ test('the rules: names, covers, dates and unchanged photos', async ({ page }) =>
   });
 });
 
+test('series are grouped by default, until the setting is turned off', async ({ page }) => {
+  await seed(page);
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    storageService.saveSettings({ language: 'en', storageType: 'local' }); // nothing chosen about series
+  });
+  await page.goto('/');
+  await expect(tiles(page)).toHaveCount(4);
+  await expect(seriesTile(page)).toContainText('3');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: /Group photo series/ })).toBeChecked();
+  await page.getByRole('checkbox', { name: /Group photo series/ }).uncheck();
+  await page.getByRole('button', { name: 'Save Configuration' }).click();
+  await expect(tiles(page)).toHaveCount(6);
+  await page.goto('/');
+  await expect(tiles(page)).toHaveCount(6);
+  await expect(seriesTile(page)).toHaveCount(0);
+});
+
 test('series are grouped only when the setting is on', async ({ page }) => {
   await seed(page, { groupSeries: false });
   await expect(tiles(page)).toHaveCount(6);

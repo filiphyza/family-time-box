@@ -339,7 +339,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ can, family, histo
                 </label>
 
                 <label className="flex min-h-[44px] cursor-pointer items-start gap-3">
-                    <input type="checkbox" checked={settings.groupSeries === true} aria-describedby="group-series-help"
+                    <input type="checkbox" checked={settings.groupSeries !== false} aria-describedby="group-series-help"
                       onChange={event => { const groupSeries = event.target.checked; setSettings(current => ({ ...current, groupSeries })); }}
                       className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[rgb(var(--rk-action))]" />
                     <span className="min-w-0 space-y-1">
