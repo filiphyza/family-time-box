@@ -47,17 +47,20 @@ const GONE = 'This link leads to something that is no longer in the archive.';
 test('addresses are read and written the same way', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const { parseRoute, formatRoute } = await import('/utils/route.ts');
+    const { parseRoute, formatRoute, routeLevels } = await import('/utils/route.ts');
     const same = ['?page=photos', '?page=photos&edit', '?page=documents&add', '?page=tree&chart=fan', '?page=upload', '?page=photos&uploaded=a1-b2', '?photo=a', '?photo=a&edit', '?photo=a&play', '?photo=a&review',
-      '?series=s&photo=a&edit', '?document=d&p=3&edit', '?person=x&edit&chart=tree', '?page=photos&q=a+%26+b%2B&people=x,~1,@all.me&places=z&from=1950&to=1960&settings=people', '?page=photos&edit&rescan', '?photo=a&rescan'];
+      '?series=s&photo=a&edit', '?document=d&p=3&edit', '?person=x&edit&chart=tree', '?page=photos&q=a+%26+b%2B&people=x,~1,@all.me&places=z&from=1950&to=1960&settings=people', '?page=photos&edit&rescan', '?photo=a&rescan', '?page=photos&duplicates', '?series=s&edit&duplicates'];
     return {
       changed: same.filter(address => formatRoute(parseRoute(address)) !== address),
       nothing: ['', '?apiKey=x&mode=signIn&oobCode=1&lang=en', '?page=else', '?from=19', '?utm=1'].filter(address => parseRoute(address) !== null),
       page: [parseRoute('?document=d&p=-4').p, parseRoute('?document=d&p=x').p],
       rescan: ['?rescan', '?page=documents&rescan', '?page=documents&q=a&rescan'].map(address => formatRoute(parseRoute(address))), // documents have no such filter
+      duplicates: ['?duplicates', '?photo=a&duplicates', '?page=documents&duplicates'].map(address => formatRoute(parseRoute(address))),
+      levels: routeLevels(parseRoute('?page=photos&duplicates')),
     };
   });
-  expect(result).toEqual({ changed: [], nothing: [], page: [1, 1], rescan: ['?page=photos&rescan', '?page=documents', '?page=documents&q=a'] });
+  expect(result).toEqual({ changed: [], nothing: [], page: [1, 1], rescan: ['?page=photos&rescan', '?page=documents', '?page=documents&q=a'],
+    duplicates: ['?page=photos&duplicates', '?photo=a', '?page=documents'], levels: ['photos', 'duplicates'] });
 });
 
 test('each address opens its page, object and mode', async ({ page }) => {

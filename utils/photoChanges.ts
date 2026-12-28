@@ -11,7 +11,7 @@ export type PhotoChange =
   | { path: string[]; added: unknown[]; removed: unknown[] };
 
 const MAP_FIELDS = new Set<string>(['aiMetadata', 'autoSuggestions', 'unconfirmed', 'taggedAt']);
-const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags', 'rejectedFaces']);
+const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags', 'rejectedFaces', 'separateFrom', 'mergedIds']);
 const AI_FIELDS = ['dateOfPhoto', 'location', 'description'] as const;
 
 // Firestore does not keep the order of keys, so {a, b} and {b, a} are the same value.
@@ -42,7 +42,7 @@ export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
       for (const key of new Set([...Object.keys(old || {}), ...Object.keys(next || {})])) {
         if (!sameValue(old?.[key], next?.[key])) changes.push({ path: [field, key], value: next?.[key] });
       }
-    } else if (LIST_FIELDS.has(field) && Array.isArray(old) && Array.isArray(next)) changes.push(listChange([field], old, next));
+    } else if (LIST_FIELDS.has(field) && Array.isArray(old ?? []) && Array.isArray(next)) changes.push(listChange([field], old ?? [], next)); // two people may each start the same list
     else changes.push({ path: [field], value: next });
   }
   // A newly entered value is no longer the AI's, even if a suggestion for it arrived unseen.

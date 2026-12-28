@@ -19,15 +19,25 @@ export const currentPhotoId = (photos: Photo[]): (id: string) => string => {
   return id => present.has(id) ? id : joined.get(id) ?? id;
 };
 
+/** Whether the family called two photos separate shots; it is written on one of them. */
+export const separateShots = (photos: Photo[]): (one: Photo, other: Photo) => boolean => {
+  const currentId = currentPhotoId(photos), says = (one: Photo, other: Photo) => Boolean(one.separateFrom?.some(id => currentId(id) === other.id));
+  return (one, other) => says(one, other) || says(other, one);
+};
+export const withSeparate = (photo: Photo, otherId: string): Photo => photo.separateFrom?.includes(otherId) ? photo : { ...photo, separateFrom: [...photo.separateFrom ?? [], otherId] };
+export const withoutSeparate = (photo: Photo, otherId: string): Photo => photo.separateFrom?.includes(otherId) ? { ...photo, separateFrom: photo.separateFrom.filter(id => id !== otherId) } : photo;
+
+/** The same for both orders of the two photos. */
+export const pairKey = ({ first, second }: Pick<DuplicatePair, 'first' | 'second'>): string => JSON.stringify([first.id, second.id].sort());
+
 /** The pairs nobody has decided about, most similar first, each pair once. */
 export const waitingPairs = (photos: Photo[]): DuplicatePair[] => {
-  const byId = new Map(photos.map(photo => [photo.id, photo])), currentId = currentPhotoId(photos);
-  const separate = (one: Photo, other: Photo) => one.separateFrom?.some(id => currentId(id) === other.id);
+  const byId = new Map(photos.map(photo => [photo.id, photo])), separate = separateShots(photos);
   const pairs = new Map<string, DuplicatePair>();
   for (const first of photos) for (const { photoId, originalRevision, ...match } of validCheck(first)?.matches ?? []) {
     const second = byId.get(photoId);
-    if (!second || match.similarity < SHOWN_FROM || originalRevision !== similaritySourceRevision(second) || separate(first, second) || separate(second, first)) continue;
-    const key = JSON.stringify([first.id, second.id].sort()), known = pairs.get(key);
+    if (!second || match.similarity < SHOWN_FROM || originalRevision !== similaritySourceRevision(second) || separate(first, second)) continue;
+    const key = pairKey({ first, second }), known = pairs.get(key);
     if (!known || match.similarity > known.match.similarity) pairs.set(key, { first, second, match });
   }
   return [...pairs.values()].sort((a, b) => b.match.similarity - a.match.similarity);

@@ -91,7 +91,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
         </button>}
         {phoneAction && <div className="sm:hidden">{phoneAction}</div>}
         {/* The view's own actions, at the end of the row */}
-        <div className="ml-auto flex shrink-0 items-center gap-4">
+        <div className="ml-auto flex shrink-0 items-center gap-2.5 sm:gap-4">
           {onEditingChange && <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
             className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]">
             <span aria-hidden="true" className={`flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors ${isEditing ? 'border-action bg-action' : 'border-edge bg-paper'}`}>

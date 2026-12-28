@@ -797,8 +797,12 @@ class CloudStorageAdapter implements StorageAdapter {
       const reference = doc(this.db, 'photos', id);
       const changes = await runTransaction(this.db, async transaction => {
         const before = unsigned((await transaction.get(reference)).data()) as Photo | undefined;
-        const changes = photoChanges(before!, decide(before, stored)) as { path: string[]; value: unknown }[];
-        for (const { path, value } of changes) transaction.update(reference, new FieldPath(...path), value === undefined ? deleteField() : value, ...Object.entries(signature()).flat());
+        const after = decide(before, stored), changes = photoChanges(before!, after);
+        for (const change of changes) {
+          // A list was read in this transaction, so it can be written whole.
+          const value = 'added' in change ? after[change.path[0] as keyof Photo] : change.value;
+          transaction.update(reference, new FieldPath(...change.path), value === undefined ? deleteField() : value, ...Object.entries(signature()).flat());
+        }
         return changes;
       });
       if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);

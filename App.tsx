@@ -11,7 +11,7 @@ import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNa
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
-import { ArrowLeft, CheckSquare, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
+import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoChange } from './utils/photoChanges';
 import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
@@ -53,6 +53,8 @@ import { putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes'
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
+import { DuplicatesDialog } from './components/lazyDialogs';
+import { currentPhotoId, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
 import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
@@ -172,6 +174,10 @@ const App: React.FC = () => {
   // Photos of the last import, shown on their own until the reader asks for all photos: undated scans
   // otherwise land after every dated photo, far below the screen.
   const [newUpload, setNewUpload] = useState<UploadTime | null>(null);
+  // Comparing likely duplicates; `only`: just the pairs with one of these photos.
+  const [comparing, setComparing] = useState<{ only?: ReadonlySet<string> } | null>(null);
+  const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(new Set()); // uploaded on this page, and not compared with the archive yet
+  const [goneIds, setGoneIds] = useState<ReadonlySet<string>>(new Set()); // deleted elsewhere since the archive was loaded
   // Selecting photos in the gallery, to change them together; null when not selecting.
   const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
   const [bulkIds, setBulkIds] = useState<string[] | null>(null); // the photos in the open dialog
@@ -214,6 +220,7 @@ const App: React.FC = () => {
     setPhotoSaveErrors({}); // the edits they stood for are gone from the page, whether or not the load succeeds
     setSelectedPhoto(null);
     setSelection(null); setBulkIds(null); setBulkResult(null);
+    setGoneIds(new Set());
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();
     setIsLoading(true);
@@ -235,6 +242,7 @@ const App: React.FC = () => {
           setMember(null);
           setFilters(emptyFilters); setDocumentFilters(emptyFilters); setUploadErrors([]); setNewUpload(null);
           setDocumentPlace(NO_DOCUMENT); setTreePlace({}); setTreeGoal(null); setOpenSeriesId(null); setOpening(null);
+          setComparing(null); setFreshIds(new Set());
         }
         if (problem) {
           setFsNeeded(false); setCloudGate(null); setCloudEmail(null); setCloudUser(null);
@@ -416,6 +424,7 @@ const App: React.FC = () => {
             ...(prepared.brokenOff ? { needsRescan: true } : {}),
           });
           imported++;
+          setFreshIds(current => new Set([...current, id]));
           if (prepared.brokenOff) incomplete++;
           upload = { from: Math.min(upload?.from ?? uploadDate, uploadDate), to: Math.max(upload?.to ?? uploadDate, uploadDate) };
         } catch (error) {
@@ -609,6 +618,18 @@ const App: React.FC = () => {
       catch (error) { throw (error as { cause?: { code?: string } }).cause?.code === 'not-found' ? new TargetGone() : error; }
     }
     else await tree.save(applyToPerson(tree.shown!, suggestion), tree.shown!);
+  };
+  const saveSeparate = async ({ first, second }: DuplicatePair) => {
+    const { saved, left, failure } = await changePhotos([first.id], stored => withSeparate(stored, second.id), () => {});
+    if (left.length) throw failure;
+    if (!saved.length) await checkPair({ first, second }); // deleted meanwhile, or somebody else decided the same
+  };
+  const compareAgain = async (id: string, otherId: string) => {
+    const currentId = currentPhotoId(photosRef.current);
+    for (const [from, to] of [[id, otherId], [otherId, id]]) {
+      const { left, failure } = await changePhotos([from], stored => (stored.separateFrom ?? []).filter(item => currentId(item) === to).reduce((photo, item) => withoutSeparate(photo, item), stored), () => {});
+      if (left.length) throw failure;
+    }
   };
   const openBulkEdit = () => {
     if (!selectedPhotos.length) return;
@@ -920,17 +941,18 @@ const App: React.FC = () => {
   };
   const getCurrentPhoto = (id: string) => replacingPhotoIds.current.has(id) || deletedPhotoIds.current.has(id) ? undefined : photosRef.current.find(photo => photo.id === id);
 
-  // Show the photo at once, then pick up what was saved elsewhere since the archive was loaded.
+  // Show the photo at once, then pick up what was saved elsewhere since the archive was loaded. False: it was deleted there.
   const refreshPhoto = async (id: string) => {
     const version = loadVersion.current;
     try {
       const latest = await storageService.refreshPhoto(id);
-      if (!latest || version !== loadVersion.current || !getCurrentPhoto(id)) return;
+      if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
+      if (!latest) return false;
       const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
       committedPhotos.current.set(id, latest);
       // Edits still waiting to be saved stay on top.
       const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, rebasePhoto(latest, base, photo)) : photo;
-      if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return;
+      if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return true;
       photosRef.current = photosRef.current.map(merge);
       setPhotos(current => current.map(merge));
       setSelectedPhoto(current => current && merge(current));
@@ -938,7 +960,11 @@ const App: React.FC = () => {
       // Offline, for example: the loaded copy stays usable, and saving writes only what changed.
       console.warn('Could not refresh the photo', error);
     }
+    return true;
   };
+  /** What others did to the two photos of a pair since the archive was loaded. */
+  const checkPair = ({ first, second }: Pick<DuplicatePair, 'first' | 'second'>) => Promise.all([first, second].map(async ({ id }) => { if (!await refreshPhoto(id)) setGoneIds(current => new Set([...current, id])); }));
+  const duplicatePairs = useMemo(() => can.edit ? waitingPairs(photos).filter(({ first, second }) => !goneIds.has(first.id) && !goneIds.has(second.id)) : [], [photos, can.edit, goneIds]);
   const openPhotoId = selectedPhoto?.id;
   useEffect(() => { if (openPhotoId && !presenting) void refreshPhoto(openPhotoId); }, [openPhotoId, presenting]);
 
@@ -1013,6 +1039,19 @@ const App: React.FC = () => {
     onBrokenOff: handleBrokenOff,
   });
 
+  // The notice after an upload comes once all of its photos were compared. Of two new ones that look alike, one counts.
+  const freshCompared = freshIds.size > 0 && !isLoading && !indexesLoading &&
+    (!duplicateCheck.paused && finished(duplicateCheck) || photos.every(photo => !freshIds.has(photo.id) || validCheck(photo)?.matches));
+  const freshDuplicates = useMemo(() => new Set(duplicatePairs.flatMap(({ first, second }) =>
+    [first, second].filter(photo => freshIds.has(photo.id)).sort((a, b) => b.uploadDate - a.uploadDate).slice(0, 1).map(photo => photo.id))).size, [duplicatePairs, freshIds]);
+  useEffect(() => { if (freshCompared && !freshDuplicates) setFreshIds(new Set()); }, [freshCompared, freshDuplicates]);
+  const openDuplicates = (only?: ReadonlySet<string>) => {
+    if (viewMode !== 'gallery') openPage('gallery');
+    setLinkTo(null); setLinkProblem(null);
+    setComparing({ only });
+  };
+  const showDuplicates = comparing !== null && viewMode === 'gallery' && can.edit && !selectedPhoto;
+
   const handleAutomaticSuggestions = async (source: Photo, domains: SuggestionDomains, isCurrent: () => boolean) => {
     const archiveVersion = loadVersion.current;
     const valid = () => archiveVersion === loadVersion.current && isCurrent();
@@ -1074,7 +1113,7 @@ const App: React.FC = () => {
       add: documentPlace.adding && can.edit && !openDocument, edit: isEditing, filters: documentFilterIds,
     } : viewMode === 'tree' ? { page: 'tree', ...treePlace } : onUploadPage ? { page: 'upload' } : {
       page: 'photos', photo: selectedPhoto?.id, series: seriesShown, mode: selectedPhoto && (presenting ? 'play' : reviewing ? 'review' : undefined),
-      edit: isEditing, filters: photoFilterIds, uploaded: showingNewUploads && newUpload ? uploadId(newUpload) : undefined,
+      edit: isEditing, filters: photoFilterIds, uploaded: showingNewUploads && newUpload ? uploadId(newUpload) : undefined, duplicates: showDuplicates,
     }),
     settings: settingsTab ?? undefined,
   };
@@ -1105,6 +1144,7 @@ const App: React.FC = () => {
 
     setLinkTo(null);
     setShowJobs(false);
+    setComparing(next.duplicates && can.edit ? {} : null);
     let problem: typeof linkProblem = null;
     // Going back out of something keeps the mode chosen in there, as closing it does.
     if ((next.page === 'photos' || next.page === 'documents') && !next.mode && !linkTo.closing) setIsEditing(Boolean(next.edit));
@@ -1201,8 +1241,14 @@ const App: React.FC = () => {
   const upload = can.edit ? () => openPage('upload') : undefined;
   const selectButton = isEditing && !galleryLoading && !photoLoadError && !archiveBlocked && photos.length > 0 && (
     <button type="button" aria-pressed={Boolean(selection)} title={t.selectPhotos} onClick={() => setSelection(current => current ? null : new Set())}
-      className={`flex h-10 items-center gap-2 rounded border px-3 text-sm font-semibold lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
+      className={`flex h-10 items-center gap-1.5 rounded border px-2.5 text-sm font-semibold sm:gap-2 sm:px-3 lg:h-9 ${selection ? 'border-action bg-action text-on-action' : 'border-edge bg-paper text-ink hover:bg-vellum'}`}>
       <CheckSquare size={16} strokeWidth={1.5} aria-hidden="true" />{t.select}
+    </button>
+  );
+  const duplicatesButton = duplicatePairs.length > 0 && !archiveBlocked && (
+    <button type="button" onClick={() => openDuplicates()} aria-label={`${t.duplicates} (${duplicatePairs.length})`} title={t.duplicates}
+      className="flex h-10 items-center gap-1.5 rounded border border-edge bg-paper px-2 text-sm font-semibold text-ink hover:bg-vellum sm:gap-2 sm:px-3 lg:h-9">
+      <Copy size={16} strokeWidth={1.5} aria-hidden="true" /><span className="hidden sm:inline">{t.duplicates}</span> <span className="tabular-nums text-oxblood">({duplicatePairs.length})</span>
     </button>
   );
   const pageTabs = [
@@ -1350,6 +1396,7 @@ const App: React.FC = () => {
                 </button>}
                 <div className="hidden sm:block">{selectButton}</div>
                 {!archiveBlocked && <FamilySuggestionsButton family={family} suggestions={orphaned} language={language} />}
+                <div className="hidden sm:block">{duplicatesButton}</div>
                 {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
@@ -1357,7 +1404,7 @@ const App: React.FC = () => {
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
               isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload} rescanFilter={can.edit}
-              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={selectButton} />
+              sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} phoneAction={(selectButton || duplicatesButton) && <div className="flex gap-2">{selectButton}{duplicatesButton}</div>} />
 
             <div className="pt-6 sm:pt-8">
             {showingNewUploads && (
@@ -1405,6 +1452,10 @@ const App: React.FC = () => {
         {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
         {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
         {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+      </div>}
+      {showDuplicates && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
+        <DuplicatesDialog pairs={duplicatePairs} only={comparing.only} canJoin={false} owner={can.remove} state={isLoading || indexesLoading ? 'loading' : indexesMissing ? 'unread' : undefined} language={language}
+          onShow={checkPair} onSeparate={saveSeparate} onJoin={() => {}} onClose={() => setComparing(null)} />
       </div>}
       {dropWork && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
@@ -1460,6 +1511,19 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {/* Waits for the other messages, which stand in the same place. */}
+      {freshCompared && freshDuplicates > 0 && !uploadSummary && !bulkResult && !dropWork && !selection && !comparing && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
+          <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
+            <span>{t.duplicatesFound(freshDuplicates)}</span>
+            <button type="button" onClick={() => { openDuplicates(freshIds); setFreshIds(new Set()); }} className="min-h-[44px] shrink-0 px-2 font-semibold text-oxblood underline underline-offset-2 sm:min-h-[32px]">{t.compare}</button>
+            <button type="button" onClick={() => setFreshIds(new Set())} className="-mr-2 flex h-11 w-9 shrink-0 items-center justify-center rounded text-ink-soft hover:text-ink sm:h-8" aria-label={t.dismiss} title={t.dismiss}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-x-0 top-[var(--header-height)] z-50 mx-auto max-w-xl">
@@ -1486,6 +1550,7 @@ const App: React.FC = () => {
                     onReplaceOriginal={handleReplaceOriginal}
                     onRemoveRestored={handleRemoveRestored}
                     onRotate={handleRotatePhoto}
+                    onCompareAgain={compareAgain}
                     archivePhotos={photos}
                     familyPeople={familyTree?.people || []}
                     recognition={recognition}

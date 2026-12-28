@@ -12,6 +12,9 @@ const DRAG_START = 8; // px a finger may wander and still tap
 /** Marks on the photo use this to keep their size while the photo grows. */
 export const UNZOOMED = 'scale(calc(1 / var(--zoom, 1)))';
 
+/** Shows the point `middle` of the picture (in percent) in the middle of the stage; without one the picture stays where it is. */
+export type MoveStage = (zoom: number, middle: { x: number; y: number } | null, animate: boolean) => void;
+
 interface PhotoStageProps {
   src: string;
   alt: string;
@@ -29,6 +32,9 @@ interface PhotoStageProps {
   onZoomedChange?: (zoomed: boolean) => void;
   onPrevious?: () => void; // left out when there is nowhere to go
   onNext?: () => void;
+  /** For two pictures that move together: `onMoved` says where this one was moved by hand, `moveRef` moves it without saying so. */
+  onMoved?: (zoom: number, middle: { x: number; y: number }, animate: boolean) => void;
+  moveRef?: React.RefObject<MoveStage | null>;
   /** Rendered below the photo, never over it, with the zoom buttons. */
   tools?: (zoom: React.ReactNode) => React.ReactNode;
   children?: React.ReactNode; // marks on the photo, positioned in percent
@@ -38,7 +44,7 @@ interface PhotoStageProps {
  * The photo, as large as its place allows. Two fingers, the wheel, a double tap or the buttons zoom only
  * the photo; a zoomed photo is dragged around, and one at its normal size is swiped to the next.
  */
-export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imageRef, imageClassName = '', frame = 0, className = '', contentClassName = '', onContentClick, holdsPage = false, tapToZoom = true, fill = false, onReady, onZoomedChange, onPrevious, onNext, tools, children }) => {
+export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imageRef, imageClassName = '', frame = 0, className = '', contentClassName = '', onContentClick, holdsPage = false, tapToZoom = true, fill = false, onReady, onZoomedChange, onPrevious, onNext, onMoved, moveRef, tools, children }) => {
   const t = translations[language];
   const phone = useMediaQuery(PHONE_QUERY);
   const stage = useRef<HTMLDivElement>(null);
@@ -55,9 +61,9 @@ export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imag
 
   // Follows the fingers without rendering React on every move.
   const view = useRef({ zoom: 1, x: 0, y: 0 });
-  const latest = useRef({ box, size, holdsPage, phone, tapToZoom, onPrevious, onNext });
-  latest.current = { box, size, holdsPage, phone, tapToZoom, onPrevious, onNext };
-  const show = useCallback((next: { zoom: number; x: number; y: number }, animate = false) => {
+  const latest = useRef({ box, size, holdsPage, phone, tapToZoom, onPrevious, onNext, onMoved });
+  latest.current = { box, size, holdsPage, phone, tapToZoom, onPrevious, onNext, onMoved };
+  const show = useCallback((next: { zoom: number; x: number; y: number }, animate = false, byHand = true) => {
     const { box, size, holdsPage } = latest.current;
     const zoom = Math.min(MAX_ZOOM, Math.max(1, next.zoom));
     const limit = (value: number, length: number, space: number) => {
@@ -72,7 +78,16 @@ export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imag
     stage.current.style.touchAction = zoom > 1 || holdsPage ? 'none' : 'pan-y';
     stage.current.style.cursor = zoom > 1 ? 'grab' : '';
     setPercent(Math.round(zoom * 100));
+    if (byHand && size.width && size.height) latest.current.onMoved?.(zoom, { x: 50 - view.current.x / (size.width * zoom) * 100, y: 50 - view.current.y / (size.height * zoom) * 100 }, animate);
   }, []);
+  useLayoutEffect(() => {
+    if (!moveRef) return;
+    moveRef.current = (zoom, middle, animate) => {
+      const { size } = latest.current, now = view.current;
+      show(middle ? { zoom, x: (50 - middle.x) / 100 * size.width * zoom, y: (50 - middle.y) / 100 * size.height * zoom } : { zoom, x: now.x * zoom / now.zoom, y: now.y * zoom / now.zoom }, animate, false);
+    };
+    return () => { moveRef.current = null; };
+  }, [moveRef, show]);
   /** Zooms so that the point (in window coordinates) stays where it is. */
   const zoomAt = useCallback((zoom: number, clientX?: number, clientY?: number, animate = false) => {
     const area = stage.current!.getBoundingClientRect();
@@ -91,7 +106,7 @@ export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imag
     return () => observer.disconnect();
   }, []);
   // A new place or picture size keeps the zoom and only pulls the photo back inside.
-  useLayoutEffect(() => { show(view.current); }, [show, size.width, size.height, box.width, box.height, holdsPage]);
+  useLayoutEffect(() => { show(view.current, false, false); }, [show, size.width, size.height, box.width, box.height, holdsPage]);
 
   // React's own wheel and touch listeners are passive and cannot keep the page still.
   useEffect(() => {

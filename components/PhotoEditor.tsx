@@ -33,6 +33,7 @@ import { buildFaceReferences, suggestFace, validFaceIndex } from '../utils/faceM
 import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { RotateButtons } from './RotateButtons';
+import { SeparateShots } from './SeparateShots';
 import { DownloadLink } from './DownloadLink';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
@@ -72,6 +73,8 @@ interface PhotoEditorProps {
   /** Removes the AI-enhanced version, so that the original is shown again. */
   onRemoveRestored: (id: string) => Promise<void>;
   onRotate: (id: string, turns: QuarterTurns) => Promise<void>;
+  /** Takes back that these two are separate shots. */
+  onCompareAgain: (id: string, otherId: string) => Promise<void>;
   showFaceTags: boolean;
   onShowFaceTagsChange: (show: boolean) => void;
   tool: PhotoTool;
@@ -106,7 +109,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -803,6 +806,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               </label>
               <p className="text-xs text-slate-400">{duplicateTranslations[language].needsRescanHelp}</p>
             </div>
+
+            <SeparateShots photo={photo} photos={archivePhotos} language={language} onCompareAgain={otherId => onCompareAgain(photo.id, otherId)} />
 
             {can.remove && <div className="space-y-2">
               <input

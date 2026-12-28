@@ -49,6 +49,15 @@ test('a photo shows who changed what, and when, newest first', async ({ page }) 
   await expect(items(page).nth(4)).toContainText('How it was when the history began');
 });
 
+test('photos called separate shots are named, not numbered', async ({ page }) => {
+  const history = { h1: entry(1, { changes: [change('separateFrom', undefined, ['two'])] }), h2: entry(2, { changes: [change('separateFrom', ['two'], ['two', 'gone'])] }) };
+  await openCloudApp(page, { data: data(history, { photos: { one: photo('one', { description: 'Garden' }), two: photo('two', { description: 'Orchard' }) } }) });
+  await openAll(page);
+  await expect(items(page).nth(1)).toContainText('Separate shots: nothing → Orchard');
+  await expect(items(page).nth(0)).toContainText('…');
+  await expect(items(page).nth(0)).not.toContainText('gone');
+});
+
 test('a document and a person have theirs', async ({ page }) => {
   await openCloudApp(page, { data: data(), role: 'editor' });
   await page.getByRole('link', { name: 'Family tree', exact: true }).first().click();

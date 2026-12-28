@@ -9,4 +9,5 @@ export const HistoryDialog = lazyView(async () => (await import('./HistoryList')
 export const SuggestCorrection = lazyView(async () => (await import('./SuggestCorrection')).SuggestCorrection, language => translations[language].suggestCorrection, nothing);
 export const FamilySuggestionsDialog = lazyView(async () => (await import('./FamilySuggestionList')).FamilySuggestionsDialog, language => translations[language].fromTheFamily, nothing);
 export const FamilySuggestionList = lazyView(async () => (await import('./FamilySuggestionList')).FamilySuggestionList, language => translations[language].fromTheFamily, nothing);
+export const DuplicatesDialog = lazyView(async () => (await import('./DuplicatesDialog')).DuplicatesDialog, language => translations[language].duplicates, nothing);
 export const DuplicateCheckSection = lazyView(async () => (await import('./DuplicateCheckSection')).DuplicateCheckSection, language => translations[language].jobs, nothing);
