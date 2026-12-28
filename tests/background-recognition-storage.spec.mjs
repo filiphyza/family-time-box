@@ -109,3 +109,18 @@ test('photo loading and cache refresh finish before a background signature write
   }, index);
   expect(result).toEqual({ order: 'read-first', modelId: index.modelId, description: 'Edited after loading' });
 });
+
+test('signatures of the picture before cannot be saved for a turned photo', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async index => {
+    const { storageService } = await import('/services/storageService.ts');
+    const canvas = document.createElement('canvas'); canvas.width = 20; canvas.height = 10; canvas.getContext('2d').fillRect(0, 0, 9, 9);
+    const before = await storageService.savePhoto({ id: 'turned-photo', fileName: 'test.png', originalUrl: canvas.toDataURL(), uploadDate: 1,
+      description: '', people: [], faceTags: [], tags: [], dateOfPhoto: '', isRestoring: false });
+    const turned = await storageService.rotatePhoto(before, 1);
+    const save = photo => storageService.saveFaceRecognition(photo, index).then(() => 'saved', () => 'refused');
+    const late = await save(before), kept = Boolean((await storageService.loadPhotos())[0].faceRecognition);
+    return { late, kept, now: await save(turned) };
+  }, index);
+  expect(result).toEqual({ late: 'refused', kept: false, now: 'saved' });
+});

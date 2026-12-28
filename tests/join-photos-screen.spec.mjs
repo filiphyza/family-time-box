@@ -193,6 +193,28 @@ test.describe('joining', () => {
     near(await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadFamilyTree()).people[0].avatarCrop), middle(faces.a[1]));
   });
 
+  test('while the family tree is loaded again, the other photo stays', async ({ page }) => {
+    await start(page, { tree: faces => ({ rootId: 'anna', people: [{ id: 'anna', name: 'Anna', avatarPhotoId: 'b', avatarCrop: { ...middle(faces.b[1]), zoom: 3 } }], families: [] }) });
+    await page.evaluate(async () => {
+      const { storageService } = await import('/services/storageService.ts'), { joinPhotos, loadFamilyTree } = storageService;
+      storageService.joinPhotos = (...args) => {
+        const onKept = args.pop();
+        return joinPhotos.call(storageService, ...args, async () => { await new Promise(resolve => { window.goOn = resolve; }); await onKept(); }).finally(() => { window.joinEnded = true; });
+      };
+      storageService.loadFamilyTree = async () => { window.treeLoading = true; await new Promise(resolve => { window.treeAnswers = resolve; }); return loadFamilyTree.call(storageService); };
+    });
+    await join(page);
+    await page.waitForFunction(() => Boolean(window.goOn));
+    // Closing Settings loads the archive again. Here they are behind the open window.
+    await page.getByRole('button', { name: 'Settings', exact: true, includeHidden: true }).first().evaluate(button => button.click());
+    await page.getByRole('button', { name: /^Close: /, includeHidden: true }).first().evaluate(button => button.click());
+    await page.waitForFunction(() => window.treeLoading);
+    await page.evaluate(() => window.goOn());
+    await page.waitForFunction(() => window.joinEnded);
+    await page.evaluate(() => window.treeAnswers());
+    expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'b']);
+  });
+
   test('a photo changed elsewhere is told, and both are loaded again', async ({ page }) => {
     await start(page, { changes: { a: { location: 'Nitra' }, b: { location: 'Nitra' } } });
     await startJoining(page);

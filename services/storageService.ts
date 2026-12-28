@@ -880,11 +880,15 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
-  /** The transaction reads from the server and commits only if the record is still the same; offline it fails and nothing is queued. */
+  /**
+   * The transaction reads from the server and commits only if the record is still the same; offline it fails and nothing is
+   * queued. When the answer to a commit is lost, Firestore runs it again, and the record may have the changes already.
+   */
   async saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes = false): Promise<PhotoChange[]> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     const stored = { ...images };
     const uploaded: ReturnType<typeof ref>[] = [];
+    let sent: { before: Photo; changes: PhotoChange[] } | undefined; // by the run before
     try {
       for (const [field, name] of [['restoredUrl', 'restored'], ['thumbnailUrl', 'thumbnail']] as const) if (images[field]) {
         const imageRef = ref(this.storage, `photos/${id}/${name}-${crypto.randomUUID()}`);
@@ -892,9 +896,14 @@ class CloudStorageAdapter implements StorageAdapter {
         uploaded.push(imageRef);
         stored[field] = await getDownloadURL(imageRef);
       }
-      const reference = doc(this.db, 'photos', id);
+      const reference = doc(this.db, 'photos', id), uploadedAddresses: unknown[] = uploaded.length ? [stored.restoredUrl, stored.thumbnailUrl].filter(Boolean) : [];
       const changes = await runTransaction(this.db, async transaction => {
         const before = unsigned((await transaction.get(reference)).data()) as Photo | undefined;
+        if (sent && before) {
+          // Not for `decide`, which would take this very save for one of another device. Nobody else has the addresses of the new files.
+          const files = sent.changes.filter(change => 'value' in change && uploadedAddresses.includes(change.value));
+          if (sameValue(applyPhotoChanges(before, files.length ? files : sent.changes), before)) return photoChanges(sent.before, before);
+        }
         const decided = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
         for (const change of changes) {
           // A list was read in this transaction, so it can be written whole.
@@ -902,13 +911,14 @@ class CloudStorageAdapter implements StorageAdapter {
           transaction.update(reference, new FieldPath(...change.path), value === undefined ? deleteField() : value, ...Object.entries(signature()).flat());
         }
         if (resetIndexes) transaction.set(doc(this.db, PHOTO_INDEX_COLLECTION, id), { updatedAt: serverTimestamp() });
+        if (changes.length || resetIndexes) sent = { before: before!, changes };
         return changes;
       });
       if (images.restoredUrl) storedAddresses.set(images.restoredUrl, stored.restoredUrl!);
       return changes;
     } catch (error) {
-      // Only when nothing can point to them: a commit whose answer was lost may have gone through.
-      if (typeof (error as { code?: unknown }).code !== 'string') await Promise.all(uploaded.map(image => deleteObject(image))).catch(cleanupError => console.warn('Could not remove an unused image.', cleanupError));
+      // Only when nothing can point to them: any commit that was sent may have gone through. The nightly clean-up looks at the record.
+      if (!sent && typeof (error as { code?: unknown }).code !== 'string') await Promise.all(uploaded.map(image => deleteObject(image))).catch(cleanupError => console.warn('Could not remove an unused image.', cleanupError));
       throw error;
     }
   }

@@ -18,11 +18,11 @@ const pair = (n = '', first = {}, second = {}) => ({
 
 /** Opens an archive of this kind with these photos in it, and puts what the tests need on the page. */
 const open = async (page, kind, photos) => {
-  let server;
+  let server, stored;
   if (kind === 'cloud') {
     const records = Object.fromEntries(Object.entries(photos).map(([id, { enhanced, notes, ...details }]) => [id, cloudPhoto(id, { notes: undefined, originalUrl: link(`photos/${id}/original`), ...(enhanced ? { restoredUrl: link(`photos/${id}/restored`), thumbnailSource: 'restored' } : {}), ...details })]));
     const notes = Object.fromEntries(Object.entries(photos).flatMap(([id, item]) => item.notes === undefined ? [] : [[id, { notes: item.notes }]]));
-    ({ server } = await openCloudApp(page, { data: JSON.parse(JSON.stringify(archive({ photos: records, photoNotes: notes }))) }));
+    ({ server, records: stored } = await openCloudApp(page, { data: JSON.parse(JSON.stringify(archive({ photos: records, photoNotes: notes }))) }));
   } else await page.goto('/');
   const pictures = await page.evaluate(async ({ kind, photos }) => {
     const { storageService } = await import('/services/storageService.ts');
@@ -88,7 +88,7 @@ const open = async (page, kind, photos) => {
     server.files.add(`photos/${id}/${name}`);
     server.contents.set(`photos/${id}/${name}`, { type: 'image/png', body: Buffer.from(url.split(',')[1], 'base64') });
   }
-  return { server, pictures };
+  return { server, pictures, records: stored };
 };
 const look = page => page.evaluate(() => window.look());
 const NO_CHOICES = { fields: {}, faces: {} };
@@ -645,7 +645,9 @@ for (const kind of KINDS) {
     const after = await look(page);
     expect(after.b).toMatchObject({ ...before.b, mergedIds: ['x'], otherScans: [{ id: 'x-1', fileName: 'x.tif' }] });
     expect(after.a).toEqual(before.a);
-    expect(await files(page, kind, server)).toEqual(expect.arrayContaining(kept));
+    const left = await files(page, kind, server);
+    expect(left).toEqual(expect.arrayContaining(kept));
+    if (kind === 'cloud') expect(left.filter(name => name.includes('/thumbnail-'))).toEqual([]); // refused before anything was sent
     // Seen now, so it can be turned, and keeps what was joined.
     expect(await rotate(page, 'b')).toBe('done');
     const { b } = await look(page);
@@ -670,4 +672,68 @@ test('an edit never puts back the old picture of a photo', async ({ page }) => {
   const before = await look(page);
   expect(await page.evaluate(() => outcome(() => storage.savePhoto({ ...shown('a'), originalUrl: picture('old') })))).toBe('PhotoChangedElsewhere');
   expect(await look(page)).toEqual(before);
+});
+
+// --- A save that went through, but whose answer was lost
+
+/** The next save of photo `id` gets no answer, though it is done. `then` happens right after it, on another device. */
+const loseAnswer = (server, records, id, then) => {
+  let lost = false;
+  const push = server.commits.push;
+  server.refuse = body => {
+    if (!lost && JSON.parse(body).writes?.some(({ update }) => update?.name.endsWith(`/photos/${id}`))) {
+      lost = true;
+      server.loseCommit = 'after';
+      server.commits.push = by => { server.commits.push = push; if (then) then(records.photos[id]); return push.call(server.commits, by); };
+    }
+    return false;
+  };
+  return () => lost;
+};
+/** Every file that a record names, by its path. */
+const namedFiles = record => [record, ...record.otherScans || []].flatMap(scan => [scan.originalUrl, scan.restoredUrl, scan.thumbnailUrl]).filter(address => address?.startsWith('http'))
+  .map(address => decodeURIComponent(new URL(address).pathname.split('/o/')[1]));
+/** An enhanced version, saved as the app does it: only if there is no newer one. */
+const enhance = page => page.evaluate(() => {
+  const before = shown('b').restoredUrl;
+  return outcome(() => storage.saveAiResult(archiveKey, 'b', picture('enhanced'), (stored, images) => {
+    if (stored.restoredUrl !== before) throw new Error('newer');
+    return { ...stored, ...images };
+  }));
+});
+const SAVES = {
+  turning: page => rotate(page, 'b'),
+  'adding a scan': page => page.evaluate(match => outcome(() => storage.addScan(archiveKey, shown('b'), { dataUrl: picture('better'), fileName: 'better.tif' }, match)), SAME),
+  'showing a scan': page => page.evaluate(match => outcome(() => storage.showScan(archiveKey, shown('b'), 'x-1', match)), SAME),
+  enhancing: enhance,
+  joining: page => join(page, 'b', 'a'),
+};
+for (const [what, save] of Object.entries(SAVES)) for (const [when, then] of [['', undefined], [', and another device goes on from there', record => { record.location = 'Nitra'; record.faceTags = [...record.faceTags, { id: 't9', name: 'Eva', x: 10, y: 10 }]; }]]) {
+  test(`${what} is done when only the answer is lost${when}`, async ({ page }) => {
+    const { server, records } = await open(page, 'cloud', pair('', {}, { otherScans: [{ id: 'x-1', originalUrl: link('photos/b/x'), fileName: 'x.tif', width: 80, height: 60 }] }));
+    server.files.add('photos/b/x');
+    server.contents.set('photos/b/x', server.contents.get('photos/a/original'));
+    const before = structuredClone(records.photos.b), lost = loseAnswer(server, records, 'b', then);
+    expect(await save(page)).toBe('done');
+    expect(Boolean(records.photos.a)).toBe(what !== 'joining');
+    expect(lost()).toBe(true);
+    const { b } = records.photos;
+    expect(b).not.toEqual(before);
+    if (then) expect(b.location).toBe('Nitra');
+    expect(namedFiles(b).filter(name => !server.files.has(name))).toEqual([]);
+    if (what === 'turning') expect(b.faceTags).toEqual([expect.objectContaining({ x: 80, y: 80 }), ...then ? [expect.objectContaining({ x: 10, y: 10 })] : []]); // once
+    if (what === 'joining') expect(b.otherScans).toHaveLength(2);
+    // The page has what is stored, also what came after it.
+    const { originalRevision, restoredUrl, location, faceTags } = await page.evaluate(() => shown('b'));
+    expect({ originalRevision, restored: Boolean(restoredUrl), location, faceTags }).toEqual({ originalRevision: b.originalRevision, restored: Boolean(b.restoredUrl), location: b.location, faceTags: b.faceTags });
+  });
+}
+
+test('an enhanced version is refused when there is a newer one, and its files are removed', async ({ page }) => {
+  const { server, records } = await open(page, 'cloud', pair());
+  records.photos.b.restoredUrl = link('photos/a/original'); // made on another device
+  const kept = await files(page, 'cloud', server), before = structuredClone(records.photos.b);
+  expect(await enhance(page)).toBe('newer');
+  expect(await files(page, 'cloud', server)).toEqual(kept);
+  expect(records.photos.b).toEqual(before);
 });

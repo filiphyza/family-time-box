@@ -11,7 +11,7 @@ const decode = value => value.mapValue ? decodeFields(value.mapValue.fields) : v
 const decodeFields = (fields = {}) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
 
 const serve = async (page, record, collection) => {
-  const server = { record, online: true, commits: 0, version: 1, files: new Set(), beforeCommit: null };
+  const server = { record, online: true, commits: 0, version: 1, files: new Set(), beforeCommit: null, loseAnswer: false };
   const time = () => new Date(1e12 + server.version * 1000).toISOString();
   await page.route(url => url.hostname !== '127.0.0.1' && url.protocol.startsWith('http'), async route => {
     const request = route.request(), url = new URL(request.url());
@@ -36,7 +36,7 @@ const serve = async (page, record, collection) => {
       for (const { currentDocument } of writes) if (currentDocument?.updateTime && Date.parse(currentDocument.updateTime) !== Date.parse(time())) {
         return json({ error: { code: 400, status: 'FAILED_PRECONDITION', message: 'Changed meanwhile' } }, 400);
       }
-      for (const { update, updateMask } of writes) {
+      for (const { update, updateMask } of writes) if (update) { // the others only check what was read
         const next = decodeFields(update.fields);
         for (const path of updateMask.fieldPaths) {
           const [field, key] = path.split('.');
@@ -46,6 +46,7 @@ const serve = async (page, record, collection) => {
         }
       }
       server.commits++; server.version++;
+      if (server.loseAnswer) { server.loseAnswer = false; return route.abort(); }
       return json({ writeResults: writes.map(() => ({ updateTime: time() })), commitTime: time() });
     }
     return route.abort();
@@ -169,4 +170,17 @@ test('cloud: offline, a result is refused and never written later over what is t
   expect(await savePhotoResult(page, null)).toBe('newer');
   expect(server.record.description).toBe('Family text');
   expect(server.commits).toBe(0);
+});
+
+test('cloud: a restored page whose answer was lost is saved, and keeps its files', async ({ page }) => {
+  const server = await serve(page, structuredClone(letter), 'documents');
+  server.loseAnswer = true;
+  expect(await page.evaluate(async image => {
+    const { storageService } = await import('/services/storageService.ts');
+    return storageService.saveDocumentResult(storageService.archiveKey(), 'one', image, stored => {
+      if (stored.pages[0].restoredUrl) throw new Error('newer');
+    }, (document, images) => ({ ...document, pages: document.pages.map(item => ({ ...item, ...images })) })).then(() => 'saved', error => error.code || error.message);
+  }, IMAGE)).toBe('saved');
+  const [{ restoredUrl, thumbnailUrl }] = server.record.pages;
+  expect([restoredUrl, thumbnailUrl].map(address => decodeURIComponent(new URL(address).pathname.split('/o/')[1])).filter(name => !server.files.has(name))).toEqual([]);
 });

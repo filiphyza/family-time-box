@@ -314,6 +314,20 @@ test('a photo that gets another scan loses its old signatures, and the new scan 
   expect(await page.evaluate(() => window.backgroundMaxActive)).toBe(1);
 });
 
+test('turning a photo while it is read discards the late result, and reads the turned one', async ({ page }) => {
+  await fakeWorker(page, { held: true });
+  await seed(page);
+  await expect.poll(() => page.evaluate(() => window.backgroundStarts.length)).toBe(1);
+  const editor = await openEditor(page);
+  await editor.getByRole('button', { name: '90° right', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.backgroundStarts)).toEqual([620, 400]);
+  await page.evaluate(() => window.backgroundPending.shift()());
+  await page.waitForTimeout(300); // it must also stay away
+  expect((await stored(page)).find(photo => photo.id === 'background-0').faceRecognition).toBeUndefined();
+  await releaseAll(page);
+  expect(await page.evaluate(() => window.backgroundStarts)).toEqual([620, 400, 621, 622]);
+});
+
 test('switching archives discards a held result even when a photo ID is reused', async ({ page }) => {
   await fakeWorker(page, { held: true });
   await seed(page);

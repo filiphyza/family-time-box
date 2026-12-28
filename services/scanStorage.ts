@@ -266,7 +266,8 @@ export const rotatePhoto = (turn: ScanTurn, photo: Photo, known: Photo, turns: Q
   const copy = await adapter.storeScan(photo.id, { originalUrl: original!, ...(restored ? { restoredUrl: restored } : {}) }), pages = new Map<string, string>();
   for (const address of [copy.originalUrl, copy.restoredUrl]) if (address) pages.set(address, await adapter.scanAddress(address));
   const images: Partial<Photo> = { thumbnailUrl: await createThumbnail(restored || original!), thumbnailSource: restored ? 'restored' : 'original' };
-  return saveChange(open, shown, (now, saved) => ({ ...now, ...turnPositions(now, turns), ...saved, ...copy, originalRevision: crypto.randomUUID(), isRestoring: false }), { images, pages, newScan: true });
+  const originalRevision = crypto.randomUUID(); // one for this turn, however often the change is made
+  return saveChange(open, shown, (now, saved) => ({ ...now, ...turnPositions(now, turns), ...saved, ...copy, originalRevision, isRestoring: false }), { images, pages, newScan: true });
 });
 
 const scanIn = (photo: Photo, scanId: string): ScanRef => {

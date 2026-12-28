@@ -762,7 +762,8 @@ const App: React.FC = () => {
   /** Before `removedId` is deleted. An edit that only waits on this page may still be lost, and an earlier try may have left one. */
   const portraitsJoined = async (removedId: string, keptId: string, move: Parameters<typeof movePortraits>[3]) => {
     const saved = await savePortraits(removedId, keptId, move);
-    if (saved === 'waiting' || treeRef.current.storedNow()?.people.some(person => person.avatarPhotoId === removedId)) throw new Error('The family tree does not have the portraits yet.');
+    const tree = treeRef.current.storedNow(); // null while it is loaded again: then nobody knows. An archive without a tree has an empty one.
+    if (saved === 'waiting' || !tree || tree.people.some(person => person.avatarPhotoId === removedId)) throw new Error('The family tree does not have the portraits yet.');
   };
 
   const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
