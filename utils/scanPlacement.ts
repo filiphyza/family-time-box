@@ -1,4 +1,4 @@
-import type { ScanMatch } from '../types';
+import type { FamilyTreeData, Photo, ScanMatch } from '../types';
 import { inside, intoFrame, outOfFrame, type Point } from './restoredFrame';
 
 // Moves positions between two scans of one print that were lined up. All values are percentages.
@@ -39,3 +39,29 @@ export const faceSpots = (first: FaceBox[], second: FaceBox[], match: ScanMatch,
 
 /** The same match with the two scans swapped: for when the second photo is the one that is kept. Only the match: the rest of a DuplicateMatch describes one of the photos. */
 export const flipMatch = ({ similarity, outer, frame }: ScanMatch): ScanMatch => ({ similarity, outer: outer === 'first' ? 'second' : 'first', frame });
+
+type Move = (point: Point) => Point | null;
+type ShownPicture = Pick<Photo, 'restoredUrl' | 'restoredFrame'>;
+const frameOf = ({ restoredUrl, restoredFrame }: ShownPicture): ScanMatch | null => restoredUrl && restoredFrame ? { similarity: 1, outer: 'first', frame: restoredFrame } : null;
+/** From the picture that one photo shows to that of another. Portraits are cut from it, so from the enhanced version when there is one. Without a match the scans have the same positions. */
+export const portraitPlace = (from: ShownPicture, to: ShownPicture, match: ScanMatch | null, side: 'first' | 'second'): Move => point =>
+  ([[frameOf(from), 'second'], [match, side], [frameOf(to), 'first']] as const).reduce<Point | null>((place, [step, start]) => place && step ? placePoint(place, step, start) : place, point);
+
+/** How much larger a face is there, so how much less it has to be enlarged: measured by one percent to the right and one down. */
+const growth = (point: Point, to: Point, move: Move): number => {
+  const step = (value: number) => value < 50 ? 1 : -1;
+  const [right, down] = [move({ ...point, x: point.x + step(point.x) }), move({ ...point, y: point.y + step(point.y) })];
+  const length = (other: Point | null) => other ? Math.hypot(other.x - to.x, other.y - to.y) : 0;
+  return Math.sqrt(length(right) * length(down)) || 1;
+};
+/** Portraits cut from `fromId`; one that has no place loses its crop and shows the whole photo. */
+export const movePortraits = (tree: FamilyTreeData, fromId: string, toId: string, move: Move): FamilyTreeData => {
+  if (!tree.people.some(({ avatarPhotoId, avatarCrop }) => avatarPhotoId === fromId && (avatarCrop || fromId !== toId))) return tree;
+  return { ...tree, people: tree.people.map(person => {
+    if (person.avatarPhotoId !== fromId) return person;
+    const { avatarCrop: crop, ...rest } = person, place = crop && move(crop), next = { ...rest, avatarPhotoId: toId };
+    if (!crop || !place) return next;
+    const zoom = Math.max(1, Math.min(20, Math.round(crop.zoom / growth(crop, place, move) * 1000) / 1000));
+    return { ...next, avatarCrop: { ...crop, ...place, zoom } };
+  }) };
+};

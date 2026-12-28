@@ -72,7 +72,7 @@ for (const folder of [false, true]) {
       await storageService.savePhotoSimilarity(source, index);
       const reopened = (await storageService.loadPhotos()).find(photo => photo.id === source.id);
       canvas.getContext('2d').fillRect(0, 0, 48, 32);
-      const replaced = await storageService.replaceOriginal(reopened, canvas.toDataURL());
+      const replaced = await storageService.addScan(storageService.archiveKey(), reopened, { dataUrl: canvas.toDataURL(), fileName: 'better.png' }, null);
       const outcome = await storageService.savePhotoSimilarity(reopened, index).then(() => 'saved', () => 'rejected');
       const stored = (await storageService.loadPhotos()).find(photo => photo.id === source.id);
       return {

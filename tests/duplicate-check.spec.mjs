@@ -293,7 +293,7 @@ test('what was found belongs to one original', async ({ page }) => {
     localStorage.setItem('ancestry-lens-duplicates-paused', 'true');
     const [before] = await storageService.loadPhotos();
     const edited = await storageService.savePhoto({ ...before, description: 'Edited', duplicateCheck: undefined }, before);
-    const replaced = await storageService.replaceOriginal(edited, other);
+    const replaced = await storageService.addScan(storageService.archiveKey(), edited, { dataUrl: other, fileName: 'other.png' }, null);
     const late = await storageService.saveDuplicateCheck(edited, before.duplicateCheck).then(() => 'saved', () => 'refused');
     const foreign = await storageService.saveDuplicateCheck(replaced, before.duplicateCheck).then(() => 'saved', () => 'refused');
     return { edited: edited.duplicateCheck?.copy, before: before.duplicateCheck.copy, replaced: replaced.duplicateCheck, late, foreign };

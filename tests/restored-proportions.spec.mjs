@@ -184,7 +184,7 @@ test('removing the enhanced version, or replacing the scan, forgets the frame', 
   const replaced = await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
     const [photo] = await storageService.loadPhotos();
-    return storageService.replaceOriginal(photo, photo.originalUrl);
+    return storageService.addScan(storageService.archiveKey(), photo, { dataUrl: photo.originalUrl, fileName: 'better.png' }, null);
   });
   expect(replaced.restoredFrame).toBeUndefined();
 });

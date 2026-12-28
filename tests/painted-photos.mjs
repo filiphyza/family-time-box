@@ -34,10 +34,15 @@ export const paintPhoto = (page, options = {}) => page.evaluate(({ size = 900, p
 /** What the second scan of a print shows of it, in these tests. */
 export const PART = { x: 6, y: 8, width: 88, height: 86 };
 
-/** Saves photos in the archive of this browser, as if the background check had found `matches`: { id: { otherId: similarity } }. Without `matches` nothing was checked yet. A `faceRecognition` is kept. */
-export const savePainted = (page, photos, matches, language = 'en') => page.evaluate(async ({ photos, matches, language, frame }) => {
+/** Saves photos in the archive of this browser, as if the background check had found `matches`: { id: { otherId: similarity } }. Without `matches` nothing was checked yet. A `faceRecognition` is kept. `folder`: in a folder instead. */
+export const savePainted = (page, photos, matches, language = 'en', folder = false) => page.evaluate(async ({ photos, matches, language, frame, folder }) => {
   const { storageService } = await import('/services/storageService.ts'), { DUPLICATE_VERSION } = await import('/utils/duplicateSearch.ts');
-  storageService.saveSettings({ language, storageType: 'local' });
+  storageService.saveSettings({ language, storageType: folder ? 'filesystem' : 'local' });
+  if (folder) {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('painted', { create: true });
+    window.showDirectoryPicker = async () => directory;
+    if (!await storageService.connectFileSystem()) throw new Error('Test archive unavailable');
+  }
   const saved = new Map(); // a new photo gets its revision when it is saved
   for (const { faceRecognition, ...photo } of photos) {
     const stored = await storageService.savePhoto({ people: [], tags: [], faceTags: [], dateOfPhoto: '', description: '', isRestoring: false, ...photo });
@@ -46,4 +51,4 @@ export const savePainted = (page, photos, matches, language = 'en') => page.eval
   }
   if (matches) for (const [id, stored] of saved) await storageService.saveDuplicateCheck(stored, { version: DUPLICATE_VERSION, originalRevision: stored.originalRevision, copy: { width: 1, height: 1, data: 'AA==' },
     matches: Object.entries(matches[id] ?? {}).map(([photoId, similarity]) => ({ photoId, similarity, originalRevision: saved.get(photoId).originalRevision, outer: 'first', frame })) });
-}, { photos, matches, language, frame: PART });
+}, { photos, matches, language, frame: PART, folder });

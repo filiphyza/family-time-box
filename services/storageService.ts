@@ -1710,6 +1710,10 @@ class StorageService {
   public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null): Promise<{ photo: Photo; separate: Photo }> {
     return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, scanId, newId, match);
   }
+  /** An address the page can show for one of the scans. A new `blob:` one is to be revoked after use. */
+  public scanAddress(stored: string): Promise<string> {
+    return this.adapter.scanAddress(stored);
+  }
   /** Not the one that is shown. */
   public async deleteScan(archive: string, photo: Photo, scanId: string): Promise<Photo> {
     return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, scanId);
@@ -1800,18 +1804,6 @@ class StorageService {
     });
     this.writeQueue = write.catch(() => {});
     return write;
-  }
-
-  /** `brokenOff`: the new scan breaks off. */
-  public async replaceOriginal(photo: Photo, originalUrl: string, brokenOff = false): Promise<Photo> {
-    const replacement = { ...photo };
-    delete replacement.restoredUrl;
-    delete replacement.restoredFrame;
-    delete replacement.rejectedFaces;
-    // The mark was about the old scan.
-    if (brokenOff) replacement.needsRescan = true; else delete replacement.needsRescan;
-    delete replacement.autoSuggestions;
-    return this.saveImages(replacement, originalUrl);
   }
 
   /** Turns the photo as it is stored now: its original, its enhanced version and every position on them. */

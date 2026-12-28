@@ -9,8 +9,8 @@ const PATIENCE = 60_000;
 /** The preview when it shows the original, otherwise the original. */
 export const comparedPicture = (photo: Photo): string => photo.thumbnailUrl && photo.thumbnailSource === 'original' ? photo.thumbnailUrl : photo.originalUrl;
 
-/** Compares pictures in a worker, which starts with the first question. Waits its turn, so no other job reads pictures at the same time. */
-export const createDuplicateChecker = () => {
+/** Compares pictures in a worker, which starts with the first question. Waits its turn, so no other job reads pictures at the same time. `priority`: above 0 when somebody waits for the answer. */
+export const createDuplicateChecker = (priority = 0) => {
   let worker: Worker | undefined;
   let refuse: ((reason: unknown) => void) | undefined; // the question that waits for an answer
   const known = new Map<string, GrayCopy>(); // the copies the worker has
@@ -39,7 +39,7 @@ export const createDuplicateChecker = () => {
       refuse = undefined;
       signal?.removeEventListener('abort', abort);
     }
-  }, { signal });
+  }, { signal, priority });
 
   return {
     read: (photo: Photo, signal?: AbortSignal) => ask<PictureRead>(() => ({ type: 'read', picture: comparedPicture(photo) }), signal),

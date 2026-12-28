@@ -8,7 +8,6 @@ import { collectArchiveLocations } from '../utils/locations';
 import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, Maximize2, Minimize2, MousePointer2, Loader2, MapPin, Trash2, Undo2, Upload, ScanFace, EyeOff } from 'lucide-react';
 import * as AiService from '../services/aiProvider';
 import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
-import { AppPartError } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
@@ -34,6 +33,8 @@ import { SFACE_MODEL_ID } from '../services/faceRecognition';
 import { RestoreInstructions } from './RestoreInstructions';
 import { RotateButtons } from './RotateButtons';
 import { SeparateShots } from './SeparateShots';
+import { ScanProgress, ScanQuestionDialog, ScansSection } from './ScansSection';
+import { useScanChange, type ScanChanges } from '../hooks/useScanChange';
 import { DownloadLink } from './DownloadLink';
 import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
@@ -69,7 +70,7 @@ interface PhotoEditorProps {
   /** Saves a result into the photo it was ordered for, also when that is not open any more. */
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onReplaceOriginal: (id: string, originalUrl: string, brokenOff?: boolean) => Promise<void>;
+  scanChanges: ScanChanges;
   /** Removes the AI-enhanced version, so that the original is shown again. */
   onRemoveRestored: (id: string) => Promise<void>;
   onRotate: (id: string, turns: QuarterTurns) => Promise<void>;
@@ -109,7 +110,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, onReplaceOriginal, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, scanChanges, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -117,15 +118,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
-  const [isReplacing, setIsReplacing] = useState(false);
+  const scanChange = useScanChange({ photo, directory, getCurrentPhoto, changes: scanChanges });
+  const isAddingScan = scanChange.step !== null && scanChange.action === 'add';
   const [rotation, setRotation] = useState<'running' | 'failed' | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
-  const changingImages = isReplacing || isRemoving || rotation === 'running';
-  const [replaceError, setReplaceError] = useState<string | null>(null);
-  const [replaceSuccess, setReplaceSuccess] = useState(false);
-  const replacingRef = useRef(false);
+  const changingImages = scanChange.step !== null || isRemoving || rotation === 'running';
+  const rotatingRef = useRef(false);
   const [removeResult, setRemoveResult] = useState<'done' | 'failed' | null>(null);
   const removingRef = useRef(false);
+  const isChanging = () => scanChange.isRunning() || rotatingRef.current || removingRef.current || deletingRef.current;
   const replacementInputRef = useRef<HTMLInputElement>(null);
   const phone = useMediaQuery(PHONE_QUERY), touch = useMediaQuery(TOUCH_QUERY);
   const visible = useVisibleArea();
@@ -202,39 +203,30 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     });
   };
 
-  const handleReplaceOriginal = (file?: File) => trackWork(async () => {
-    if (!file || replacingRef.current || removingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
-    if (!window.confirm(t.replaceOriginalConfirm.replace('{fileName}', photo.fileName))) return;
-    replacingRef.current = true;
-    setIsReplacing(true);
-    setReplaceError(null);
-    setReplaceSuccess(false);
+  const changeScan = async (start: () => Promise<void>) => {
+    if (isChanging() || isRestoring || isAnalyzing) return;
     setRemoveResult(null);
     setPendingTag(null);
     setIsTaggingMode(false);
-    try {
+    await start();
+  };
+  const handleAddScan = (file?: File) => {
+    if (!file || isChanging() || !window.confirm(t.replaceOriginalConfirm.replace('{fileName}', photo.fileName))) return;
+    void changeScan(() => scanChange.add(async () => {
       const prepared = await prepareImageUpload(file);
-      // Validate ordinary images too before replacing a working original.
+      // Fail on a file that is not a picture before asking anything about it.
       const image = new Image();
       image.src = prepared.dataUrl;
       await image.decode();
-      await onReplaceOriginal(photo.id, prepared.dataUrl, prepared.brokenOff);
-      setViewOriginal(true);
-      setReplaceSuccess(true);
-    } catch (error) {
-      console.error('Could not replace the original photo.', error);
-      setReplaceError(error instanceof AppPartError ? `${t.partFailed} ${t.partFailedHelp}` : t.replaceOriginalFailed);
-    } finally {
-      replacingRef.current = false;
-      setIsReplacing(false);
-    }
-  });
+      return prepared;
+    }));
+  };
 
   const handleRotate = (turns: QuarterTurns) => trackWork(async () => {
-    if (replacingRef.current || removingRef.current || deletingRef.current || isRestoring || isAnalyzing) return;
-    replacingRef.current = true;
+    if (isChanging() || isRestoring || isAnalyzing) return;
+    rotatingRef.current = true;
     setRotation('running');
-    setReplaceSuccess(false);
+    scanChange.clear();
     setRemoveResult(null);
     setPendingTag(null);
     try {
@@ -243,16 +235,16 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     } catch (error) {
       console.error('Could not rotate the photo.', error);
       setRotation('failed');
-    } finally { replacingRef.current = false; }
+    } finally { rotatingRef.current = false; }
   });
 
   const handleRemoveRestored = () => trackWork(async () => {
-    if (removingRef.current || replacingRef.current || deletingRef.current || isRestoring) return;
+    if (isChanging() || isRestoring) return;
     if (!window.confirm(t.removeEnhancedConfirm.replace('{fileName}', photo.fileName))) return;
     removingRef.current = true;
     setIsRemoving(true);
     setRemoveResult(null);
-    setReplaceSuccess(false);
+    scanChange.clear();
     try {
       await onRemoveRestored(photo.id);
       setViewOriginal(false); // the next enhancement is shown again
@@ -267,7 +259,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   });
 
   const handleDelete = async () => {
-    if (deletingRef.current || removingRef.current || isRestoring || isAnalyzing) return;
+    if (isChanging() || isRestoring || isAnalyzing) return;
     if (!window.confirm(t.deletePhotoConfirm.replace('{fileName}', photo.fileName))) return;
     deletingRef.current = true;
     setIsDeleting(true);
@@ -611,10 +603,6 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
             {deleteError && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{deleteError}</p>}
 
-            {replaceError && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{replaceError}</p>}
-
-            {replaceSuccess && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.replaceOriginalSuccess}</p>}
-
             {removeResult === 'failed' && <p role="alert" className="rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200">{t.removeEnhancedFailed}</p>}
 
             {removeResult === 'done' && !photo.restoredUrl && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.removeEnhancedSuccess}</p>}
@@ -755,7 +743,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               onCountChange={setSimilarCount}
               onApply={(field, value) => {
                 const current = getCurrentPhoto(photo.id);
-                if (current && current.originalUrl === photo.originalUrl && !deletingRef.current && !replacingRef.current && !removingRef.current) {
+                if (current && current.originalUrl === photo.originalUrl && !isChanging()) {
                   updateField(field, value);
                 }
               }}
@@ -809,6 +797,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
             <SeparateShots photo={photo} photos={archivePhotos} language={language} onCompareAgain={otherId => onCompareAgain(photo.id, otherId)} />
 
+            <fieldset disabled={isRestoring || isAnalyzing} className="min-w-0 empty:hidden">
+              <ScansSection photo={photo} canChange={can.remove} language={language} onShow={id => changeScan(() => scanChange.show(id))} onSeparate={id => changeScan(() => scanChange.separate(id))} onDelete={id => changeScan(() => scanChange.remove(id))} />
+            </fieldset>
+
             {can.remove && <div className="space-y-2">
               <input
                 ref={replacementInputRef} type="file" accept="image/*,.tif,.tiff,image/tiff,image/x-tiff"
@@ -816,7 +808,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 onChange={event => {
                   const file = event.target.files?.[0];
                   event.target.value = '';
-                  void handleReplaceOriginal(file);
+                  handleAddScan(file);
                 }}
               />
               <button
@@ -824,11 +816,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 disabled={isRestoring || isAnalyzing}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {isReplacing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                {isReplacing ? t.replacingOriginal : t.replaceOriginal}
+                {isAddingScan ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                {isAddingScan ? t.replacingOriginal : t.replaceOriginal}
               </button>
               <p className="text-xs text-slate-400">{t.replaceOriginalHint}</p>
-              {isReplacing && <p role="status" className="text-sm text-sepia-200">{t.replacingOriginal}</p>}
+              <ScanProgress change={scanChange} language={language} />
             </div>}
             </EditorSection>
 
@@ -846,6 +838,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             </div>}
         </div>
         </fieldset>
+        {/* Not in the fieldset, which is disabled until this is answered. */}
+        {scanChange.question && <ScanQuestionDialog question={scanChange.question.question} language={language} onAnswer={scanChange.question.answer} />}
       </div>
     </div>
   );

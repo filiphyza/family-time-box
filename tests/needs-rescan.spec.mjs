@@ -116,12 +116,13 @@ test('the mark is switched off for good', async ({ page }) => {
   await expect(checkbox(page)).not.toBeChecked();
 });
 
-test('a replaced original has the mark only when the new scan breaks off too', async ({ page }) => {
+test('a better scan has the mark only when it breaks off too', async ({ page }) => {
   await start(page, { a: true, b: null });
   page.on('dialog', dialog => dialog.accept());
-  const replace = async (id, buffer) => {
+  const replace = async (id, buffer, apart = true) => {
     const before = (await stored(page)).find(photo => photo.id === id).originalRevision;
-    await page.getByLabel('Replace original', { exact: true }).and(page.locator('input')).setInputFiles({ name: 'new.tif', mimeType: 'image/tiff', buffer });
+    await page.getByLabel('Add a better scan', { exact: true }).and(page.locator('input')).setInputFiles({ name: 'new.tif', mimeType: 'image/tiff', buffer });
+    if (apart) await page.getByRole('button', { name: 'Keep the positions', exact: true }).click();
     const now = async () => (await stored(page)).find(photo => photo.id === id);
     await expect.poll(async () => (await now()).originalRevision).not.toBe(before);
     return (await now()).needsRescan;
@@ -129,7 +130,7 @@ test('a replaced original has the mark only when the new scan breaks off too', a
   await tile(page, 'a').click();
   expect(await replace('a', scan(90))).toBe(true);
   await expect(checkbox(page)).toBeChecked();
-  expect(await replace('a', scan())).toBeUndefined();
+  expect(await replace('a', scan(), false)).toBeUndefined();
   await expect(checkbox(page)).not.toBeChecked();
   await page.goto('/');
   await tile(page, 'b').click();
@@ -143,7 +144,7 @@ test('another scan starts without the mark, the same one turned keeps it', async
   const marks = await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
     const photos = await storageService.loadPhotos(), of = id => photos.find(photo => photo.id === id);
-    return [await storageService.replaceOriginal(of('a'), of('a').originalUrl), await storageService.rotatePhoto(of('b'), 1)].map(photo => photo.needsRescan);
+    return [await storageService.addScan(storageService.archiveKey(), of('a'), { dataUrl: of('a').originalUrl, fileName: 'better.png' }, null), await storageService.rotatePhoto(of('b'), 1)].map(photo => photo.needsRescan);
   });
   expect(marks).toEqual([undefined, true]);
 });

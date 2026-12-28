@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ArchiveDocument, FamilyTreePerson, Photo } from '../types';
 import { storageService } from '../services/storageService';
 import type { FamilySuggestion, SuggestionDraft, SuggestionKind } from '../utils/familySuggestions';
@@ -9,9 +9,10 @@ import { trackWork } from '../utils/unsavedWork';
 /** What the suggestions are about. A part that is not loaded is undefined: then nothing can be called deleted. */
 export interface SuggestionTargets { photos?: Photo[]; documents?: ArchiveDocument[]; people?: FamilyTreePerson[]; directory: PeopleDirectory }
 
-/** Corrections suggested by relatives, who see their own; editors see and decide them all. `apply` saves what one says. */
-export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion) => Promise<void>) => {
-  const [suggestions, setSuggestions] = useState<FamilySuggestion[]>([]);
+/** Corrections suggested by relatives, who see their own; editors see and decide them all. `apply` saves what one says. `currentId`: a photo that was joined with another one has its id now. */
+export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion) => Promise<void>, currentId: (photoId: string) => string) => {
+  const [loaded, setSuggestions] = useState<FamilySuggestion[]>([]);
+  const suggestions = useMemo(() => loaded.map(item => item.kind === 'photo' && currentId(item.targetId) !== item.targetId ? { ...item, targetId: currentId(item.targetId) } : item), [loaded, currentId]);
   const [member, setMember] = useState<Member | null>(null); // null also when the archive has no relatives
   const save = useRef(apply);
   save.current = apply;
@@ -25,8 +26,8 @@ export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion) => Pr
     if (!storageService.familySuggestions()) return;
     setMember(opener);
     try {
-      const loaded = await store().read(permissionsOf(opener.role).edit ? undefined : opener.email);
-      if (current === version.current) setSuggestions(known => [...loaded, ...known.filter(item => !loaded.some(({ id }) => id === item.id))]);
+      const stored = await store().read(permissionsOf(opener.role).edit ? undefined : opener.email);
+      if (current === version.current) setSuggestions(known => [...stored, ...known.filter(item => !stored.some(({ id }) => id === item.id))]);
     } catch (error) { console.error('Could not load the suggestions of relatives', error); } // the archive works without them
   };
 

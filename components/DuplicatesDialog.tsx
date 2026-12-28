@@ -6,8 +6,12 @@ import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import type { Point } from '../utils/restoredFrame';
 import { faceSpots, placePoint, type FaceBox } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
+import type { JoinChoices } from '../utils/joinPhotos';
+import type { PeopleDirectory } from '../utils/personDirectory';
+import { useScan } from '../hooks/useScan';
 import { PHONE_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { FaceCutout } from './FaceCutout';
+import { JoinPhotos } from './JoinPhotos';
 import { ModalDialog } from './ModalDialog';
 import { PhotoStage, type MoveStage } from './PhotoStage';
 
@@ -19,32 +23,17 @@ interface DuplicatesDialogProps {
   /** The pairs are still being loaded, or could not be. */
   state?: 'loading' | 'unread';
   language: Language;
+  directory: PeopleDirectory;
   /** A pair came on screen: others may have changed it since the archive was loaded. */
   onShow?: (pair: DuplicatePair) => void;
   onSeparate: (pair: DuplicatePair) => Promise<void>;
-  onJoin: (pair: DuplicatePair) => void;
+  onJoin: (pair: DuplicatePair, keptId: string, choices: JoinChoices) => Promise<void>;
   onClose: () => void;
 }
 
 const LETTER = 'before:pointer-events-none before:absolute before:left-2 before:top-2 before:z-10 before:flex before:h-6 before:w-6 before:items-center before:justify-center before:rounded before:bg-paper before:text-xs before:font-semibold before:text-ink';
 const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-3 text-sm font-semibold sm:px-4 hover:border-ink-soft disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
 const strong = 'min-h-[44px] rounded bg-action px-3 text-sm font-semibold sm:px-4 text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
-
-/** Loads the original; until it is there, `src` is the preview. */
-const useScan = ({ originalUrl, thumbnailUrl, thumbnailSource }: Photo) => {
-  const [size, setSize] = useState<{ width: number; height: number } | 'failed' | null>(null);
-  useEffect(() => {
-    setSize(null);
-    const image = new Image();
-    image.onload = () => setSize({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = () => setSize('failed');
-    image.src = originalUrl;
-    return () => { image.onload = image.onerror = null; image.src = ''; };
-  }, [originalUrl]);
-  const failed = size === 'failed', loaded = failed ? null : size;
-  // The preview of an enhanced version can show another part of the print, so no faces are cut from it.
-  return { failed, size: loaded, src: loaded ? originalUrl : thumbnailUrl || originalUrl, showsScan: Boolean(loaded) || thumbnailSource === 'original' };
-};
 
 const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; language: Language }> = ({ photo, scan, language }) => {
   const d = duplicateTranslations[language];
@@ -84,12 +73,14 @@ const Comparison: React.FC<{ pair: DuplicatePair; language: Language }> = ({ pai
 };
 
 /** Shows the photos that may be the same print, one pair at a time. */
-export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only, canJoin, owner = false, state, language, onShow, onSeparate, onJoin, onClose }) => {
+export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only, canJoin, owner = false, state, language, directory, onShow, onSeparate, onJoin, onClose }) => {
   const d = duplicateTranslations[language];
   const noteId = useId();
   const [passed, setPassed] = useState<ReadonlySet<string>>(new Set()); // left for later
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [joiningKey, setJoiningKey] = useState<string>(); // the pair that is in its last step
+  const same = useRef<HTMLButtonElement>(null);
   const all = only ? pairs.filter(({ first, second }) => only.has(first.id) || only.has(second.id)) : pairs;
   const waiting = all.filter(pair => !passed.has(pairKey(pair)));
   // The background check may find a better match meanwhile: the pair on screen stays until it is decided.
@@ -98,6 +89,15 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const key = pair && pairKey(pair);
   shown.current = key;
   useEffect(() => { setFailed(false); if (pair) onShow?.(pair); }, [key]);
+
+  const joining = Boolean(pair) && joiningKey === key, wasJoining = useRef(false);
+  useEffect(() => { if (wasJoining.current && !joining) same.current?.focus(); wasJoining.current = joining; }, [joining]);
+  const join = async (keptId: string, choices: JoinChoices) => {
+    setSaving(true);
+    try { await onJoin(pair, keptId, choices); }
+    catch (error) { console.error('Could not join two photos.', error); throw error; }
+    finally { setSaving(false); }
+  };
 
   const left = all.length - waiting.length;
   const separate = async () => {
@@ -111,14 +111,14 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   // The second click of a double click would be about the next pair, which nobody has seen yet.
   const once = (act: () => void) => (event: React.MouseEvent) => { if (event.detail < 2) act(); };
 
-  return <ModalDialog title={d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
-    {pair ? <>
+  return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
+    {joining ? <JoinPhotos key={key} pair={pair} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
       <Comparison key={key} pair={pair} language={language} />
       <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
         {failed && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{d.saveFailed}</p>}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {/* Not `disabled` while saving, which would lose the focus. */}
-          <button type="button" disabled={!canJoin} aria-disabled={saving || undefined} aria-describedby={owner ? undefined : noteId} onClick={once(() => { if (!saving) onJoin(pair); })} className={strong}>{d.same}</button>
+          <button ref={same} type="button" disabled={!canJoin} aria-disabled={saving || undefined} aria-describedby={owner ? undefined : noteId} onClick={once(() => { if (!saving) setJoiningKey(key); })} className={strong}>{d.same}</button>
           <button type="button" aria-disabled={saving || undefined} onClick={once(separate)} className={quiet}>{d.separate}</button>
           <button type="button" aria-disabled={saving || undefined} onClick={once(later)} className={quiet}>{d.later}</button>
           {!canJoin && !owner && <p id={noteId} className="text-sm text-ink-soft">{d.ownerJoins}</p>}

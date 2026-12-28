@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, QuarterTurns } from './types';
+import { Photo, FilterState, ViewMode, Language, FamilyTreeData, FaceRecognitionIndex, QuarterTurns, ScanMatch } from './types';
 import { AddToSeriesDialog, BulkEditDialog, DocumentsView, EditSeriesDialog, FamilyTree, PhotoEditor, SettingsModal } from './components/lazyViews';
 import { PhotoGallerySkeleton } from './components/PhotoGallerySkeleton';
 import { PhotoGallery } from './components/PhotoGallery';
@@ -12,8 +12,8 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
-import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, type PhotoChange } from './utils/photoChanges';
-import { ArchiveNotOpenError, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
+import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
+import { ArchiveNotOpenError, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
@@ -49,6 +49,9 @@ import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestio
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { turn } from './utils/restoredFrame';
+import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
+import type { JoinChoices } from './utils/joinPhotos';
+import type { ScanChanges } from './hooks/useScanChange';
 import { putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
@@ -78,6 +81,8 @@ interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
 const App: React.FC = () => {
   const tree = useFamilyTree((before, after) => showStoredTree(before, after));
   const familyTree = tree.stored;
+  const treeRef = useRef(tree);
+  treeRef.current = tree;
   const familyTreeRef = useRef(familyTree);
   familyTreeRef.current = familyTree;
   const [treeLoadError, setTreeLoadError] = useState(false);
@@ -187,7 +192,8 @@ const App: React.FC = () => {
   const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
-  const relatives = useFamilySuggestions(suggestion => applySuggestion(suggestion));
+  const currentId = useMemo(() => currentPhotoId(photos), [photos]);
+  const relatives = useFamilySuggestions(suggestion => applySuggestion(suggestion), currentId);
 
   // PWA Install Prompt Listener
   useEffect(() => {
@@ -610,7 +616,7 @@ const App: React.FC = () => {
       const person = familyTree?.people.find(item => item.id === suggestion.personId);
       const current = { ...suggestion, personId: person?.id, value: person?.name ?? suggestion.value };
       let found = false;
-      const { left, failure } = await changePhotos([suggestion.targetId], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current)); }, () => {});
+      const { left, failure } = await changePhotos([currentPhotoId(photosRef.current)(suggestion.targetId)], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current)); }, () => {});
       if (left.length) throw failure;
       if (!found) throw new TargetGone();
     } else if (suggestion.kind === 'document') {
@@ -705,42 +711,113 @@ const App: React.FC = () => {
     setSelectedPhoto(photo => photo ? merge(photo) : photo);
   };
 
-  /** `make` saves the photo with other images and returns it. */
-  const changeImages = async (id: string, make: (photo: Photo) => Promise<Photo>) => {
-    const archiveVersion = loadVersion.current;
-    const current = photosRef.current.find(photo => photo.id === id);
-    if (!current || deletedPhotoIds.current.has(id) || replacingPhotoIds.current.has(id)) throw new Error('Photo unavailable');
-    replacingPhotoIds.current.add(id);
+  /** Nothing else edits these photos or saves an old record of them while `work` changes them. It gets them as they are now. */
+  const guardPhotos = async <T,>(ids: string[], work: (photos: Photo[]) => Promise<T>): Promise<T> => {
+    const current = ids.map(getCurrentPhoto);
+    if (!current.every((photo): photo is Photo => Boolean(photo))) throw new Error('Photo unavailable');
+    for (const id of ids) {
+      replacingPhotoIds.current.add(id);
+      photoSaveVersions.current.set(id, (photoSaveVersions.current.get(id) || 0) + 1);
+    }
     setPhotoMutations(count => count + 1);
-    const version = (photoSaveVersions.current.get(id) || 0) + 1;
-    photoSaveVersions.current.set(id, version);
-    // Publish the new image only after it and its metadata have committed.
-    try {
-      const saved = await make(current);
-      if (archiveVersion === loadVersion.current) committedPhotos.current.set(id, saved);
-      photosRef.current = photosRef.current.map(photo => photo.id === id ? saved : photo);
-      setPhotoSaveErrors(errors => ({ ...errors, [id]: false }));
-      setPhotos(photos => photos.map(photo => photo.id === id ? saved : photo));
-      setSelectedPhoto(photo => photo?.id === id ? saved : photo);
-      for (const source of [current.originalUrl, current.restoredUrl, current.thumbnailUrl]) {
-        if (source?.startsWith('blob:')) URL.revokeObjectURL(source);
-      }
-    } finally {
-      replacingPhotoIds.current.delete(id);
+    try { return await work(current); }
+    finally {
+      for (const id of ids) replacingPhotoIds.current.delete(id);
       setPhotoMutations(count => count - 1);
     }
   };
+  const revokePictures = (photo: Photo | undefined, used?: Photo) => {
+    const addresses = (item?: Photo) => [item?.originalUrl, item?.restoredUrl, item?.thumbnailUrl];
+    for (const source of addresses(photo)) if (source?.startsWith('blob:') && !addresses(used).includes(source)) URL.revokeObjectURL(source);
+  };
+  /** Shows what was saved in place of `before`. */
+  const showSaved = (before: Photo, saved: Photo) => {
+    const put = (photo: Photo) => photo.id === saved.id ? saved : photo;
+    committedPhotos.current.set(saved.id, saved);
+    photosRef.current = photosRef.current.map(put);
+    setPhotoSaveErrors(errors => ({ ...errors, [saved.id]: false }));
+    setPhotos(photos => photos.map(put));
+    setSelectedPhoto(photo => photo && put(photo));
+    revokePictures(before, saved);
+  };
+  /** `make` saves the photo with other images or scans and returns it. */
+  const changeImages = (id: string, make: (photo: Photo) => Promise<Photo>) => guardPhotos([id], async ([current]) => {
+    const archiveVersion = loadVersion.current;
+    const saved = await make(current);
+    // Publish the new image only after it and its metadata have committed.
+    if (archiveVersion === loadVersion.current) showSaved(current, saved);
+    return { before: current, saved };
+  });
 
-  const handleReplaceOriginal = (id: string, originalUrl: string, brokenOff?: boolean) => changeImages(id, photo => storageService.replaceOriginal(photo, originalUrl, brokenOff));
+  /** Family tree portraits cut from a photo keep showing the same face. */
+  const savePortraits = async (fromId: string, toId: string, move: Parameters<typeof movePortraits>[3]) => {
+    const before = treeRef.current.shown;
+    if (before) await treeRef.current.save(movePortraits(before, fromId, toId, move), before);
+  };
+  const portraitsStay = (error: unknown) => console.error('Could not move the family tree portraits.', error);
 
   const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
     await changeImages(id, photo => storageService.rotatePhoto(photo, turns));
-    // Family tree portraits cut from this photo keep showing the same face.
-    const before = tree.shown;
-    if (!before?.people.some(person => person.avatarPhotoId === id && person.avatarCrop)) return;
-    const people = before.people.map(person => person.avatarPhotoId === id && person.avatarCrop ? { ...person, avatarCrop: { ...person.avatarCrop, ...turn(person.avatarCrop, turns) } } : person);
-    await tree.save({ ...before, people }, before).catch(error => console.error('Could not turn the family tree portraits.', error));
+    await savePortraits(id, id, point => turn(point, turns)).catch(portraitsStay);
   };
+
+  /** `source` is the photo the owner saw and answered about. */
+  const changeScans = async (source: Photo, make: (archive: string, photo: Photo) => Promise<Photo>) => {
+    const archive = loadedArchive.current;
+    if (!archive) throw new ArchiveNotOpenError('No archive is open.');
+    try {
+      return await changeImages(source.id, photo => {
+        if ((['originalUrl', 'otherScans', 'faceTags', 'rejectedFaces'] as const).some(field => !sameValue(photo[field], source[field]))) throw new PhotoChangedElsewhere();
+        return make(archive, photo);
+      });
+    } catch (error) {
+      await refreshPhoto(source.id);
+      throw error;
+    }
+  };
+  const showOtherScan = async (source: Photo, match: ScanMatch | null, make: Parameters<typeof changeScans>[1]) => {
+    const { before, saved } = await changeScans(source, make);
+    await savePortraits(source.id, source.id, portraitPlace(before, saved, match, 'first')).catch(portraitsStay);
+  };
+  const scanChanges: ScanChanges = {
+    add: (source, picture, match, options) => showOtherScan(source, match, (archive, photo) => storageService.addScan(archive, photo, picture, match, options)),
+    show: (source, scanId, match, options) => showOtherScan(source, match, (archive, photo) => storageService.showScan(archive, photo, scanId, match, options)),
+    separate: async (source, scanId, match) => {
+      const version = loadVersion.current;
+      await changeScans(source, async (archive, stored) => {
+        const { photo, separate } = await storageService.separateScan(archive, stored, scanId, generateId(), match);
+        if (version === loadVersion.current) {
+          committedPhotos.current.set(separate.id, separate);
+          const add = (photos: Photo[]) => [...photos.filter(({ id }) => id !== separate.id), separate];
+          photosRef.current = add(photosRef.current);
+          setPhotos(add);
+        }
+        return photo;
+      });
+    },
+    remove: async (source, scanId) => { await changeScans(source, (archive, photo) => storageService.deleteScan(archive, photo, scanId)); },
+  };
+
+  /** `pair` as the owner saw it: if one of them is not that any more, nothing is joined. */
+  const handleJoin = ({ first, second, match }: DuplicatePair, keptId: string, choices: JoinChoices) => trackWork(async () => {
+    const archive = loadedArchive.current, version = loadVersion.current, keepsFirst = keptId === first.id;
+    const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst ? match : flipMatch(match);
+    if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
+    try {
+      await guardPhotos([kept.id, removed.id], async () => {
+        const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => savePortraits(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
+        if (version !== loadVersion.current) return;
+        showSaved(kept, photo);
+        takeOffPage(removed.id);
+      });
+    } catch (error) {
+      if (version !== loadVersion.current) throw error;
+      const there = await checkPair({ first: kept, second: removed });
+      // It was finished after all: only the answer did not arrive, or another device did it.
+      if (there[0] && !there[1] && getCurrentPhoto(kept.id)?.mergedIds?.includes(removed.id)) return takeOffPage(removed.id);
+      throw error;
+    }
+  });
 
   const handleRemoveRestored = async (id: string) => {
     const archive = loadedArchive.current;
@@ -797,6 +874,19 @@ const App: React.FC = () => {
     if (loadedArchive.current === archive) showChanges(new Map([[source.id, changes]]));
   };
 
+  /** The archive does not have it any more. */
+  const takeOffPage = (id: string) => {
+    const removed = photosRef.current.find(photo => photo.id === id);
+    deletedPhotoIds.current.add(id);
+    photoSaveVersions.current.delete(id);
+    committedPhotos.current.delete(id);
+    photosRef.current = photosRef.current.filter(photo => photo.id !== id);
+    setPhotoSaveErrors(current => ({ ...current, [id]: false }));
+    setPhotos(current => current.filter(photo => photo.id !== id));
+    setFreshIds(current => current.has(id) ? new Set([...current].filter(item => item !== id)) : current);
+    setSelectedPhoto(current => current?.id === id ? null : current);
+    revokePictures(removed);
+  };
   const handlePhotoDelete = async (id: string) => {
     const archiveVersion = loadVersion.current;
     if (deletedPhotoIds.current.has(id)) return;
@@ -805,16 +895,7 @@ const App: React.FC = () => {
     setPhotoMutations(count => count + 1);
     try {
       await trackWork(() => storageService.deletePhoto(id));
-      photoSaveVersions.current.delete(id);
-      if (archiveVersion === loadVersion.current) committedPhotos.current.delete(id);
-      setPhotoSaveErrors(current => ({ ...current, [id]: false }));
-      setPhotos(current => current.filter(photo => photo.id !== id));
-      setFreshIds(current => current.has(id) ? new Set([...current].filter(item => item !== id)) : current);
-      setSelectedPhoto(current => current?.id === id ? null : current);
-      const removed = photos.find(photo => photo.id === id);
-      for (const source of [removed?.originalUrl, removed?.restoredUrl, removed?.thumbnailUrl]) {
-        if (source?.startsWith('blob:')) URL.revokeObjectURL(source);
-      }
+      if (archiveVersion === loadVersion.current) takeOffPage(id);
     } catch (error) {
       deletedPhotoIds.current.delete(id);
       throw error;
@@ -963,8 +1044,12 @@ const App: React.FC = () => {
     }
     return true;
   };
-  /** What others did to the two photos of a pair since the archive was loaded. */
-  const checkPair = ({ first, second }: Pick<DuplicatePair, 'first' | 'second'>) => Promise.all([first, second].map(async ({ id }) => { if (!await refreshPhoto(id)) setGoneIds(current => new Set([...current, id])); }));
+  /** What others did to the two photos of a pair since the archive was loaded. Returns whether each is still there. */
+  const checkPair = ({ first, second }: Pick<DuplicatePair, 'first' | 'second'>) => Promise.all([first, second].map(async ({ id }) => {
+    const there = await refreshPhoto(id);
+    if (!there) setGoneIds(current => new Set([...current, id]));
+    return there;
+  }));
   const duplicatePairs = useMemo(() => can.edit ? waitingPairs(photos).filter(({ first, second }) => !goneIds.has(first.id) && !goneIds.has(second.id)) : [], [photos, can.edit, goneIds]);
   const openPhotoId = selectedPhoto?.id;
   useEffect(() => { if (openPhotoId && !presenting) void refreshPhoto(openPhotoId); }, [openPhotoId, presenting]);
@@ -986,6 +1071,12 @@ const App: React.FC = () => {
     setFilters(relinkFilters);
     setDocumentFilters(relinkFilters);
   };
+  // A portrait of a photo that was joined with another one, if it could not be moved: its place was on the other scan.
+  const shownTree = useMemo(() => tree.shown?.people.some(({ avatarPhotoId }) => avatarPhotoId && currentId(avatarPhotoId) !== avatarPhotoId) ? { ...tree.shown, people: tree.shown.people.map(person => {
+    if (!person.avatarPhotoId || currentId(person.avatarPhotoId) === person.avatarPhotoId) return person;
+    const { avatarCrop: _crop, ...rest } = person;
+    return { ...rest, avatarPhotoId: currentId(person.avatarPhotoId) };
+  }) } : tree.shown, [tree.shown, currentId]);
   // With edits that are not stored yet, the tree is ahead of the names on the photos.
   const treeDirectory = useMemo(() => tree.shown && familyTree && tree.shown !== familyTree
     ? createPeopleDirectory(viewedFrom(tree.shown, viewer), photos.map(relinker(familyTree.people, tree.shown.people)), language, documents.people.map(entry => resolveCorrespondent(entry, directory.index))) : directory,
@@ -1191,7 +1282,7 @@ const App: React.FC = () => {
   useLayoutEffect(() => {
     if (!opening || !archiveOpen) return;
     setOpening(null);
-    const photo = photosById.get(opening.photo!);
+    const photo = photosById.get(currentId(opening.photo!));
     if (!photo) { setSelectedPhoto(null); setLinkProblem('gone'); return; }
     const review = opening.mode === 'review' && can.edit;
     const among = (review ? reviewQueue : shownPhotos).map(item => item.id);
@@ -1359,7 +1450,7 @@ const App: React.FC = () => {
               <button type="button" onClick={() => void loadData()} className="rounded-lg bg-slate-700 px-4 py-2">{t.treeRetry}</button>
             </div>
           ) : tree.shown ? (
-            <FamilyTree place={treePlace} goal={treeGoal} onPlaceChange={setTreePlace} tree={tree.shown} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
+            <FamilyTree place={treePlace} goal={treeGoal} onPlaceChange={setTreePlace} tree={shownTree!} can={can} viewerId={viewer} checkDelete={checkDelete} family={family} directory={treeDirectory} photos={photos} language={language} onSave={tree.save} suggestions={tree.suggestions} onSuggestion={tree.handleSuggestions} waiting={tree.waiting} lost={tree.lost} onDismissLost={tree.dismissLost} />
           ) : <p role="status" className="py-20 text-center text-slate-400">{t.uploadLoadingArchive}</p>)
         ) : viewMode === 'documents' ? (
           !archiveBlocked && <DocumentsView place={documentPlace} onPlaceChange={setDocumentPlace} api={documents} can={can} family={family} directory={directory} familyGroups={familyGroups} knownLocations={allLocations}
@@ -1456,8 +1547,8 @@ const App: React.FC = () => {
         {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
       </div>}
       {showDuplicates && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
-        <DuplicatesDialog pairs={duplicatePairs} only={comparing.only} canJoin={false} owner={can.remove} state={isLoading || indexesLoading ? 'loading' : indexesMissing ? 'unread' : undefined} language={language}
-          onShow={checkPair} onSeparate={saveSeparate} onJoin={() => {}} onClose={() => setComparing(null)} />
+        <DuplicatesDialog pairs={duplicatePairs} only={comparing.only} canJoin={can.remove} owner={can.remove} state={isLoading || indexesLoading ? 'loading' : indexesMissing ? 'unread' : undefined} language={language}
+          directory={directory} onShow={pair => void checkPair(pair)} onSeparate={saveSeparate} onJoin={handleJoin} onClose={() => setComparing(null)} />
       </div>}
       {dropWork && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
@@ -1549,7 +1640,7 @@ const App: React.FC = () => {
                     onUpdate={handlePhotoUpdate}
                     onAiResult={handleAiResult}
                     onDelete={handlePhotoDelete}
-                    onReplaceOriginal={handleReplaceOriginal}
+                    scanChanges={scanChanges}
                     onRemoveRestored={handleRemoveRestored}
                     onRotate={handleRotatePhoto}
                     onCompareAgain={compareAgain}
