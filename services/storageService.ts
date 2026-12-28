@@ -845,9 +845,10 @@ class CloudStorageAdapter implements StorageAdapter {
       }
       const [[field, value]] = Object.entries(index);
       // Checked in the same transaction, so search data is never written for a removed or replaced photo.
+      // The whole index is replaced: with `merge: true`, parts that the new one leaves out would stay.
       transaction.set(doc(this.db, PHOTO_INDEX_COLLECTION, id), {
         [field]: value === null ? deleteField() : value, updatedAt: serverTimestamp(),
-      }, { merge: true });
+      }, { mergeFields: [field, 'updatedAt'] });
     });
   }
 

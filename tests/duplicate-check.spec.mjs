@@ -313,10 +313,21 @@ test.describe('in the cloud', () => {
     return archive({ photos: { one: photo('one', of(scans[0])), two: photo('two', of(scans[1])), broken: photo('broken', of(scans[2])) } });
   };
 
+  /** The archive is open and its search data was read, or could not be: the other job, which is paused, no longer waits for it. */
+  const searchDataSettled = async page => {
+    await openJobs(page);
+    await expect(jobs(page).getByRole('region', { name: 'Photo similarity', exact: true }).getByRole('status').first()).toContainText('Similarity scan paused');
+  };
+  /** The check starts 50 ms after it is allowed to. On a slow computer this timer of the same page is late as well, but never earlier. */
+  const nothingAsked = async page => {
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    expect(await page.evaluate(() => window.asked)).toEqual([]);
+  };
+
   test('relatives run no check', async ({ page }) => {
     const { server } = await openCloudApp(page, { role: 'relative', data: await cloud(page) });
-    await page.waitForTimeout(1500); // the check would have begun by now
-    expect(await page.evaluate(() => window.asked)).toEqual([]);
+    await expect(page.locator('main .rk-tile:visible')).toHaveCount(3); // all a relative ever loads: no search data
+    await nothingAsked(page);
     expect(server.written.filter(({ path }) => !path.startsWith('members/'))).toEqual([]);
   });
 
@@ -334,14 +345,36 @@ test.describe('in the cloud', () => {
 
     // The search data comes later than the photos. The check waits for it, and has nothing to do then.
     await page.reload();
-    await expect((await openJobs(page)).getByRole('status')).toContainText('3/3');
-    expect(await page.evaluate(() => window.asked)).toEqual([]);
+    await searchDataSettled(page);
+    await expect(section(page).getByRole('status')).toContainText('3/3');
+    await nothingAsked(page);
 
     // When it cannot be read, everything would look unchecked.
     server.deniedLists.push('photoIndexes');
     await page.reload();
-    await expect((await openJobs(page)).getByRole('status')).toContainText('Waiting for archive');
-    await page.waitForTimeout(1500); // the check would have begun by now
-    expect(await page.evaluate(() => window.asked)).toEqual([]);
+    await searchDataSettled(page);
+    await expect(section(page).getByRole('status')).toContainText('Waiting for archive');
+    await nothingAsked(page);
+  });
+
+  test('a new copy takes the place of all that was found before, and leaves the other search data alone', async ({ page }) => {
+    await page.addInitScript(() => sessionStorage.setItem('reads', '1')); // stops while the copies are made
+    const data = await cloud(page), records = Object.values(data)[0];
+    const other = { similarityIndex: { modelId: 'model', preprocessingVersion: 1, originalRevision: 'legacy-v1' }, faceRecognition: { modelId: 'faces', faces: [] } };
+    const old = { version: 0, originalRevision: 'legacy-v1', copy: { width: 1, height: 1, data: 'AA==' }, matches: [] };
+    records.photoIndexes = Object.fromEntries(['one', 'two', 'broken'].map(id => [id, { ...structuredClone(other), duplicateCheck: structuredClone(old) }]));
+    await openCloudApp(page, { role: 'editor', data });
+    const renewed = () => Object.keys(records.photoIndexes).filter(id => records.photoIndexes[id].duplicateCheck?.version !== 0);
+    await expect.poll(async () => [renewed().length, (await asked(page, 'read')).length]).toEqual([1, 2]);
+    const [id] = renewed(), { updatedAt, ...record } = records.photoIndexes[id];
+    expect(record).toEqual({ ...other, duplicateCheck: { version: 1, originalRevision: 'legacy-v1', copy: { width: 64, height: expect.any(Number), data: expect.any(String) } } });
+    expect(updatedAt).toBeTruthy();
+
+    await page.evaluate(async id => {
+      const { storageService } = await import('/services/storageService.ts');
+      await storageService.saveDuplicateCheck((await storageService.loadPhotos()).find(photo => photo.id === id), null);
+    }, id);
+    const { updatedAt: later, ...left } = records.photoIndexes[id];
+    expect(left).toEqual(other);
   });
 });

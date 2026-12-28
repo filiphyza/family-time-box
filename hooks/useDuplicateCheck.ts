@@ -49,10 +49,12 @@ export function useDuplicateCheck({ onSaveIndex, onBrokenOff, ...options }: Opti
         return match;
       };
       const matches: DuplicateMatch[] = [];
-      // Its copy may have been saved after `photos` was last shown.
-      for (const { id, turns } of await checker.nearest(photo.id, photos.map(item => item.id === photo.id ? photo : item), signal)) {
+      // Copies may have been saved after `photos` was last shown.
+      const current = photos.flatMap(({ id }) => getCurrentPhoto(id) ?? []);
+      for (const { id, turns } of await checker.nearest(photo.id, current, signal)) {
         const other = getCurrentPhoto(id);
         if (!other || !validCheck(other)) continue;
+        // Known limit: when the other picture cannot be read, this photo counts as failed until a retry.
         const match = await measure(other, turns);
         if (match && match.similarity >= SHOWN_FROM) matches.push({ ...match, photoId: id, originalRevision: similaritySourceRevision(other) });
       }
