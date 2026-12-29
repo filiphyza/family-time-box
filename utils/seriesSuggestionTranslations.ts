@@ -12,7 +12,8 @@ const en = {
   together: 'These photos may be one series', make: 'Make a series', declineTogether: 'Not a series',
   thisPhoto: 'this photo', enlarge: 'Enlarge', include: 'Include', noDate: 'no date', saving: 'Saving…',
   failed: (count: number) => `Not saved: ${photosEn(count)}. Check the connection to the archive and try again.`,
-  joined: (name: string) => `Added to “${name}”.`, notJoined: (name: string) => `Not in “${name}”.`,
+  elsewhere: (count: number) => `Somebody else changed ${photosEn(count)} meanwhile, so nothing was changed there.`,
+  joined: (name: string) => `Added to “${name}”.`, added: (name: string, count: number) => `Added to “${name}”: ${photosEn(count)}.`, notJoined: (name: string) => `Not in “${name}”.`,
   taken: (value: string, count: number) => `${value}: saved for ${photosEn(count)}.`, notTaken: (value: string) => `${value}: not used.`, notTogether: 'Not a series.',
 };
 const sk: typeof en = {
@@ -24,7 +25,8 @@ const sk: typeof en = {
   together: 'Tieto fotky môžu byť jedna séria', make: 'Vytvoriť sériu', declineTogether: 'Nie je to séria',
   thisPhoto: 'táto fotka', enlarge: 'Zväčšiť', include: 'Zahrnúť', noDate: 'bez dátumu', saving: 'Ukladá sa…',
   failed: count => `Neuložené: ${photosSk(count)}. Skontrolujte prístup k archívu a skúste to znova.`,
-  joined: name => `Pridané do série „${name}“.`, notJoined: name => `Nepatrí do série „${name}“.`,
+  elsewhere: count => `Niekto iný medzitým upravil údaje (${photosSk(count)}), preto sa tam nič nezmenilo.`,
+  joined: name => `Pridané do série „${name}“.`, added: (name, count) => `Pridané do série „${name}“: ${photosSk(count)}.`, notJoined: name => `Nepatrí do série „${name}“.`,
   taken: (value, count) => `${value}: uložené (${photosSk(count)}).`, notTaken: value => `${value}: nepoužité.`, notTogether: 'Nie je to séria.',
 };
 export const seriesSuggestionTranslations: Record<Language, typeof en> = { en, sk };

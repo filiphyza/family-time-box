@@ -41,6 +41,8 @@ export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDet
   for (const field of DETAIL_FIELDS) {
     const mark = MARKS[field];
     const unsure = (details: PhotoDetails) => Boolean(details.unconfirmed?.[mark]);
+    // Not part of the edit: somebody may have confirmed it since.
+    if ((before[field] || '') === (after[field] || '') && unsure(before) === unsure(after) && sameValue(before.aiMetadata?.[field], after.aiMetadata?.[field])) continue;
     if ((photo[field] || '') !== (after[field] || '') || unsure(photo) !== unsure(after)) { kept = true; continue; }
     if (before[field] === undefined) delete next[field]; else next[field] = before[field]!;
     if (unsure(photo) !== unsure(before)) next.unconfirmed = { ...next.unconfirmed, [mark]: unsure(before) };
@@ -63,6 +65,6 @@ export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDet
     next.notFromSeries = { ...rest, ...(was === undefined ? {} : { [key]: was }) };
     if (!Object.keys(next.notFromSeries).length) delete next.notFromSeries;
   }
-  if (!kept && before.autoSuggestions) next.autoSuggestions = before.autoSuggestions;
+  if (!kept && before.autoSuggestions && !sameValue(before.autoSuggestions, after.autoSuggestions)) next.autoSuggestions = before.autoSuggestions;
   return next;
 };

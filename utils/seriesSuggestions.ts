@@ -20,6 +20,7 @@ export type SeriesSuggester = (photo: Photo) => SeriesSuggestion[];
 const WEIGHTS = { closest: 6.73, closestThree: 5.81, exactDate: 1.05, dateRulesOut: -6.01, place: 4.40, otherPlace: -1.58, people: 2.50, start: -8.12 };
 export const SERIES_SHARE = 0.5;
 export const TOGETHER_FROM = 0.65;
+const EXACT = 65535; // similarities are kept as whole numbers, to take a quarter of the space
 const MIN_EVIDENCE = 2, MIN_GROUP = 3, SHOWN = 3;
 
 const MARKS = { dateOfPhoto: 'date', location: 'location' } as const;
@@ -90,38 +91,69 @@ export const agreedValue = (photos: Photo[], field: DetailField): { value: strin
   return { value: best.value, known: same.length };
 };
 
+const sameDetail = (field: DetailField, one: string | undefined, other: string) => field === 'location' ? placeKey(one) === placeKey(other) : one === other;
 /** Whether the photo can take the value of its series: it has none, or for a date a rougher one, and nobody declined it. */
 export const lacksValue = (photo: Photo, field: DetailField, value: string): boolean => {
-  if (isAiMetadata(photo, field) || photo.notFromSeries?.[MARKS[field]] === value) return false;
+  if (isAiMetadata(photo, field) || sameDetail(field, photo.notFromSeries?.[MARKS[field]], value)) return false;
   const own = photo[field]?.trim() || '';
   return !own || field === 'dateOfPhoto' && own !== value && contains(own, value);
 };
 
-const declined = (photos: Photo[]) => {
-  const currentId = currentPhotoId(photos), says = new Set<string>();
-  for (const photo of photos) for (const id of photo.notWith ?? []) { const other = currentId(id); says.add(`${photo.id} ${other}`); says.add(`${other} ${photo.id}`); }
-  return (one: Photo, other: Photo) => says.has(`${one.id} ${other.id}`);
+/** For each photo, those the family declined together with it. */
+const declinedWith = (photos: Photo[]): Map<string, Set<string>> => {
+  const currentId = currentPhotoId(photos), found = new Map<string, Set<string>>();
+  const add = (one: string, other: string) => { const known = found.get(one); if (known) known.add(other); else found.set(one, new Set([other])); };
+  for (const photo of photos) for (const id of photo.notWith ?? []) { const other = currentId(id); add(photo.id, other); add(other, photo.id); }
+  return found;
 };
+/** Work in short slices: once `due`, wait for `rest`, which is false when the work was stopped. */
+interface Pace { due: () => boolean; rest: () => Promise<boolean> }
+export interface SimilarPair { first: Photo; second: Photo; similarity: number }
 
-/** Groups of photos that belong together, joined from the most similar pair down; no group holds two photos that cannot. */
-export const groupTogether = (photos: Photo[], pairs: { first: Photo; second: Photo; similarity: number }[]): Photo[][] => {
-  const apart = declined(photos), dates = new Map(photos.map(photo => [photo.id, seriesClues(photo).date]));
-  const cannot = (one: Photo, other: Photo) => { const a = dates.get(one.id), b = dates.get(other.id); return apart(one, other) || Boolean(a && b && !overlap(a, b)); };
-  const groups = new Map<string, Photo[]>(photos.map(photo => [photo.id, [photo]]));
-  for (const { first, second } of [...pairs].sort((a, b) => b.similarity - a.similarity)) {
-    const one = groups.get(first.id), other = groups.get(second.id);
-    if (!one || !other || one === other || one.some(a => other.some(b => cannot(a, b)))) continue;
-    one.push(...other);
-    for (const photo of other) groups.set(photo.id, one);
+/**
+ * Groups of photos that belong together, joined from the most similar pair down; no group holds two photos that cannot.
+ * Undefined when it was stopped.
+ */
+export const groupTogether = async (photos: Photo[], pairs: SimilarPair[], pace: Pace): Promise<Photo[][] | undefined> => {
+  const apart = declinedWith(photos), position = new Map(photos.map((photo, index) => [photo.id, index]));
+  // Similarities are whole numbers, so sorting is putting them into boxes.
+  const boxes: SimilarPair[][] = [];
+  for (const pair of pairs) {
+    (boxes[Math.round(pair.similarity * EXACT)] ??= []).push(pair);
+    if (pace.due() && !await pace.rest()) return undefined;
   }
-  return [...new Set(groups.values())].filter(group => group.length >= MIN_GROUP);
+  // Each group knows its dates and what was declined with it, so that two groups need no comparing photo by photo.
+  interface Group { photos: Photo[]; ids: Set<string>; dates: Set<string>; apart: Set<string> }
+  const groups = new Map<string, Group>();
+  const groupOf = (photo: Photo): Group => {
+    const known = groups.get(photo.id);
+    if (known) return known;
+    const { date } = seriesClues(photo), group = { photos: [photo], ids: new Set([photo.id]), dates: new Set(date ? [date] : []), apart: new Set(apart.get(photo.id)) };
+    groups.set(photo.id, group);
+    return group;
+  };
+  const cannot = (one: Group, other: Group) => {
+    for (const a of one.dates) for (const b of other.dates) if (!overlap(a, b)) return true;
+    const [few, many] = one.apart.size <= other.ids.size ? [one.apart, other.ids] : [other.ids, one.apart];
+    for (const id of few) if (many.has(id)) return true;
+    return false;
+  };
+  for (const similarity of Object.keys(boxes).map(Number).reverse()) for (const { first, second } of boxes[similarity]) {
+    if (pace.due() && !await pace.rest()) return undefined;
+    let one = groupOf(first), other = groupOf(second);
+    if (one === other || cannot(one, other)) continue;
+    if (one.photos.length < other.photos.length) [one, other] = [other, one];
+    for (const photo of other.photos) { one.photos.push(photo); one.ids.add(photo.id); groups.set(photo.id, one); }
+    for (const date of other.dates) one.dates.add(date);
+    for (const id of other.apart) one.apart.add(id);
+  }
+  return [...new Set(groups.values())].filter(group => group.photos.length >= MIN_GROUP).map(group => group.photos.sort((a, b) => position.get(a.id)! - position.get(b.id)!));
 };
 
 const unit = (embedding: number[]): Float32Array => {
   const norm = Math.hypot(...embedding) || 1;
   return Float32Array.from(embedding, value => value / norm);
 };
-const EXACT = 65535; // similarities are kept as whole numbers, to take a quarter of the space
 
 /**
  * Compares the photos without a series with all others. That is a lot of arithmetic, so it runs in short slices, and
@@ -136,8 +168,9 @@ export class SeriesFinder {
   /** False when it was stopped; the next update carries on from there. */
   async update(photos: Photo[], pause: () => Promise<void>, stopped: () => boolean): Promise<boolean> {
     let sliceEnd = performance.now() + 8;
+    const due = () => performance.now() > sliceEnd;
     const rest = async () => {
-      if (performance.now() <= sliceEnd) return true;
+      if (!due()) return true;
       await pause();
       sliceEnd = performance.now() + 8;
       return !stopped();
@@ -189,13 +222,15 @@ export class SeriesFinder {
       const lacking = series.photos.filter(photo => lacksValue(photo, field, agreed.value));
       for (const photo of lacking) add(photo, { kind: 'value', field, ...agreed, series, photos: [photo, ...lacking.filter(other => other !== photo)] });
     }
-    const pairs: { first: Photo; second: Photo; similarity: number }[] = [];
+    const pairs: SimilarPair[] = [];
     for (const [index, first] of left.entries()) {
       for (const second of left.slice(index + 1)) { const value = similarity(first, second); if (value >= TOGETHER_FROM) pairs.push({ first, second, similarity: value }); }
       if (!await rest()) return false;
     }
     // The declined pairs may be written on photos of any series.
-    for (const group of groupTogether(photos, pairs)) for (const photo of group) add(photo, { kind: 'new', photos: [photo, ...group.filter(other => other !== photo)] });
+    const groups = await groupTogether(photos, pairs, { due, rest });
+    if (!groups) return false;
+    for (const group of groups) for (const photo of group) add(photo, { kind: 'new', photos: [photo, ...group.filter(other => other !== photo)] });
     this.found = found;
     return true;
   }
@@ -212,7 +247,7 @@ export class SeriesFinder {
 export const takeSeriesValue = (photo: Photo, { field, value, series }: SeriesSuggestion & { kind: 'value' }): Photo =>
   photo.series?.id === series.id && lacksValue(photo, field, value) ? applyBulkEdit(photo, { [field]: { value, unconfirmed: false } }) : photo;
 export const declineSeriesValue = (photo: Photo, { field, value }: SeriesSuggestion & { kind: 'value' }): Photo =>
-  photo.notFromSeries?.[MARKS[field]] === value ? photo : { ...photo, notFromSeries: { ...photo.notFromSeries, [MARKS[field]]: value } };
+  sameDetail(field, photo.notFromSeries?.[MARKS[field]], value) ? photo : { ...photo, notFromSeries: { ...photo.notFromSeries, [MARKS[field]]: value } };
 export { notInSeries };
 /** None of these photos form a series with each other. */
 export const declineTogether = (photo: Photo, ids: string[]): Photo => {

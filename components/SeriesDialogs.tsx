@@ -69,10 +69,10 @@ const Shell: React.FC<React.PropsWithChildren<{ title: string; note: string; lan
     </dialog>;
   };
 
-interface AddProps { photos: Photo[]; /** Remembered as not belonging to the series. */ leftOut?: Photo[]; start?: 'new' | 'existing'; series: PhotoSeries[]; language: Language; onSave: SaveSeries; onClose: () => void }
+interface AddProps { photos: Photo[]; /** Remembered as not belonging to the series. */ leftOut?: Photo[]; start?: 'new' | 'existing'; /** A photo that somebody else put in a series meanwhile stays there. */ withoutSeries?: boolean; series: PhotoSeries[]; language: Language; onSave: SaveSeries; onClose: () => void }
 
 /** Puts the selected photos in a new or an existing series, or takes them out of theirs. */
-export const AddToSeriesDialog: React.FC<AddProps> = ({ photos, leftOut, start = 'new', series, language, onSave, onClose }) => {
+export const AddToSeriesDialog: React.FC<AddProps> = ({ photos, leftOut, start = 'new', withoutSeries = false, series, language, onSave, onClose }) => {
   const t = translations[language];
   const [others] = useState(leftOut ?? []);
   const [chosen] = useState(photos); // the photos change on the page while they are saved
@@ -88,7 +88,7 @@ export const AddToSeriesDialog: React.FC<AddProps> = ({ photos, leftOut, start =
   const leaving = ready && mode !== 'none' ? chosen.filter(photo => photo.series && photo.series.id !== target?.id).length : 0;
   const modes = [['new', t.seriesNew], ...(known.length ? [['existing', t.seriesExisting]] : []), ...(chosen.some(photo => photo.series) ? [['none', t.seriesTakeOut]] : [])] as [typeof mode, string][];
   return <Shell title={t.seriesAdd} note={`${t.bulkSelected}: ${chosen.length}`} language={language} onClose={onClose} saver={saver}
-    onSubmit={() => { if (ready) void saver.start(target ? [...chosen, ...others] : chosen, photo => target && others.some(({ id }) => id === photo.id) ? notInSeries(photo, target.id) : putInSeries(photo, target ?? null)); }}
+    onSubmit={() => { if (ready) void saver.start(target ? [...chosen, ...others] : chosen, photo => withoutSeries && photo.series && photo.series.id !== target?.id ? photo : target && others.some(({ id }) => id === photo.id) ? notInSeries(photo, target.id) : putInSeries(photo, target ?? null)); }}
     actions={<button type="submit" disabled={saver.saving || !ready} className={strong}>{t.bulkSave} ({chosen.length})</button>}>
     <div className="flex flex-wrap gap-x-5">
       {modes.map(([value, label]) => <label key={value} className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm sm:min-h-[32px]">

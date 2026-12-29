@@ -56,6 +56,8 @@ test('a photo is added to the series it fits, and that can be undone in the revi
   await series.getByRole('button', { name: 'Enlarge: t2', exact: true }).click();
   const large = page.getByRole('dialog', { name: 't2', exact: true });
   await expect(large.getByRole('img', { name: 't2' })).toBeVisible();
+  await page.keyboard.press('ArrowRight'); // moves nothing behind the picture
+  await expect(large).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(large).toHaveCount(0);
   await expect(series).toBeVisible(); // only the picture closed
@@ -205,6 +207,32 @@ test('a save that fails for some photos says so, keeps what was saved, and can b
   while (!await offer(page, 'Place from the series').count()) await button(page, 'Skip for now').click();
   await button(page, 'Use for 1 photo').click();
   await expect.poll(async () => [(await stored(page, 'd')).location, (await stored(page, 'e')).location]).toEqual(['Senica', 'Senica']);
+  await expect(panel(page)).toContainText('Senica: saved for 2 photos.');
+  // Undo takes back both tries.
+  await button(page, 'Undo').click();
+  await expect.poll(async () => [(await stored(page, 'd')).location, (await stored(page, 'e')).location]).toEqual([undefined, undefined]);
+});
+
+test('trying again while still offline keeps the undo of what was saved', async ({ page }) => {
+  await seed(page, [...VALUE, { id: 'f', ...TRIP, dateOfPhoto: '1989-03-11' }]);
+  await open(page, 4);
+  while (!await offer(page, 'Place from the series').count()) await button(page, 'Skip for now').click();
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    const save = storageService.changePhoto;
+    let calls = 0;
+    storageService.changePhoto = function (...args) { calls++; return calls === 2 || calls === 3 ? Promise.reject(new Error('offline')) : save.apply(this, args); };
+  });
+  const places = async () => (await Promise.all(['d', 'e', 'f'].map(id => stored(page, id)))).filter(item => item.location).length;
+  await button(page, 'Use for 3 photos').click();
+  await expect(panel(page).getByRole('alert')).toContainText('Senica: saved for 1 photo. Not saved: 2 photos.');
+  await button(page, 'Next photo to review').click();
+  while (!await offer(page, 'Place from the series').count()) await button(page, 'Skip for now').click();
+  await button(page, 'Use for 2 photos').click();
+  await expect(panel(page).getByRole('alert')).toContainText('Not saved: 2 photos.');
+  expect(await places()).toBe(1);
+  await button(page, 'Undo').click();
+  await expect.poll(places).toBe(0);
 });
 
 test('a save that fails altogether offers nothing to undo and keeps the suggestion', async ({ page }) => {
@@ -229,6 +257,48 @@ test('someone else put the photo in a series meanwhile: nothing is overwritten',
   await button(page, 'Add to series').click();
   await expect(offer(page, 'Series')).toHaveCount(0);
   expect(await stored(page, 'like')).toEqual({ series: 'Party' });
+});
+
+const elsewhere = (page, id) => page.evaluate(async id => {
+  const { storageService } = await import('/services/storageService.ts');
+  await storageService.savePhoto({ ...(await storageService.loadPhotos()).find(photo => photo.id === id), series: { id: 'party', name: 'Party' } });
+}, id);
+
+test('"Another series" and "Make a series" leave a photo where somebody else put it meanwhile', async ({ page }) => {
+  await seed(page, [...JOIN, { id: 'p', series: { id: 'party', name: 'Party' } }]);
+  await open(page, 1);
+  await button(page, 'Another series').click();
+  const dialog = page.getByRole('dialog', { name: 'Add to series', exact: true });
+  await dialog.getByRole('radio', { name: 'New series' }).check();
+  await dialog.getByRole('textbox').fill('Lake');
+  await elsewhere(page, 'like');
+  await dialog.getByRole('button', { name: /^Save/ }).click();
+  await expect(panel(page)).toContainText('Somebody else changed 1 photo meanwhile');
+  expect(await stored(page, 'like')).toEqual({ series: 'Party' });
+  await expect(offer(page, 'Series')).toHaveCount(0);
+});
+
+test('a new series says how many photos it got, and leaves out the one that somebody else took', async ({ page }) => {
+  await seed(page, NEW);
+  await open(page, 3);
+  await button(page, 'Make a series').click();
+  const dialog = page.getByRole('dialog', { name: 'Add to series', exact: true });
+  await dialog.getByRole('textbox').fill('Lake');
+  await elsewhere(page, 'n3');
+  await dialog.getByRole('button', { name: /^Save/ }).click();
+  await expect(panel(page)).toContainText('Added to “Lake”: 2 photos. Somebody else changed 1 photo meanwhile');
+  expect((await Promise.all(['n1', 'n2', 'n3'].map(id => stored(page, id)))).map(({ series }) => series)).toEqual(['Lake', 'Lake', 'Party']);
+});
+
+test('opening and cancelling the window keeps the undo of the step before', async ({ page }) => {
+  await seed(page, [{ id: 'q', look: [0, 1], series: { id: 'party', name: 'Party' } }, { id: 'near', look: [0, 1, 0.05] }, ...JOIN]);
+  await open(page, 2);
+  await button(page, "Doesn't belong").click();
+  await button(page, 'Next photo to review').click();
+  await button(page, 'Another series').click();
+  await page.getByRole('dialog', { name: 'Add to series', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await button(page, 'Undo').click();
+  await expect(panel(page)).toContainText('The change was undone.');
 });
 
 test('text typed on the photo is kept when a suggestion is answered', async ({ page }) => {

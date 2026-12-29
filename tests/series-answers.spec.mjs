@@ -20,6 +20,16 @@ test('undo takes back only what the answer added', async ({ page }) => {
   }, photo('p'))).toEqual([{}, { notInSeries: ['z', 'b'] }, { notInSeries: ['a'] }, { notWith: ['q'] }, { notFromSeries: { date: '1980' } }, { notFromSeries: { location: 'Myjava' } }]);
 });
 
+test('undoing a step about a series leaves a date that was confirmed since', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.evaluate(async photo => {
+    const { photoDetails, undoBulkEdit } = await import('/utils/photoDetails.ts');
+    const ai = { ...photo, dateOfPhoto: '1980', aiMetadata: { dateOfPhoto: { value: '1980', sourcePhotoIds: [] } }, autoSuggestions: { metadata: true } }, joined = { ...ai, series: { id: 's', name: 'S' } };
+    const { aiMetadata, autoSuggestions, series, dateOfPhoto } = undoBulkEdit({ ...joined, aiMetadata: {}, autoSuggestions: undefined }, photoDetails(ai), photoDetails(joined));
+    return [aiMetadata, autoSuggestions ?? null, series ?? null, dateOfPhoto];
+  }, photo('p'))).toEqual([{}, null, null, '1980']);
+});
+
 test('two devices declining different things keep both', async ({ page }) => {
   await page.goto('/');
   expect(await page.evaluate(async photo => {

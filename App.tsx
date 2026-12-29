@@ -40,7 +40,7 @@ import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
 import type { SaveSeries } from './components/SeriesDialogs';
-import type { SeriesAnswers } from './components/SeriesReview';
+import type { SayOutcome, SeriesAnswers } from './components/SeriesReview';
 import { useSeriesSuggestions } from './hooks/useSeriesSuggestions';
 import { SeriesDrag } from './components/SeriesDrag';
 import { PhotoSortControl } from './components/PhotoSortControl';
@@ -192,10 +192,10 @@ const App: React.FC = () => {
   const bulkChanges = useRef<BulkChange[]>([]); // what the open dialog has saved so far
   const [newSeries, setNewSeries] = useState<string[] | null>(null); // photos dropped to start a series; otherwise the selected ones
   const [dropWork, setDropWork] = useState<{ left: string[]; total: number; series: PhotoSeries | null; saving: boolean } | null>(null);
-  const [leftOutOfSeries, setLeftOutOfSeries] = useState<string[]>([]); // by the review, while it makes a series of the others
+  /** Set while the review adds photos to a series; `untouched` are those that somebody else had put in one. */
+  const [seriesChoice, setSeriesChoice] = useState<{ leftOut: string[]; start: 'new' | 'existing'; say: SayOutcome; untouched: Set<string> } | null>(null);
   /** `note`: what the review did, or could not save all of; otherwise the message says how many photos changed. */
-  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone'; note?: string; problem?: boolean } | null>(null);
-  const [seriesStart, setSeriesStart] = useState<'new' | 'existing'>('new');
+  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone'; note?: string; problem?: boolean; step?: string } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
   const currentId = useMemo(() => currentPhotoId(photos), [photos]);
@@ -670,6 +670,12 @@ const App: React.FC = () => {
   const saveSeries: SaveSeries = async (ids, change, onProgress) => {
     const { saved, left } = await changePhotos(ids, change, onProgress);
     bulkChanges.current.push(...saved);
+    if (seriesChoice) {
+      const untouched = ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id));
+      for (const id of untouched) seriesChoice.untouched.add(id);
+      await Promise.all(untouched.map(refreshPhoto));
+      return left;
+    }
     if (seriesDialog === 'add') setSelection(current => current && left.length ? new Set(left) : null);
     return left;
   };
@@ -677,9 +683,12 @@ const App: React.FC = () => {
     setBulkIds(null);
     setSeriesDialog(null);
     setNewSeries(null);
-    setLeftOutOfSeries([]);
-    setSeriesStart('new');
-    if (bulkChanges.current.length) setBulkResult({ total: bulkChanges.current.length, changes: bulkChanges.current, state: 'done' });
+    setSeriesChoice(null);
+    const changes = bulkChanges.current;
+    if (seriesChoice) {
+      const note = seriesChoice.say({ saved: changes.map(({ id }) => id), untouched: [...seriesChoice.untouched], failed: 0, series: changes.find(({ after }) => after.series)?.after.series?.name });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note });
+    } else if (changes.length) setBulkResult({ total: changes.length, changes, state: 'done' });
   };
   const movePhotos = async (ids: string[], total: number, series: PhotoSeries | null) => {
     setDropWork({ left: ids, total, series, saving: true });
@@ -699,15 +708,21 @@ const App: React.FC = () => {
   };
   // The answers of the review about series.
   const seriesAnswers: SeriesAnswers = {
-    save: async (ids, change, done, failed) => {
+    undoing: bulkResult?.state === 'undoing',
+    save: async (step, ids, change, say) => {
       saveTyped();
+      // What an earlier try of the same saved can still be undone.
+      const earlier = bulkResult?.problem && bulkResult.step === step && bulkResult.state !== 'undone' ? bulkResult : null;
       setBulkResult(null);
       const { saved, left } = await changePhotos(ids, stored => asManualEdit(stored, change(stored)), () => {});
-      if (saved.length || left.length) setBulkResult({ total: saved.length, changes: saved, state: 'done', note: left.length ? failed(left.length) : done, problem: left.length > 0 });
+      const untouched = ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id)), all = new Map<string, BulkChange>(earlier?.changes.map(item => [item.id, item]));
+      for (const item of saved) all.set(item.id, { ...item, before: all.get(item.id)?.before ?? item.before });
+      const changes = [...all.values()], note = say({ saved: [...all.keys()], untouched: untouched.filter(id => !all.has(id)), failed: left.length });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note, problem: left.length > 0, step });
       // Somebody else was faster: show what they did.
-      await Promise.all(ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id)).map(refreshPhoto));
+      await Promise.all(untouched.map(refreshPhoto));
     },
-    choose: (ids, leftOut, start) => { saveTyped(); setNewSeries(ids); setLeftOutOfSeries(leftOut); setSeriesStart(start); openSeriesDialog('add'); },
+    choose: (ids, leftOut, start, say) => { saveTyped(); bulkChanges.current = []; setNewSeries(ids); setSeriesChoice({ leftOut, start, say, untouched: new Set() }); setSeriesDialog('add'); },
   };
   const undoBulk = async () => {
     if (!bulkResult) return;
@@ -1608,7 +1623,7 @@ const App: React.FC = () => {
       {/* The dialogs are modal; this only places the message when their script is missing. */}
       {(bulkIds || seriesDialog) && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
         {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
-        {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} leftOut={photos.filter(photo => leftOutOfSeries.includes(photo.id))} start={seriesStart} series={withSeries ? allSeries : collectSeries(photos)} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+        {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} leftOut={photos.filter(photo => seriesChoice?.leftOut.includes(photo.id))} start={seriesChoice?.start} withoutSeries={Boolean(seriesChoice)} series={withSeries ? allSeries : collectSeries(photos)} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
         {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
       </div>}
       {showDuplicates && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">

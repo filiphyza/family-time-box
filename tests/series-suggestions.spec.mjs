@@ -103,6 +103,28 @@ test('everyone who lacks the value gets it offered, themselves first, and an ans
   })).toEqual([[['location', 'Senica', 2, ['d', 'c']]], 'Senica', [], true, true, { location: 'Senica' }, []]);
 });
 
+test('a declined place stays declined in another spelling', async ({ page }) => {
+  expect(await run(page, () => {
+    const one = { ...photo('a', null), notFromSeries: { location: 'Senica' } }, item = { kind: 'value', field: 'location', value: 'senica', series: { id: 's' }, photos: [], known: 2 };
+    return [rules.lacksValue(one, 'location', 'senica'), rules.lacksValue(one, 'location', 'Myjava'), rules.declineSeriesValue(one, item) === one];
+  })).toEqual([false, true, true]);
+});
+
+test('a large archive without any series is worked out in short slices', async ({ page }) => {
+  const { longest, groups } = await run(page, async () => {
+    const looks = Array.from({ length: 30 }, (_, group) => Array.from({ length: 30 }, (_, index) => index === group ? 1 : 0));
+    const photos = Array.from({ length: 1800 }, (_, index) => photo(`p${index}`, [...looks[index % 30], (index % 7) / 20], { dateOfPhoto: `${1950 + index % 4}` }));
+    const finder = new rules.SeriesFinder();
+    let last = performance.now(), longest = 0;
+    await finder.update(photos, async () => { longest = Math.max(longest, performance.now() - last); await new Promise(done => setTimeout(done, 0)); last = performance.now(); }, () => false);
+    longest = Math.max(longest, performance.now() - last);
+    return { longest, groups: new Set(photos.map(item => finder.suggest(item)[0]?.photos.map(({ id }) => id).sort().join())).size };
+  });
+  console.log({ longest });
+  expect(groups).toBe(60); // 30 looks, and each has photos of two years, which cannot be one series
+  expect(longest).toBeLessThan(150);
+});
+
 test('photos that belong together and have no series can become one', async ({ page }) => {
   expect(await run(page, async () => {
     const groups = async photos => { const finder = await find(photos); return photos.map(item => [item.id, ...brief(finder.suggest(item))]).filter(item => item.length > 1).map(([id, [, ids]]) => [id, ids.join(' ')]); };
