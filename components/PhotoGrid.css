@@ -36,9 +36,9 @@
 @media (prefers-reduced-motion:reduce) { .rk-skeleton .rk-tile { animation:none; } }
 
 /* Selecting photos: a round mark in the corner, filled on the selected ones. With a mouse it is always there. */
-.rk-check { position:absolute; top:8px; left:8px; z-index:1; display:flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:9999px; border:2px solid var(--ink); background:rgb(var(--rk-paper) / .85); color:rgb(var(--rk-on-action)); }
-.rk-check::before { content:""; position:absolute; inset:-10px; } /* a near miss does not open the photo */
+.rk-check { position:absolute; top:8px; left:8px; z-index:1; display:flex; align-items:center; justify-content:center; width:13px; height:13px; border-radius:9999px; border:1.5px solid var(--ink); background:rgb(var(--rk-paper) / .85); color:rgb(var(--rk-on-action)); }
+.rk-check::before { content:""; position:absolute; inset:-12px; } /* a near miss does not open the photo */
 @media (hover:hover) { .rk-check:hover { background:rgb(var(--rk-paper)); box-shadow:0 0 0 3px rgb(var(--rk-paper) / .6); } }
 .rk-tile.is-selected .rk-check { border-color:rgb(var(--rk-action)); background:rgb(var(--rk-action)); }
 .rk-tile.is-selected .rk-frame { outline:3px solid rgb(var(--rk-action)); }
-.rk-check ~ .rk-badges { left:40px; }
+.rk-check ~ .rk-badges { left:28px; }
