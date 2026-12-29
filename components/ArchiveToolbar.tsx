@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Filter, FilterX, MapPin, PlusCircle, Search, Users } from 'lucide-react';
+import { Filter, FilterX, MapPin, PlusCircle, ScanLine, Search, Users } from 'lucide-react';
 import type { FilterState, Language } from '../types';
 import { translations } from '../utils/translations';
 import type { PeopleDirectory } from '../utils/personDirectory';
@@ -20,12 +20,13 @@ interface ArchiveToolbarProps {
   addLabel: string;
   /** Missing for someone who may only look. */
   onAdd?: () => void;
+  rescanFilter?: boolean; // whether to offer the photos whose scan is to be made again
   sortControl?: React.ReactNode; // shown after the filters
   action?: React.ReactNode; // before the edit mode switch
 }
 
 /** Toolbar (Rieky v2) of the photo and document pages: thin, sticky under the header. */
-export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, sortControl, action }) => {
+export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, rescanFilter, sortControl, action }) => {
   const t = translations[language];
   const searchInput = useRef<HTMLInputElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -37,7 +38,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
     return [...missing.map(key => ({ value: key, label: key.replace(/^\w+:/, '') })), ...options];
   }, [directory, filters.people]);
   const locationOptions = useMemo(() => locations.map(place => ({ value: place, label: place })), [locations]);
-  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0);
+  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0) + (filters.rescan ? 1 : 0);
   const reset = () => {
     onFiltersChange(emptyFilters);
     // The button goes away; the focus stays in the toolbar, without opening a phone's keyboard.
@@ -60,6 +61,10 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
             className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
         </React.Fragment>)}
       </div>
+      {rescanFilter && <button type="button" aria-pressed={Boolean(filters.rescan)} aria-label={t.needsRescan} title={t.needsRescan} onClick={() => set({ rescan: !filters.rescan })}
+        className={`flex h-10 shrink-0 items-center gap-2 rounded border px-3 text-sm lg:h-9 lg:px-2 ${filters.rescan ? 'border-oxblood bg-oxblood font-semibold text-on-oxblood' : 'border-edge bg-paper text-ink hover:border-ink-soft'}`}>
+        <ScanLine size={16} strokeWidth={1.5} aria-hidden="true" /><span className="lg:hidden">{t.needsRescan}</span>
+      </button>}
       {sortControl}
     </>
   );
@@ -68,7 +73,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
     <div className="rk-painted sticky top-[var(--header-height)] z-20 -mx-4 border-b border-hairline px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
       <span aria-hidden="true" className="rk-backdrop rk-backdrop-faint" />
       <div className="flex min-h-[var(--toolbar-height)] flex-wrap items-center gap-x-3 gap-y-2 py-2 lg:gap-x-2">
-        <label className="relative min-w-0 flex-1 basis-40 lg:max-w-xs lg:basis-32">
+        <label className={`relative min-w-0 flex-1 basis-40 lg:max-w-xs ${rescanFilter ? 'lg:basis-20' : 'lg:basis-32'}`}>
           <span className="sr-only">{searchPlaceholder}</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-soft" size={18} strokeWidth={1.5} aria-hidden="true" />
           <input ref={searchInput} type="search" placeholder={searchPlaceholder} value={filters.searchTerm}
@@ -85,7 +90,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
           <FilterX size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>}
         {/* The view's own actions, at the end of the row */}
-        <div className="ml-auto flex shrink-0 items-center gap-3">
+        <div className="ml-auto flex shrink-0 items-center gap-2.5 sm:gap-3 lg:gap-2">
           {action}
           {onEditingChange && <button type="button" role="switch" aria-checked={isEditing} onClick={() => onEditingChange(!isEditing)}
             className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-ink lg:min-h-[36px]">

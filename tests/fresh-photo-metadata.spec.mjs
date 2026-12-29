@@ -141,7 +141,7 @@ test('cloud saves send only the changed fields', async ({ page }) => {
     // The server's record: like base, but edited on another device.
     void fs.setDoc(reference, { ...base, location: 'Trnava', people: ['Anna', 'Eva', 'Peter'], aiMetadata: { ...base.aiMetadata, dateOfPhoto: { value: '1970', sourcePhotoIds: [] } } });
     const { notes, ...next } = base;
-    void adapter.savePhoto({ ...next, description: 'New', people: ['Anna', 'Jana'], taggedAt: { 'name:j. k.': 2 }, aiMetadata: {} }, false, false, base);
+    void adapter.savePhoto({ ...next, description: 'New', people: ['Anna', 'Jana'], taggedAt: { 'name:j. k.': 2 }, aiMetadata: {} }, false, base);
     await new Promise(resolve => setTimeout(resolve, 200));
     return (await fs.getDocFromCache(reference)).data();
   });

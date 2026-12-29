@@ -1,7 +1,9 @@
-import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex } from '../types';
+import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
 import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
+import { keepCompared, putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
+import type { DeleteCondition } from './storageService';
 import type { TreeChange, TreePart, TreeWritten } from './treeStorage';
 
 const LEGACY_KEY = 'ancestry-lens-photos';
@@ -94,7 +96,7 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhoto(photo: Photo, _replaceOriginal = false, _resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, _resetIndexes = false, base?: Photo): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
@@ -117,8 +119,12 @@ export class BrowserPhotoStorage {
     });
   }
 
+  /** The record holds its pictures itself, so there is nothing to copy. */
+  async storeScan<T>(_photoId: string, pictures: T): Promise<T> { return pictures; }
+  async scanAddress(stored: string): Promise<string> { return stored; }
+
   /** Reads, decides and writes in one transaction, so nothing another tab saves can come in between. */
-  async saveResult(id: string, images: Partial<Photo>, decide: (stored: Photo | undefined, images: Partial<Photo>) => Photo): Promise<PhotoChange[]> {
+  async saveResult(id: string, images: Partial<Photo>, decide: (stored: Photo | undefined, images: Partial<Photo>) => Photo, resetIndexes = false): Promise<PhotoChange[]> {
     const db = await this.ready();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
@@ -128,7 +134,7 @@ export class BrowserPhotoStorage {
       request.onsuccess = () => {
         try {
           const next = decide(request.result, images);
-          changes = photoChanges(request.result, next);
+          changes = photoChanges(request.result, resetIndexes ? withoutIndexes(next) as Photo : next);
           if (changes.length) store.put(applyPhotoChanges(request.result, changes));
         } catch (error) { failure = error; transaction.abort(); }
       };
@@ -183,8 +189,12 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<void> {
+  savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string) { return this.saveScanIndex(id, { similarityIndex: index }, originalRevision); }
+  saveDuplicateCheck(id: string, index: DuplicateIndex | null, originalRevision?: string, dropped?: string[]) { return this.saveScanIndex(id, { duplicateCheck: index }, originalRevision, dropped); }
+
+  private async saveScanIndex(id: string, index: ScanIndex, originalRevision?: string, dropped?: string[]): Promise<ScanIndex> {
     const db = await this.ready();
+    let kept = index;
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
       const store = transaction.objectStore(STORE_NAME);
@@ -195,17 +205,18 @@ export class BrowserPhotoStorage {
           if (!request.result) throw new Error('The photo is no longer in this archive.');
           const photo: Photo = { ...request.result };
           if (originalRevision !== undefined && (photo.originalRevision || 'legacy-v1') !== originalRevision) {
-            throw new Error('The original photo changed while indexing similarity.');
+            throw new Error('The original photo changed while indexing it.');
           }
-          if (index === null) delete photo.similarityIndex;
-          else photo.similarityIndex = index;
+          kept = keepCompared(photo.duplicateCheck, index, dropped);
+          putScanIndex(photo, kept);
           store.put(photo);
         } catch (error) { failure = error; transaction.abort(); }
       };
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save photo similarity data.'));
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not save what was computed for a photo.'));
       transaction.onerror = () => {};
     });
+    return kept;
   }
 
   async saveThumbnail(photo: Photo): Promise<void> {
@@ -224,13 +235,23 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async deletePhoto(id: string): Promise<void> {
+  async deletePhoto(id: string, condition?: DeleteCondition): Promise<void> {
     const db = await this.ready();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite');
-      transaction.objectStore(STORE_NAME).delete(id);
+      const store = transaction.objectStore(STORE_NAME);
+      let failure: unknown;
+      if (!condition) store.delete(id);
+      else {
+        const photo = store.get(id), other = store.get(condition.otherId);
+        // Requests are answered in order, so both are there.
+        other.onsuccess = () => {
+          try { condition.check(photo.result, other.result); store.delete(id); }
+          catch (error) { failure = error; transaction.abort(); }
+        };
+      }
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error ?? new Error('Could not delete the photo.'));
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not delete the photo.'));
       transaction.onerror = () => {};
     });
   }

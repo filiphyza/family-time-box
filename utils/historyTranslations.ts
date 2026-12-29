@@ -11,7 +11,7 @@ const en = {
     dateOfPhoto: 'Date', date: 'Date', location: 'Place', locations: 'Places', description: 'Description', notes: 'Internal notes', people: 'People', personIds: 'People', faceTags: 'Marked faces', rejectedFaces: 'Rejected faces', tags: 'Tags', fileName: 'File', uploadDate: 'Added on',
     originalUrl: 'Image', originalRevision: 'Image', restoredUrl: 'Restored image', name: 'Name', firstName: 'First name', lastName: 'Last name', maidenName: 'Maiden name', descriptionName: 'Name in descriptions', birthDate: 'Birth', deathDate: 'Death', living: 'Still living',
     relationshipGender: 'Relationship title', avatarPhotoId: 'Portrait', avatarCrop: 'Portrait', parentIds: 'Parents', childIds: 'Children', rootId: 'Starting person', pages: 'Pages', senders: 'Authors', recipients: 'Recipients', series: 'Series', role: 'Role', personId: 'Person', person: 'Person',
-    value: 'Suggestion', reason: 'Reason', other: 'Something else', captionProvider: 'AI for descriptions', restorationProvider: 'AI for restoring',
+    needsRescan: 'Needs rescanning', separateFrom: 'Separate shots', otherScans: 'Other scans', value: 'Suggestion', reason: 'Reason', other: 'Something else', captionProvider: 'AI for descriptions', restorationProvider: 'AI for restoring',
   } as Record<string, string>,
 };
 const sk: typeof en = {
@@ -26,7 +26,7 @@ const sk: typeof en = {
     dateOfPhoto: 'Dátum', date: 'Dátum', location: 'Miesto', locations: 'Miesta', description: 'Popis', notes: 'Interné poznámky', people: 'Ľudia', personIds: 'Ľudia', faceTags: 'Označené tváre', rejectedFaces: 'Odmietnuté tváre', tags: 'Značky', fileName: 'Súbor', uploadDate: 'Pridané',
     originalUrl: 'Obrázok', originalRevision: 'Obrázok', restoredUrl: 'Obnovený obrázok', name: 'Meno', firstName: 'Krstné meno', lastName: 'Priezvisko', maidenName: 'Rodné priezvisko', descriptionName: 'Meno v popisoch', birthDate: 'Narodenie', deathDate: 'Úmrtie', living: 'Žije',
     relationshipGender: 'Označenie vzťahu', avatarPhotoId: 'Portrét', avatarCrop: 'Portrét', parentIds: 'Rodičia', childIds: 'Deti', rootId: 'Východisková osoba', pages: 'Strany', senders: 'Autori', recipients: 'Príjemcovia', series: 'Séria', role: 'Rola', personId: 'Osoba', person: 'Osoba',
-    value: 'Návrh', reason: 'Dôvod', other: 'Niečo iné', captionProvider: 'AI na popisy', restorationProvider: 'AI na obnovu',
+    needsRescan: 'Treba znova naskenovať', separateFrom: 'Rôzne zábery', otherScans: 'Ďalšie skeny', value: 'Návrh', reason: 'Dôvod', other: 'Niečo iné', captionProvider: 'AI na popisy', restorationProvider: 'AI na obnovu',
   },
 };
 export const historyTranslations = { en, sk };

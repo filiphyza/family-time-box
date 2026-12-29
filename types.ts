@@ -25,6 +25,28 @@ export interface RestoredFrame {
   turns?: QuarterTurns;
 }
 
+/** Another scan of the same print, with its own enhanced version. The addresses are the stored ones, not those a page shows. */
+export interface ScanRef {
+  id: string;
+  originalUrl: string;
+  fileName: string;
+  width?: number; // Of the original; both missing when it could not be read.
+  height?: number;
+  needsRescan?: boolean;
+  restoredUrl?: string;
+  restoredFrame?: RestoredFrame;
+}
+
+/** A tiny grayscale copy of an original, for finding likely duplicates. */
+export interface GrayCopy { width: number; height: number; data: string } // base64, one byte a pixel, longest side 64
+
+/** Where one scan lies in another. `frame` places points of the outer photo on the inner one, as RestoredFrame does. */
+export interface ScanMatch { similarity: number; outer: 'first' | 'second'; frame: RestoredFrame }
+
+export interface DuplicateMatch extends ScanMatch { photoId: string; originalRevision: string } // this photo is 'first'
+
+export interface DuplicateIndex { version: number; originalRevision: string; copy: GrayCopy; matches?: DuplicateMatch[] } // no matches: not compared yet
+
 export interface FaceRecognitionIndex {
   modelId: string;
   faces: Array<{
@@ -92,8 +114,14 @@ export interface Photo {
   rejectedFaces?: { x: number; y: number; name: string; personId?: string }[]; // The face at this point is not this person.
   faceRecognition?: FaceRecognitionIndex; // Derived only from the current original scan.
   similarityIndex?: PhotoSimilarityIndex;
+  duplicateCheck?: DuplicateIndex;
   dateOfPhoto: string; // YYYY, YYYY-MM, YYYY-MM-DD, or an empty string when unknown.
   
+  needsRescan?: boolean; // About the shown scan. False: switched off by hand, so the app does not set it again.
+  separateFrom?: string[]; // Ids of photos the family called different ones; written on one photo of the pair.
+  mergedIds?: string[]; // Ids of photos that were joined into this one.
+  otherScans?: ScanRef[]; // The shown scan is in originalUrl and restoredUrl.
+
   // What the family is not sure about; set by hand, unlike aiMetadata.
   unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };
 
@@ -144,6 +172,7 @@ export interface FilterState {
   locations: string[]; // photos taken at any of these places (empty: everywhere)
   startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
+  rescan?: boolean; // only photos whose scan is to be made again
 }
 
 export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree' | 'documents';

@@ -99,6 +99,39 @@ test('four turns bring everything back, and a failed one changes nothing', async
   expect(await stored(page)).toMatchObject({ originalRevision: 'elsewhere', notes: 'from elsewhere', originalUrl: before.originalUrl });
 });
 
+test('a photo that another device joins meanwhile is not turned, and is loaded again', async ({ page }) => {
+  await page.goto('/');
+  await seed(page);
+  const editor = await openPhoto(page), before = await stored(page);
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto, saveResult } = adapter;
+    const joined = async () => {
+      Object.assign(adapter, { savePhoto, saveResult });
+      await saveResult.call(adapter, 'scan', {}, photo => ({ ...photo, mergedIds: ['x'], otherScans: [{ id: 'x-1', originalUrl: photo.originalUrl, fileName: 'other.png', width: 300, height: 200 }] }));
+    };
+    adapter.savePhoto = async (...args) => { await joined(); return savePhoto.apply(adapter, args); };
+    adapter.saveResult = async (...args) => { if (args[3]) await joined(); return saveResult.apply(adapter, args); };
+  });
+  await rotate(editor, '90° right');
+  await expect(editor.getByRole('alert').filter({ hasText: 'could not be rotated' })).toContainText('latest version');
+  expect(await stored(page)).toMatchObject({ originalUrl: before.originalUrl, originalRevision: before.originalRevision, faceTags: before.faceTags, mergedIds: ['x'] });
+  await expect(editor.getByRole('region', { name: 'Scans', exact: true })).toContainText('other.png');
+  await rotate(editor, '90° right');
+  await expect(editor.getByRole('alert').filter({ hasText: 'could not be rotated' })).toHaveCount(0);
+  expect(await stored(page)).toMatchObject({ mergedIds: ['x'], otherScans: [{ id: 'x-1' }], faceTags: [{ x: 80, y: 90 }] });
+});
+
+test('a portrait that could not be turned along is told', async ({ page }) => {
+  await page.goto('/');
+  await seed(page);
+  await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.saveFamilyTree({ rootId: 'anna', families: [], people: [{ id: 'anna', name: 'Anna', avatarPhotoId: 'scan', avatarCrop: { x: 80, y: 25, zoom: 3 } }] }));
+  const editor = await openPhoto(page), before = await stored(page);
+  await page.evaluate(async () => { (await import('/services/storageService.ts')).storageService.editFamilyTree = async () => { throw new Error('Test failure'); }; });
+  await rotate(editor, '90° right');
+  await expect(editor.getByRole('alert').filter({ hasText: 'portrait' })).toContainText('family tree');
+  expect((await stored(page)).originalRevision).not.toBe(before.originalRevision);
+});
+
 test('a portrait in the family tree keeps showing the same place', async ({ page }) => {
   await page.goto('/');
   await seed(page);

@@ -189,16 +189,26 @@ export class DocumentStore {
     const references = { ...images };
     for (const field of IMAGE_FIELDS) if (images[field]) references[field] = this.reference(images[field]);
     const staged = IMAGE_FIELDS.flatMap(field => references[field] || []);
-    let written: Written;
-    try { written = await this.backend.changeRecord(id, stored => { check(stored); return change(stored!, references); }); }
-    catch (error) {
-      // Only when nothing can point to them: a cloud commit whose answer was lost may have gone through.
-      if (staged.length && typeof (error as { code?: unknown }).code !== 'string') await this.cleanUp(id, staged);
+    // A cloud commit whose answer was lost runs again. By then the record may have these images, which nobody else has.
+    let written: Written, before: ArchiveDocument | undefined, sent = false, again = false;
+    try {
+      written = await this.backend.changeRecord(id, stored => {
+        again = sent;
+        const images = new Set((stored?.pages || []).flatMap(pageImages));
+        if (again && staged.length && staged.every(reference => images.has(reference))) return stored!;
+        check(stored);
+        const after = change(stored!, references);
+        before = stored; sent = true;
+        return after;
+      });
+    } catch (error) {
+      // Only when nothing can point to them: a commit that was sent may have gone through.
+      if (staged.length && !again && typeof (error as { code?: unknown }).code !== 'string') await this.cleanUp(id, staged);
       throw error;
     }
     const known = this.saved.get(id);
     if (known) this.saved.set(id, { document: change(known.document, images), record: change(known.record, references) });
-    await this.cleanUp(id, droppedImages(written));
+    await this.cleanUp(id, droppedImages({ before: before!, after: written.after }));
   }
 
   /** Every stored record, whatever this device has read before. */

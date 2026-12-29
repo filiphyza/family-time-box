@@ -148,7 +148,8 @@ for (const folder of [false, true]) {
     await scan(editor);
     page.once('dialog', dialog => dialog.accept());
     await editor.locator('input[type=file]').setInputFiles({ name: 'new-scan.png', mimeType: 'image/png', buffer: Buffer.from(replacement.split(',')[1], 'base64') });
-    await expect(editor.getByRole('status').filter({ hasText: 'Original replaced' })).toBeVisible();
+    await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
+    await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
     expect((await targetRecord(page)).faceRecognition).toBeUndefined();
     expect((await stored(page)).find(photo => photo.id === 'recognition-source').faceRecognition).toBeTruthy();
   });

@@ -27,6 +27,7 @@ export const rawPhotos = [
     ],
     faceRecognition: { modelId: 'sface', faces: [{ id: 'a', x: 0, y: 0, width: 1, height: 1, confidence: 1, embedding: [0.1, 0.2] }, { id: 'b', x: 0, y: 0, width: 1, height: 1, confidence: 1, embedding: [0.3] }, { id: 'c', x: 0, y: 0, width: 1, height: 1, confidence: 1, embedding: [0.4] }] },
     similarityIndex: { modelId: 'm', preprocessingVersion: 1, originalRevision: 'r', descriptor: { embedding: [1, 2, 3], gray: [], mean: 0, deviation: 0, saturation: 0, aspect: 1 } },
+    duplicateCheck: { version: 1, originalRevision: 'r', copy: { width: 1, height: 1, data: 'AA==' } },
     originalUrl: 'images/p1_original.jpg', thumbnailUrl: 'images/p1_thumbnail.webp',
   },
   {

@@ -11,6 +11,7 @@ describe('archive photos', () => {
     const photo = byId('p1') as Record<string, unknown>;
     expect(photo.faceRecognition).toBeUndefined();
     expect(photo.similarityIndex).toBeUndefined();
+    expect(photo.duplicateCheck).toBeUndefined();
     expect(photo.isRestoring).toBeUndefined();
     expect(photo.detectedFaceCount).toBe(3);
     expect(JSON.stringify(photos)).not.toContain('embedding');

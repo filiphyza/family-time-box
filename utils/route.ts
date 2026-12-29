@@ -19,6 +19,8 @@ export interface Route {
   filters?: FilterIds;
   /** Only the photos of one upload; see uploadId. */
   uploaded?: string;
+  /** Comparing the likely duplicates, over the gallery. */
+  duplicates?: boolean;
 }
 
 const PAGES = ['photos', 'documents', 'tree', 'upload'] as const;
@@ -35,18 +37,21 @@ export const parseRoute = (search: string): Route | null => {
   const named = oneOf(PAGES, params.get('page')), settings = oneOf(TABS, params.get('settings'));
   const year = (name: string) => YEAR.test(params.get(name) || '') ? params.get(name)! : '';
   const filters: FilterIds = { q: params.get('q') || '', people: list('people'), places: list('places'), from: year('from'), to: year('to') };
+  const rescan = params.has('rescan'); // of photos only
   const filtered = Boolean(filters.q || filters.people.length || filters.places.length || filters.from || filters.to);
-  const uploaded = id('uploaded');
-  if (!named && !photo && !series && !document && !person && !settings && !filtered && !uploaded) return null;
+  const uploaded = id('uploaded'), duplicates = params.has('duplicates');
+  if (!named && !photo && !series && !document && !person && !settings && !filtered && !rescan && !uploaded && !duplicates) return null;
 
   const page = photo || series ? 'photos' : document ? 'documents' : person ? 'tree' : named || 'photos';
   const route: Route = { page };
   if (settings) route.settings = settings;
   if (filtered && (page === 'photos' || page === 'documents')) route.filters = filters;
   if (page === 'photos') {
+    if (rescan) route.filters = { ...filters, rescan };
     if (uploaded) route.uploaded = uploaded;
     if (series) route.series = series;
     if (photo) { route.photo = photo; route.mode = params.has('play') ? 'play' : params.has('review') ? 'review' : undefined; }
+    else if (duplicates) route.duplicates = true;
   } else if (page === 'documents') {
     if (document) { route.document = document; route.p = Math.max(1, Math.floor(Number(params.get('p'))) || 1); }
     else if (params.has('add')) route.add = true;
@@ -63,7 +68,7 @@ const encode = (value: string) => encodeURIComponent(value).replace(/%20/g, '+')
 
 /** The query of an address, with its "?". */
 export const formatRoute = (route: Route): string => {
-  const { page, photo, series, document, p, person, edit, mode, add, chart, settings, filters, uploaded } = route;
+  const { page, photo, series, document, p, person, edit, mode, add, chart, settings, filters, uploaded, duplicates } = route;
   const parts: string[] = [];
   const put = (name: string, value?: string) => { if (value) parts.push(`${name}=${encode(value)}`); };
   if (!photo && !series && !document && !person) put('page', page);
@@ -72,17 +77,18 @@ export const formatRoute = (route: Route): string => {
   if (add) parts.push('add');
   if (mode && photo) parts.push(mode);
   else if (edit) parts.push('edit');
+  if (duplicates) parts.push('duplicates');
   if (page === 'tree') put('chart', chart);
   if (page === 'photos') put('uploaded', uploaded);
-  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); }
+  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); if (filters.rescan) parts.push('rescan'); }
   put('settings', settings);
   return `?${parts.join('&')}`;
 };
 
 /** What lies on top of what: Back takes the last one away. The same levels mean only the address changes. */
-export const routeLevels = ({ page, photo, series, document, person, add, settings }: Route): string[] => [
+export const routeLevels = ({ page, photo, series, document, person, add, duplicates, settings }: Route): string[] => [
   page === 'upload' ? 'photos' : page,
   ...(page === 'upload' ? ['upload'] : []), ...(series ? ['series'] : []),
-  ...(photo ? ['photo'] : document ? ['document'] : person ? ['person'] : add ? ['add'] : []),
+  ...(photo ? ['photo'] : document ? ['document'] : person ? ['person'] : add ? ['add'] : duplicates ? ['duplicates'] : []),
   ...(settings ? ['settings'] : []),
 ];

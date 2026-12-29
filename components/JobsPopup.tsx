@@ -3,8 +3,11 @@ import { Sparkles, X } from 'lucide-react';
 import type { Language } from '../types';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
 import type { useBackgroundPhotoSimilarity } from '../hooks/useBackgroundPhotoSimilarity';
+import type { useDuplicateCheck } from '../hooks/useDuplicateCheck';
+import type { usePhotoQueue } from '../hooks/usePhotoQueue';
 import { translations } from '../utils/translations';
 import { photoSuggestionTranslations } from '../utils/photoSuggestionTranslations';
+import { DuplicateCheckSection } from './lazyDialogs';
 
 export interface PhotoSimilarityJob {
   fileName: string;
@@ -27,16 +30,47 @@ export const JobsButton: React.FC<{ language: Language; onClick: () => void; exp
   </button>;
 };
 
+interface QueueSectionProps {
+  language: Language;
+  job: ReturnType<typeof usePhotoQueue>;
+  waitingForArchive: boolean;
+  status: string;
+  texts: { title: string; progress: string; help: string; failed: string; pause: string; resume: string };
+  children?: React.ReactNode;
+}
+
+/** A background job that goes through the photos: how far it is, and a button to pause it. */
+export const QueueSection: React.FC<QueueSectionProps> = ({ language, job, waitingForArchive, status, texts, children }) => {
+  const t = translations[language];
+  return <section aria-label={texts.title} className="space-y-3 rounded-xl border border-slate-700 bg-slate-800/50 p-4 text-xs">
+    <h3 className="text-sm font-semibold text-white">{texts.title}</h3>
+    <p role="status">{status} · {job.completed}/{job.total}</p>
+    <progress aria-label={texts.progress} max={Math.max(1, job.total)} value={job.completed} className="block h-2 w-full accent-amber-600" />
+    {job.currentFileName && <p className="break-all text-slate-400">{job.currentFileName}</p>}
+    <p className="text-slate-400">{texts.help}</p>
+    {job.failed > 0 && <p className="text-amber-200">{t.recognitionFailedPhotos} {job.failed}</p>}
+    {job.error && <p role="alert" className="text-amber-200">{texts.failed}</p>}
+    {job.total > 0 && <div className="flex flex-wrap items-center gap-3">
+      {job.failed > 0 && <button type="button" disabled={waitingForArchive} onClick={job.retry} className="text-amber-200 underline disabled:opacity-50">{t.retryRecognition}</button>}
+      <button type="button" disabled={waitingForArchive} onClick={job.paused ? job.resume : job.pause} className="rounded-lg border border-slate-600 px-3 py-1.5 hover:bg-slate-700 disabled:opacity-50">{job.paused ? texts.resume : texts.pause}</button>
+    </div>}
+    {children}
+  </section>;
+};
+
 interface JobsPopupProps {
   language: Language;
   recognition: ReturnType<typeof useBackgroundFaceRecognition>;
   similarity: PhotoSimilarityJob | null;
   similarityIndexing: ReturnType<typeof useBackgroundPhotoSimilarity>;
+  duplicateCheck: ReturnType<typeof useDuplicateCheck>;
   waitingForArchive: boolean;
+  /** The archive is open, but what the jobs saved in it could not be read. */
+  searchDataMissing: boolean;
   onClose: () => void;
 }
 
-export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, similarity, similarityIndexing, waitingForArchive, onClose }) => {
+export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, similarity, similarityIndexing, duplicateCheck, waitingForArchive, searchDataMissing, onClose }) => {
   const dialog = useRef<HTMLDialogElement>(null);
   const t = translations[language];
   const suggestions = photoSuggestionTranslations[language];
@@ -100,18 +134,9 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
           </div>}
         </>}
       </section>
-      <section aria-label={t.photoSimilarity} className="space-y-3 rounded-xl border border-slate-700 bg-slate-800/50 p-4 text-xs">
-        <h3 className="text-sm font-semibold text-white">{t.photoSimilarity}</h3>
-        <p role="status">{indexingStatus} · {similarityIndexing.completed}/{similarityIndexing.total}</p>
-        <progress aria-label={t.similarityProgress} max={Math.max(1, similarityIndexing.total)} value={similarityIndexing.completed} className="block h-2 w-full accent-amber-600" />
-        {similarityIndexing.currentFileName && <p className="break-all text-slate-400">{similarityIndexing.currentFileName}</p>}
-        <p className="text-slate-400">{t.similarityScanHelp}</p>
-        {similarityIndexing.failed > 0 && <p className="text-amber-200">{t.recognitionFailedPhotos} {similarityIndexing.failed}</p>}
-        {similarityIndexing.error && <p role="alert" className="text-amber-200">{t.similarityScanFailed}</p>}
-        {similarityIndexing.total > 0 && <div className="flex flex-wrap items-center gap-3">
-          {similarityIndexing.failed > 0 && <button type="button" disabled={waitingForArchive} onClick={similarityIndexing.retry} className="text-amber-200 underline disabled:opacity-50">{t.retryRecognition}</button>}
-          <button type="button" disabled={waitingForArchive} onClick={similarityIndexing.paused ? similarityIndexing.resume : similarityIndexing.pause} className="rounded-lg border border-slate-600 px-3 py-1.5 hover:bg-slate-700 disabled:opacity-50">{similarityIndexing.paused ? t.resumeSimilarity : t.pauseSimilarity}</button>
-        </div>}
+      <QueueSection language={language} job={similarityIndexing} waitingForArchive={waitingForArchive} status={indexingStatus} texts={{
+        title: t.photoSimilarity, progress: t.similarityProgress, help: t.similarityScanHelp, failed: t.similarityScanFailed, pause: t.pauseSimilarity, resume: t.resumeSimilarity,
+      }}>
         {similarity && <div className="space-y-3 border-t border-slate-700 pt-3">
           <p className="break-all text-slate-400">{similarity.fileName}</p>
           <p role={similarity.status === 'failed' ? 'alert' : 'status'} className={similarity.status === 'failed' ? 'text-red-200' : 'text-slate-300'}>{similarityStatus}</p>
@@ -121,7 +146,8 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
           </>}
           {Boolean(similarity.skipped) && <p className="text-amber-200">{suggestions.skipped.replace('{count}', String(similarity.skipped))}</p>}
         </div>}
-      </section>
+      </QueueSection>
+      <DuplicateCheckSection language={language} job={duplicateCheck} waitingForArchive={waitingForArchive || searchDataMissing} />
     </div>
   </dialog>;
 };

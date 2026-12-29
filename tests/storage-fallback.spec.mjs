@@ -44,7 +44,7 @@ const saveEverything = page => page.evaluate(async png => {
   const attempt = (name, work) => Promise.resolve().then(work).then(() => { saved.push(name); }, () => {});
   const tree = { rootId: 'a', people: [{ id: 'a', name: 'Anna' }], families: [] };
   await attempt('photo', () => storageService.savePhoto(window.newPhoto('one')));
-  await attempt('original', () => storageService.replaceOriginal(window.newPhoto('one'), window.newPhoto('one').originalUrl));
+  await attempt('scan', () => storageService.addScan(String(storageService.archiveKey()), window.newPhoto('one'), { dataUrl: window.newPhoto('one').originalUrl, fileName: 'better.png' }, null));
   await attempt('deletion', () => storageService.deletePhoto('one'));
   await attempt('result', () => storageService.saveAiResult(String(storageService.archiveKey()), 'one', null, photo => photo));
   await attempt('tree', () => storageService.saveFamilyTree(tree));

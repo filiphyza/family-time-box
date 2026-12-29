@@ -37,7 +37,7 @@ const start = async page => {
         const storage = await service();
         await storage.saveFamilyTree(tree);
         await storage.saveTreeSuggestions({ suggestions });
-        for (const photo of photos) await storage.savePhoto(photo);
+        for (const photo of photos) await storage.adapter.savePhoto(photo, true); // an edit could not put back other pictures
         for (const document of documents) await storage.saveDocument(document);
       },
       async load() { const storage = await service(); this.tree = await storage.loadFamilyTree(); await storage.loadPhotos(); await storage.loadDocuments(); },

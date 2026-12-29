@@ -94,6 +94,8 @@ test('a local archive works: upload, on-device analysis, tree, documents', async
   const jobs = page.locator('#jobs-popup');
   await expect(jobs.getByRole('status').first()).toContainText('1/1', { timeout: 60000 });
   await mediaPipe(jobs.getByRole('status').nth(1).filter({ hasText: '1/1' }));
+  // Duplicates: starts when the other two are done.
+  await expect(jobs.getByRole('region', { name: 'Duplicate photos', exact: true }).getByRole('status')).toContainText('1/1', { timeout: 30000 });
   await page.keyboard.press('Escape');
 
   // Face boxes (MediaPipe): the drawing has no faces, and saying so takes a complete run.

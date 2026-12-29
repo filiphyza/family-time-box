@@ -16,6 +16,7 @@ export default defineConfig({
     storageState: { cookies: [], origins: [{ origin: baseURL, localStorage: [
       { name: 'ancestry-lens-recognition-paused', value: 'true' },
       { name: 'ancestry-lens-similarity-paused', value: 'true' },
+      { name: 'ancestry-lens-duplicates-paused', value: 'true' },
     ] }] },
     channel: process.platform === 'win32' ? 'msedge' : undefined,
   },

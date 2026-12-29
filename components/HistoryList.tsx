@@ -21,10 +21,10 @@ const DATES = new Set(['dateOfPhoto', 'date', 'birthDate', 'deathDate']);
 const PERSON_IDS = new Set(['parentIds', 'childIds', 'rootId', 'personId', 'personIds', 'byPersonId']);
 const FILES = new Set(['originalUrl', 'originalRevision', 'restoredUrl', 'avatarCrop', 'avatarPhotoId']);
 /** Follow from another detail that is shown, or say nothing to a reader. */
-const HIDDEN = new Set(['id', 'originalRevision', 'personIds', 'pages.id', 'series.id', 'status', 'decidedBy', 'decidedAt', 'createdAt', 'by', 'byPersonId', 'kind', 'targetId', 'addedAt']);
+const HIDDEN = new Set(['id', 'originalRevision', 'mergedIds', 'personIds', 'pages.id', 'series.id', 'status', 'decidedBy', 'decidedAt', 'createdAt', 'by', 'byPersonId', 'kind', 'targetId', 'addedAt']);
 const PROVIDERS: Record<string, string> = { gemini: 'Gemini', claude: 'Claude', fal: 'FLUX' };
 
-const describer = (language: Language, directory: PeopleDirectory) => {
+const describer = (language: Language, { directory, photos }: SuggestionTargets) => {
   const h = historyTranslations[language];
   const person = (id: unknown) => { const found = directory.index.byId.get(String(id)); return found ? personLabel(found) : undefined; };
   const show = (field: string, value: unknown): string => {
@@ -34,6 +34,7 @@ const describer = (language: Language, directory: PeopleDirectory) => {
     if (field === 'uploadDate' && typeof value === 'number') return new Date(value).toLocaleDateString(language === 'sk' ? 'sk-SK' : 'en-GB');
     if (DATES.has(field)) return formatPartialDate(String(value), language);
     if (PERSON_IDS.has(field)) return person(value) ?? String(value);
+    if (field === 'separateFrom') { const photo = photos?.find(({ id }) => id === value); return photo ? photo.description || photo.fileName : '…'; } // one of them; a deleted photo has no name any more
     if (field === 'role') return h.roles[value as keyof Words['roles']] ?? String(value);
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
   };
@@ -96,7 +97,7 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
 
 /** Changes, newest first. Without a `target` everything, with a choice of who and what. */
 export const HistoryList: React.FC<Props> = ({ language, targets, owner, target }) => {
-  const words = describer(language, targets.directory), { h, person } = words, t = translations[language];
+  const words = describer(language, targets), { h, person } = words, t = translations[language];
   const [entries, setEntries] = useState<StoredHistoryEntry[]>([]);
   const [state, setState] = useState<'loading' | 'failed' | 'more' | 'done'>('loading');
   const [filter, setFilter] = useState<HistoryFilter>({ target });

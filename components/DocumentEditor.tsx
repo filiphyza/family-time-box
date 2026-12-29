@@ -270,7 +270,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
             </EditorSection>
 
             <EditorSection title={`${d.sectionImage} ${document.pages.indexOf(page) + 1}`}>
-              {can.remove && <RotateButtons language={language} onRotate={turns => { void rotate(turns); }} busy={rotating && rotation.pageId === page.id} failed={rotation?.state === 'failed' && rotation.pageId === page.id} disabled={working || isDeleting} />}
+              {can.remove && <RotateButtons language={language} onRotate={turns => { void rotate(turns); }} busy={rotating && rotation.pageId === page.id} problem={rotation?.state === 'failed' && rotation.pageId === page.id ? t.rotateFailed : undefined} disabled={working || isDeleting} />}
               <button type="button" onClick={() => onRestore(page, { kind: 'document', notes: restoreNotes, presets: restorePresets })} disabled={pageRestoring || removingRestored || rotating}
                 className="flex w-full items-center justify-center gap-2 rounded bg-action px-4 py-3 font-medium text-on-action transition-colors hover:bg-action-hover disabled:cursor-wait disabled:opacity-60">
                 {pageRestoring ? <RotateCcw className="animate-spin" size={18} aria-hidden="true" /> : <Wand2 size={18} aria-hidden="true" />}{pageRestoring ? t.restoring : page.restoredUrl ? d.restoreAgain : d.restore}

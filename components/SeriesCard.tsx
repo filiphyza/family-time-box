@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Images } from 'lucide-react';
+import { Images, ScanLine } from 'lucide-react';
 import type { Language } from '../types';
 import { seriesDates, type PhotoSeries } from '../utils/photoSeries';
 import { hasThumbnail } from '../utils/thumbnails';
@@ -28,7 +28,9 @@ export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, onStart
   const [loaded, setLoaded] = useState(false);
   const { cover, photos, name } = series;
   const dates = seriesDates(photos, language);
-  const label = [name, dates, `${t.seriesPhotos}: ${photos.length}`].filter(Boolean).join(', ');
+  // Like the number and the dates, it is about the photos that the filters show.
+  const needsRescan = isEditing && photos.some(photo => photo.needsRescan);
+  const label = [name, dates, `${t.seriesPhotos}: ${photos.length}`, needsRescan && t.needsRescan].filter(Boolean).join(', ');
   return (
     <AddressLink to={formatRoute({ page: 'photos', series: series.id, edit: isEditing })} data-series={series.id} onOpen={event => onClick(series, event)} aria-label={label} pressed={selected} title={name}
       className={`rk-tile doc-tile group ${selected === true ? 'is-selected' : ''}`} style={{ '--ar': aspect } as React.CSSProperties}>
@@ -49,6 +51,7 @@ export const SeriesCard: React.FC<Props> = ({ series, onClick, selected, onStart
           className={loaded ? 'is-loaded' : ''} />
         <SelectMark selected={selected} onStart={onStartSelecting && (event => onStartSelecting(series, event))} language={language} />
         <span className="rk-badges">
+          {needsRescan && <span title={t.needsRescan} className="inline-flex items-center border border-oxblood bg-paper px-1.5 py-1 text-xs leading-none text-oxblood"><ScanLine size={12} aria-hidden="true" /></span>}
           <span className="inline-flex items-center gap-1 border border-hairline bg-paper px-1.5 py-1 text-xs font-semibold leading-none tabular-nums text-ink"><Images size={12} aria-hidden="true" />{photos.length}</span>
         </span>
       </span>

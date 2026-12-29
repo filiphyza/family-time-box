@@ -47,6 +47,17 @@ describe('new links for every image', () => {
     expect(page.id).toBe('1');
   });
 
+  it('the other scans of a photo get new links, too', async () => {
+    w.add('photos/p/original-scan-1', 'd'); w.add('photos/p/original-scan-1-restored', 'e');
+    const scan = { id: 's1', fileName: 'a.tif', width: 8, height: 6, originalUrl: link('photos/p/original-scan-1', 'd'), restoredUrl: link('photos/p/original-scan-1-restored', 'e') };
+    w.records.get('photos/p').otherScans = [scan];
+    await newImageLinks(w.db, w.bucket, 0);
+    const [renewed] = w.records.get('photos/p').otherScans;
+    expect([scan.originalUrl, scan.restoredUrl].map(w.opens)).toEqual([false, false]);
+    expect([renewed.originalUrl, renewed.restoredUrl].map(w.opens)).toEqual([true, true]);
+    expect(renewed).toMatchObject({ id: 's1', fileName: 'a.tif', width: 8, height: 6 });
+  });
+
   it('an image replaced meanwhile keeps the link it got', async () => {
     w.during.relink = () => { w.files.set('photos/p/thumbnail', { tokens: 'fresh', metageneration: 1, created: NOW }); w.records.get('photos/p').thumbnailUrl = link('photos/p/thumbnail', 'fresh'); };
     await newImageLinks(w.db, w.bucket, 0);
@@ -79,6 +90,12 @@ describe('files that nothing uses', () => {
     expect((await unusedFiles(w.db, w.bucket, NOW)).map(file => file.name).sort()).toEqual(['photos/gone/original', 'photos/p/restored']);
     expect(await removeUnused(w.db, w.bucket, NOW)).toBe(2);
     expect([...w.files.keys()].sort()).toEqual(['documents/d/1_original_x', 'other/file', 'photos/new/original', 'photos/p/original', 'photos/p/thumbnail']);
+  });
+
+  it('the other scans of a photo are used; those that were deleted are not', async () => {
+    for (const name of ['original-scan-1', 'original-scan-1-restored', 'original-scan-2']) w.add(`photos/p/${name}`, 'x', 30);
+    w.records.get('photos/p').otherScans = [{ id: 's1', fileName: 'a.tif', width: 8, height: 6, originalUrl: link('photos/p/original-scan-1', 'x'), restoredUrl: link('photos/p/original-scan-1-restored', 'x') }];
+    expect((await unusedFiles(w.db, w.bucket, NOW)).map(file => file.name)).toEqual(['photos/p/original-scan-2']);
   });
 
   it('nothing is deleted when it would be suspiciously much, or when there are no records', async () => {
