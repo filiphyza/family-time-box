@@ -90,6 +90,22 @@ export const removePhotoPerson = <T extends TaggedPhoto>(photo: T, key: string, 
 };
 
 /**
+ * Removes one face tag, and the person with it: a tag that was wrong must not leave its name on the photo.
+ * The person stays when another tag still marks them, and when only a suggestion of their face is
+ * turned down although the family had named them on the photo before.
+ */
+export const removePhotoFaceTag = <T extends TaggedPhoto>(photo: T, tagId: string, index: PeopleIndex): T => {
+  const removed = (photo.faceTags || []).find(tag => tag.id === tagId);
+  if (!removed) return photo;
+  const faceTags = photo.faceTags.filter(tag => tag !== removed);
+  const { key } = resolveFaceTag(removed, photo, index);
+  // A tag with a shared name that nobody chose a person for may mean this one too.
+  const marked = faceTags.some(tag => [key, nameKey(removed.name)].includes(resolveFaceTag(tag, photo, index).key));
+  const named = removed.aiSuggested && !removed.aiAddedPerson;
+  return { ...(marked || named ? photo : removePhotoPerson(photo, key, index)), faceTags };
+};
+
+/**
  * After the family tree changed, keeps photos pointing at the same people: a renamed person's new
  * name is written, and a name that now belongs to several people gets the id of the one it meant.
  * The returned function gives back the same photo object when nothing changes for it; `needed`

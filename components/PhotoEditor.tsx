@@ -21,9 +21,8 @@ import { faceCenter, mayBePerson, peopleById, rejectFace, rejectRemovedSuggestio
 import { withPhotoDetail } from '../utils/photoDetails';
 import { PhotoMetadataSuggestions } from './PhotoMetadataSuggestions';
 import { JobsButton, type PhotoSimilarityJob } from './JobsPopup';
-import { personNameKey } from '../utils/people';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
-import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoPerson, resolveFaceTag, resolvePhotoPeople, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
+import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoFaceTag, removePhotoPerson, resolveFaceTag, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { PhotoAnalysis } from '../services/captionPrompt';
@@ -310,12 +309,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const removeFaceTag = (id: string) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
-    const removed = (current.faceTags || []).find(tag => tag.id === id);
-    const faceTags = (current.faceTags || []).filter(tag => tag.id !== id);
-    const namesake = removed && resolvePhotoPeople(current, directory.index).some(person => personNameKey(person.name) === personNameKey(removed.name) && person.key !== resolveFaceTag(removed, current, directory.index).key);
-    onUpdate(rejectRemovedSuggestions(current, { ...current, faceTags,
-      ...(removed?.aiSuggested && removed.aiAddedPerson && !namesake && !faceTags.some(tag => personNameKey(tag.name) === personNameKey(removed.name))
-        ? { people: current.people.filter(name => personNameKey(name) !== personNameKey(removed.name)) } : {}),
+    onUpdate(rejectRemovedSuggestions(current, { ...removePhotoFaceTag(current, id, directory.index),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) }));
   };
 
