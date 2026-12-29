@@ -99,15 +99,22 @@ test('a newly tagged face is found on other photos without a reload', async ({ p
   await expect(start(page)).toHaveText('Review(1)');
 });
 
-test('who reviewed no AI suggestions before does not get the new type, others do', async ({ page }) => {
+test('who reviewed no AI suggestions before does not get the new types, others do', async ({ page }) => {
   await seed(page);
-  const count = async leftOut => {
-    await page.evaluate(leftOut => { localStorage.removeItem('ftb-review-left-out-2'); localStorage.setItem('ftb-review-left-out', JSON.stringify(leftOut)); }, leftOut);
+  const count = async (leftOut, key = 'ftb-review-left-out') => {
+    await page.evaluate(({ leftOut, key }) => { for (const old of ['', '-2', '-3']) localStorage.removeItem(`ftb-review-left-out${old}`); localStorage.setItem(key, JSON.stringify(leftOut)); }, { leftOut, key });
     await page.reload();
     return start(page);
   };
   await expect(await count(['ai:dateOfPhoto', 'ai:location', 'ai:person', 'ai:description'])).toHaveText('Review: Unconfirmed details(1)');
   await expect(await count(['family:dateOfPhoto', 'family:location', 'family:person'])).toHaveText('Review: AI suggestions(2)');
+  // From when faces were a type and series were not.
+  const ai = ['ai:dateOfPhoto', 'ai:location', 'ai:person', 'ai:face', 'ai:description'], series = page.getByRole('group', { name: 'Choose what to review', exact: true }).getByRole('checkbox', { name: 'Series', exact: true });
+  for (const [leftOut, on] of [[ai, false], [ai.slice(1), true]]) {
+    await count(leftOut, 'ftb-review-left-out-2');
+    await page.getByRole('button', { name: 'Choose what to review', exact: true }).click();
+    await expect(series).toBeChecked({ checked: on });
+  }
 });
 
 test('on a phone the face, the name and both answers fit', async ({ page }) => {
@@ -230,4 +237,33 @@ test('named people show their face too, next to other things to review', async (
   await expect.poll(() => middle('Peter')).toBe(45);
   await expect.poll(() => middle('Eva')).toBe(75);
   for (const text of ['Jana', '1961', 'Senica']) await expect(row(text).locator('img')).toHaveCount(0); // nobody marked where Jana is
+});
+
+test('a face that nobody in the archive clearly matches is compared within its series', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.evaluate(async ({ MODEL }) => {
+    const { ArchiveFaceMatcher } = await import('/utils/recognizedFaces.ts');
+    const unit = (...values) => { const norm = Math.hypot(...values); return [...values.map(value => value / norm), ...Array(128 - values.length).fill(0)]; };
+    const like = (...parts) => [...parts, Math.sqrt(1 - parts.reduce((sum, part) => sum + part * part, 0))]; // so similar to Anna, Peter, Eva
+    const face = (id, x, look) => ({ id, x, y: 20, width: 20, height: 40, confidence: 0.95, embedding: unit(...look) });
+    const photo = (id, series, faces, more = {}) => ({ id, series: series && { id: series, name: series }, originalUrl: 'x', fileName: id, description: '', dateOfPhoto: '', people: [], tags: [], faceTags: [], uploadDate: 1, isRestoring: false, faceRecognition: { modelId: MODEL, faces }, ...more });
+    const named = (id, series, name, look) => photo(id, series, [face('1', 10, look)], { people: [name], faceTags: [{ id: `${id}-t`, name, x: 20, y: 40 }] });
+    const anna = named('anna', 'trip', 'Anna', [1]), peter = named('peter', 'trip', 'Peter', [0, 1]), eva = named('eva', 'party', 'Eva', [0, 0, 1]);
+    const names = async (subject, others = [anna, peter, eva]) => {
+      const matcher = new ArchiveFaceMatcher(MODEL);
+      await matcher.update([...others, subject], [], () => Promise.resolve(), () => false);
+      return matcher.suggest(subject).map(({ person }) => person.name).join();
+    };
+    const one = (look, more, series = 'trip') => photo('x', series, [face('1', 40, look)], more);
+    return {
+      inSeries: await names(one(like(0.45, 0.2, 0))), noSeries: await names(one(like(0.45, 0.2, 0), {}, null)), otherSeries: await names(one(like(0, 0, 0.45))),
+      tooLow: await names(one(like(0.39, 0, 0))), nearTie: await names(one(like(0.45, 0.36, 0))), lead: await names(one(like(0.47, 0.36, 0))),
+      // Somebody elsewhere in the archive reaches the present limit: the series is not asked, also when that is a near tie.
+      elsewhere: await names(one(like(0.45, 0, 0.6))), tieElsewhere: await names(one(like(0.5, 0, 0.56))),
+      rejected: await names(one(like(0.45, 0, 0), { rejectedFaces: [{ x: 50, y: 40, name: 'Anna' }] })),
+      rejectedElsewhere: await names(one(like(0.45, 0, 0.6), { rejectedFaces: [{ x: 50, y: 40, name: 'Eva' }] })),
+      alreadyTagged: await names(photo('x', 'trip', [face('1', 10, [1]), face('2', 60, like(0.45, 0, 0))], { people: ['Anna'], faceTags: [{ id: 't', name: 'Anna', x: 20, y: 40 }] })),
+      twice: await names(photo('x', 'trip', [face('1', 10, like(0.45, 0, 0)), face('2', 60, like(0.5, 0, 0))])),
+    };
+  }, { MODEL })).toEqual({ inSeries: 'Anna', noSeries: '', otherSeries: '', tooLow: '', nearTie: '', lead: 'Anna', elsewhere: 'Eva', tieElsewhere: '', rejected: '', rejectedElsewhere: 'Anna', alreadyTagged: '', twice: 'Anna' });
 });

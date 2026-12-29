@@ -30,9 +30,9 @@ export const applyBulkEdit = (photo: Photo, edit: BulkEdit): Photo => {
 };
 
 /** The part of a photo a bulk edit touches, kept for undoing it. */
-export type PhotoDetails = Pick<Photo, DetailField | 'unconfirmed' | 'aiMetadata' | 'autoSuggestions' | 'series'>;
-export const photoDetails = ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series }: Photo): PhotoDetails =>
-  ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series });
+export type PhotoDetails = Pick<Photo, DetailField | 'unconfirmed' | 'aiMetadata' | 'autoSuggestions' | 'series' | 'notInSeries' | 'notWith' | 'notFromSeries'>;
+export const photoDetails = ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series, notInSeries, notWith, notFromSeries }: Photo): PhotoDetails =>
+  ({ dateOfPhoto, location, unconfirmed, aiMetadata, autoSuggestions, series, notInSeries, notWith, notFromSeries });
 
 /** Puts back what a bulk edit changed. A date, place or series changed again since then stays. */
 export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDetails): Photo => {
@@ -48,6 +48,21 @@ export const undoBulkEdit = (photo: Photo, before: PhotoDetails, after: PhotoDet
     if (suggestion) next.aiMetadata = { ...next.aiMetadata, [field]: suggestion };
   }
   if (sameValue(photo.series, after.series)) { if (before.series) next.series = before.series; else delete next.series; }
+  // What was declined about series; what somebody else declined since stays.
+  for (const field of ['notInSeries', 'notWith'] as const) {
+    const was = before[field] ?? [], became = after[field] ?? [];
+    if (sameValue(was, became)) continue;
+    const list = (photo[field] ?? []).filter(id => was.includes(id) || !became.includes(id));
+    list.push(...was.filter(id => !became.includes(id) && !list.includes(id)));
+    if (list.length) next[field] = list; else delete next[field];
+  }
+  for (const key of ['date', 'location'] as const) {
+    const was = before.notFromSeries?.[key];
+    if (was === after.notFromSeries?.[key] || photo.notFromSeries?.[key] !== after.notFromSeries?.[key]) continue;
+    const { [key]: _declined, ...rest } = next.notFromSeries ?? {};
+    next.notFromSeries = { ...rest, ...(was === undefined ? {} : { [key]: was }) };
+    if (!Object.keys(next.notFromSeries).length) delete next.notFromSeries;
+  }
   if (!kept && before.autoSuggestions) next.autoSuggestions = before.autoSuggestions;
   return next;
 };

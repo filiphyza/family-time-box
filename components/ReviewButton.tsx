@@ -7,12 +7,13 @@ import { translations } from '../utils/translations';
 import { ALL_REVIEW_TYPES, REVIEW_TYPES, reviewItems, reviewType, type ReviewSource, type ReviewType, type SuggestedFor } from '../utils/photoReview';
 import type { PeopleIndex } from '../utils/personDirectory';
 import type { FaceSuggester } from '../utils/recognizedFaces';
+import type { SeriesSuggester } from '../utils/seriesSuggestions';
 
 const SOURCES: ReviewSource[] = ['relative', 'ai', 'family'];
 const sourceName = (source: ReviewSource, language: Language) => source === 'relative' ? translations[language].fromTheFamily : source === 'ai' ? translations[language].reviewAi : translations[language].reviewUnconfirmed;
 const fieldName = (type: ReviewType, language: Language) => {
   const t = translations[language];
-  return { dateOfPhoto: t.reviewDates, location: t.reviewPlaces, person: t.reviewPeople, face: t.reviewFaces, description: t.reviewDescriptions }[type.split(':')[1] as 'dateOfPhoto'];
+  return { dateOfPhoto: t.reviewDates, location: t.reviewPlaces, person: t.reviewPeople, face: t.reviewFaces, series: t.reviewSeries, description: t.reviewDescriptions }[type.split(':')[1] as 'dateOfPhoto'];
 };
 
 /** Without relatives, their suggestions are no choice. */
@@ -32,6 +33,7 @@ interface ReviewButtonProps {
   index: PeopleIndex;
   recognized: FaceSuggester;
   suggested: SuggestedFor;
+  seriesFor: SeriesSuggester;
   types: readonly ReviewType[];
   onTypesChange: (types: readonly ReviewType[]) => void;
   waiting: number; // photos in the review with these types
@@ -40,7 +42,7 @@ interface ReviewButtonProps {
 }
 
 /** Starts the review; the arrow beside it chooses which kinds of details it goes through. */
-export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, recognized, suggested, types: allChosen, onTypesChange, waiting, onStart, language }) => {
+export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, recognized, suggested, seriesFor, types: allChosen, onTypesChange, waiting, onStart, language }) => {
   const t = translations[language];
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -53,11 +55,11 @@ export const ReviewButton: React.FC<ReviewButtonProps> = ({ photos, index, recog
     const result = new Map<ReviewType | ReviewSource, number>();
     if (!open) return result;
     for (const photo of photos) {
-      const items = reviewItems(photo, index, recognized, suggested);
+      const items = reviewItems(photo, index, recognized, suggested, seriesFor);
       for (const key of new Set([...items.map(reviewType), ...items.map(item => item.source)])) result.set(key, (result.get(key) || 0) + 1);
     }
     return result;
-  }, [open, photos, index, recognized, suggested]);
+  }, [open, photos, index, recognized, suggested, seriesFor]);
 
   const set = (changed: readonly ReviewType[], chosen: boolean) =>
     onTypesChange(ALL_REVIEW_TYPES.filter(type => changed.includes(type) ? chosen : allChosen.includes(type)));

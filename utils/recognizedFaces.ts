@@ -50,6 +50,9 @@ const unit = (embedding: number[]) => {
 };
 // A person less similar than this neither matches nor makes the best match uncertain.
 const RELEVANT = FACE_MATCH_THRESHOLD - FACE_MATCH_MARGIN - 1e-6;
+// Within a series a face may be less similar, as few people are on its photos, but needs a clearer lead. See SERIES_SUGGESTIONS.md.
+const SERIES_THRESHOLD = 0.40, SERIES_MARGIN = 0.10;
+type Candidate = { reference: FaceReference; similarity: number };
 
 /**
  * Compares the untagged faces of the whole archive with the tagged ones. That is a lot of arithmetic, so it runs in
@@ -61,10 +64,17 @@ export class ArchiveFaceMatcher {
   private knownFaces = new Set<number[]>();
   private compared = new WeakMap<number[], { upTo: number; similar: Map<number[], number> }>(); // by the untagged face
   private references = new Map<number[], FaceReference>(); // by the tagged face; those of the last finished update
+  private inSeries = new Map<string, FaceReference[]>(); // the same, by the series of their photo
+  private units = new WeakMap<number[], Float64Array>();
 
   private tree = peopleById([]);
 
   constructor(modelId: string) { this.modelId = modelId; }
+
+  private similarity(one: number[], other: number[]): number {
+    const [a, b] = [one, other].map(embedding => { let vector = this.units.get(embedding); if (!vector) this.units.set(embedding, vector = unit(embedding)); return vector; });
+    return Math.min(1, a.reduce((sum, value, index) => sum + value * b[index], 0));
+  }
 
   private untagged = (photo: Photo): IndexedFace[] => validFaceIndex(photo.faceRecognition, this.modelId)
     ? photo.faceRecognition.faces.filter(face => !(photo.faceTags || []).some(tag => inFace(face, tag))) : [];
@@ -98,6 +108,9 @@ export class ArchiveFaceMatcher {
       }
     }
     this.references = references;
+    this.inSeries = new Map();
+    const seriesOf = new Map(photos.map(photo => [photo.id, photo.series?.id]));
+    for (const reference of references.values()) { const id = seriesOf.get(reference.photoId); if (id) this.inSeries.set(id, [...this.inSeries.get(id) ?? [], reference]); }
     this.tree = peopleById(people);
     return true;
   }
@@ -107,12 +120,15 @@ export class ArchiveFaceMatcher {
     const found: RecognizedFace[] = [];
     if (!this.references.size) return found;
     for (const face of this.untagged(photo)) {
-      const candidates: { reference: FaceReference; similarity: number }[] = [];
+      const may = (reference: FaceReference) => reference.photoId !== photo.id && mayBePerson(photo, face, reference, this.tree);
+      const candidates: Candidate[] = [];
       for (const [embedding, similarity] of this.compared.get(face.embedding)?.similar || []) {
         const reference = this.references.get(embedding);
-        if (reference && reference.photoId !== photo.id && mayBePerson(photo, face, reference, this.tree)) candidates.push({ reference, similarity });
+        if (reference && may(reference)) candidates.push({ reference, similarity });
       }
-      const person = pickFaceMatch(candidates);
+      const clear = candidates.some(({ similarity }) => similarity >= FACE_MATCH_THRESHOLD);
+      const person = clear || !photo.series ? pickFaceMatch(candidates)
+        : pickFaceMatch((this.inSeries.get(photo.series.id) ?? []).filter(may).map(reference => ({ reference, similarity: this.similarity(face.embedding, reference.embedding) })), SERIES_THRESHOLD, SERIES_MARGIN);
       if (person && !(photo.faceTags || []).some(tag => isSamePerson(tag, person))) found.push({ face, person });
     }
     return found.filter(item => !found.some(other => other !== item && isSamePerson(other.person, item.person) &&

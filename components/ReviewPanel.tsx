@@ -9,6 +9,7 @@ import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
 import { AiSuggestionBadge } from './AiSuggestionBadge';
 import { FaceCutout } from './FaceCutout';
 import { FamilySuggestionList } from './lazyDialogs';
+import { SeriesReview, type SeriesAnswers } from './SeriesReview';
 import { UnconfirmedBadge } from './Unconfirmed';
 
 interface ReviewPanelProps {
@@ -19,6 +20,9 @@ interface ReviewPanelProps {
   directory: PeopleDirectory;
   /** Relatives' suggestions; only in the hosted archive. */
   family?: FamilySuggestionsApi;
+  seriesAnswers: SeriesAnswers;
+  /** What was just done, with the way to undo it. */
+  notice?: React.ReactNode;
   language: Language;
   othersLeft: number; // photos still waiting, besides this one
   onConfirm: (item: ReviewItem) => void;
@@ -28,10 +32,10 @@ interface ReviewPanelProps {
 }
 
 /** Review mode: what waits for confirmation on this photo, and the way to the next one. */
-export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting, family, scope, otherItems, directory, language, othersLeft, onConfirm, onReject, onNext, onDone }) => {
+export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting, family, scope, otherItems, directory, seriesAnswers, notice, language, othersLeft, onConfirm, onReject, onNext, onDone }) => {
   const t = translations[language];
-  const items = waiting.filter(item => item.field !== 'suggestion'), suggestions = waiting.flatMap(item => item.field === 'suggestion' ? item.suggestion : []);
-  const describe = (item: Exclude<ReviewItem, { field: 'suggestion' }>) => item.field === 'person' ? { label: t.people, value: directory.label(item.person) }
+  const items = waiting.filter(item => item.field !== 'suggestion' && item.field !== 'series'), offers = waiting.flatMap(item => item.field === 'series' ? item.offer : []), suggestions = waiting.flatMap(item => item.field === 'suggestion' ? item.suggestion : []);
+  const describe = (item: Exclude<ReviewItem, { field: 'suggestion' | 'series' }>) => item.field === 'person' ? { label: t.people, value: directory.label(item.person) }
     : item.field === 'face' ? { label: t.reviewFace, value: directory.label({ key: choiceKey(item.person), name: item.person.name }) }
     : item.field === 'dateOfPhoto' ? { label: t.dateTaken, value: formatPartialDate(photo.dateOfPhoto, language) }
     : item.field === 'location' ? { label: t.location, value: photo.location || '' }
@@ -43,6 +47,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
     </div>
     {scope && <p className="text-xs font-semibold text-ink">{scope}</p>}
     {family && suggestions.length > 0 && <FamilySuggestionList family={family} suggestions={suggestions} language={language} />}
+    {notice}
     {items.length ? <>
       <p className="text-xs text-ink-soft">{t.reviewHelp}</p>
       <ul className="divide-y divide-hairline">
@@ -68,6 +73,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
         })}
       </ul>
     </> : !waiting.length && <p className="text-sm text-ink">{scope ? (othersLeft ? t.reviewChosenDone : t.reviewAllChosenDone) : othersLeft ? t.reviewPhotoDone : t.reviewAllDone}</p>}
+    {offers.map(offer => <SeriesReview key={offer.kind === 'value' ? offer.field : offer.kind} photo={photo} suggestion={offer} answers={seriesAnswers} language={language} />)}
     {otherItems > 0 && <p className="text-xs text-ink-soft">{t.reviewOtherItems}: <span className="tabular-nums">{otherItems}</span></p>}
     {othersLeft > 0 ? <button type="button" onClick={onNext} className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover">
       {waiting.length ? t.reviewSkip : t.reviewNext}<ChevronRight size={16} aria-hidden="true" />
