@@ -119,6 +119,10 @@ export interface Photo {
   
   needsRescan?: boolean; // About the shown scan. False: switched off by hand, so the app does not set it again.
   separateFrom?: string[]; // Ids of photos the family called different ones; written on one photo of the pair.
+  // What the family declined about series, so that it is not suggested again (utils/seriesSuggestions.ts).
+  notInSeries?: string[]; // Ids of series the photo does not belong to.
+  notWith?: string[]; // Ids of photos it does not form a series with; written on one photo of the pair.
+  notFromSeries?: { date?: string; location?: string }; // The date or place of its series that is not this photo's.
   mergedIds?: string[]; // Ids of photos that were joined into this one.
   otherScans?: ScanRef[]; // The shown scan is in originalUrl and restoredUrl.
 
