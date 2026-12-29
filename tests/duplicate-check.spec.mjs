@@ -370,7 +370,7 @@ test.describe('in the cloud', () => {
     return archive({ photos: { one: photo('one', of(scans[0])), two: photo('two', of(scans[1])), broken: photo('broken', of(scans[2])) } });
   };
 
-  /** The archive is open and its search data was read, or could not be: the other job, which is paused, no longer waits for it. */
+  /** The archive is open and its search data was read: the other job, which is paused, no longer waits for it. */
   const searchDataSettled = async page => {
     await openJobs(page);
     await expect(jobs(page).getByRole('region', { name: 'Photo similarity', exact: true }).getByRole('status').first()).toContainText('Similarity scan paused');
@@ -409,7 +409,8 @@ test.describe('in the cloud', () => {
     // When it cannot be read, everything would look unchecked.
     server.deniedLists.push('photoIndexes');
     await page.reload();
-    await searchDataSettled(page);
+    await openJobs(page);
+    await expect(jobs(page).getByRole('alert')).toContainText('could not be loaded');
     await expect(section(page).getByRole('status')).toContainText('Waiting for archive');
     await nothingAsked(page);
   });

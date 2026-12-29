@@ -189,7 +189,8 @@ Face signatures and scene fingerprints used to be stored inside each photo recor
 about 60 KB per photo (roughly 68 MB for the whole archive) before the gallery could appear. They now live in
 `photoIndexes/<photo id>`. The gallery loads only the photo records, and the app fetches the search data in the
 background. A device that has opened the app before keeps that data in its browser and downloads only what has
-changed since its last visit.
+changed since its last visit, 100 records at a time, so that a weak connection can go on where it was cut off. The
+background jobs wait until all of it is there; without it they would do everything again.
 
 To move an archive created before this change, do these steps once, in this order:
 

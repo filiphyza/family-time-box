@@ -67,10 +67,12 @@ interface JobsPopupProps {
   waitingForArchive: boolean;
   /** The archive is open, but what the jobs saved in it could not be read. */
   searchDataMissing: boolean;
+  readingSearchData: boolean;
+  onRetrySearchData: () => void;
   onClose: () => void;
 }
 
-export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, similarity, similarityIndexing, duplicateCheck, waitingForArchive, searchDataMissing, onClose }) => {
+export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, similarity, similarityIndexing, duplicateCheck, waitingForArchive, searchDataMissing, readingSearchData, onRetrySearchData, onClose }) => {
   const dialog = useRef<HTMLDialogElement>(null);
   const t = translations[language];
   const suggestions = photoSuggestionTranslations[language];
@@ -120,6 +122,10 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
       <button type="button" onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sepia-400"><X size={20} aria-hidden="true" /></button>
     </div>
     <div className="space-y-4 p-5">
+      {searchDataMissing && <div role="alert" className="space-y-3 rounded-xl border border-slate-700 bg-slate-800/50 p-4 text-xs text-amber-200">
+        <p>{t.searchDataMissing}</p>
+        <button type="button" disabled={readingSearchData} onClick={onRetrySearchData} className="underline disabled:opacity-50">{t.retrySearchData}</button>
+      </div>}
       <section aria-label={t.backgroundRecognition} className="space-y-3 rounded-xl border border-slate-700 bg-slate-800/50 p-4 text-xs">
         <h3 className="text-sm font-semibold text-white">{t.backgroundRecognition}</h3>
         {recognition.total === 0 && !waitingForArchive ? <p className="text-slate-400">{t.noPhotos}</p> : <>
@@ -147,7 +153,7 @@ export const JobsPopup: React.FC<JobsPopupProps> = ({ language, recognition, sim
           {Boolean(similarity.skipped) && <p className="text-amber-200">{suggestions.skipped.replace('{count}', String(similarity.skipped))}</p>}
         </div>}
       </QueueSection>
-      <DuplicateCheckSection language={language} job={duplicateCheck} waitingForArchive={waitingForArchive || searchDataMissing} />
+      <DuplicateCheckSection language={language} job={duplicateCheck} waitingForArchive={waitingForArchive} />
     </div>
   </dialog>;
 };

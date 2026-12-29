@@ -45,6 +45,7 @@ import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
 import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilarity';
 import { useDuplicateCheck } from './hooks/useDuplicateCheck';
+import { useRetry } from './hooks/useRetry';
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
 import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
@@ -230,7 +231,7 @@ const App: React.FC = () => {
     deletedPhotoIds.current.clear();
     replacingPhotoIds.current.clear();
     setIsLoading(true);
-    setIndexesLoading(false);
+    setIndexesLoading(false); setIndexesMissing(false);
     setPhotoLoadError(false);
     setSaveRefused(false);
     tree.reset();
@@ -324,13 +325,20 @@ const App: React.FC = () => {
     }
   };
 
+  // Which load of the archive still lacks its search data, while nothing is reading it.
+  const indexesWanted = useRef<number | null>(null);
+  const retryIndexes = () => { if (indexesWanted.current !== null && indexesWanted.current === loadVersion.current) void loadPhotoIndexes(loadVersion.current); };
+  const indexesRetry = useRetry(retryIndexes);
   // The gallery is already on screen; merge the search data into it as it arrives.
   const loadPhotoIndexes = async (version: number) => {
+    indexesWanted.current = null;
     setIndexesLoading(true);
-    setIndexesMissing(false);
     try {
       const indexes = await storageService.loadPhotoIndexes();
-      if (version !== loadVersion.current || !indexes?.size) return;
+      if (version !== loadVersion.current) return;
+      setIndexesMissing(false);
+      indexesRetry.reset();
+      if (!indexes?.size) return;
       const merge = (photo: Photo): Photo => {
         const index = indexes.get(photo.id);
         return index && photo.originalUrl === index.originalUrl ? withIndexes(photo, index.indexes) : photo;
@@ -341,7 +349,11 @@ const App: React.FC = () => {
       setSelectedPhoto(current => current ? merge(current) : current);
     } catch (error) {
       console.error('Failed to load photo search data', error);
-      if (version === loadVersion.current) setIndexesMissing(true);
+      if (version === loadVersion.current) {
+        setIndexesMissing(true);
+        indexesWanted.current = version;
+        if (!isPermissionDenied(error)) indexesRetry.later();
+      }
     } finally {
       if (version === loadVersion.current) setIndexesLoading(false);
     }
@@ -1122,7 +1134,8 @@ const App: React.FC = () => {
     return groups.map(group => ({ label: labels[group.key], members: group.members.map(idKey) }));
   }, [familyTree, viewer, t]);
 
-  const jobsAllowed = can.edit && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting; // the slideshow gets the device to itself
+  // Without the search data every photo would look as if no job had been done.
+  const jobsAllowed = can.edit && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && photoMutations === 0 && !presenting; // the slideshow gets the device to itself
   const recognition = useBackgroundFaceRecognition({
     photos,
     enabled: jobsAllowed,
@@ -1143,7 +1156,7 @@ const App: React.FC = () => {
   const finished = (job: { paused: boolean; running: boolean; completed: number; failed: number; total: number }) => job.paused || !job.running && job.completed + job.failed >= job.total;
   const duplicateCheck = useDuplicateCheck({
     photos,
-    enabled: jobsAllowed && !indexesMissing && finished(recognition) && finished(similarityIndexing),
+    enabled: jobsAllowed && finished(recognition) && finished(similarityIndexing),
     archiveKey: renderedArchiveVersion,
     priorityPhotoId: selectedPhoto?.id,
     getCurrentPhoto,
@@ -1206,7 +1219,7 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: can.edit && storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    enabled: can.edit && storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });
@@ -1697,8 +1710,8 @@ const App: React.FC = () => {
             )}
           </div>
       )}
-      {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing} duplicateCheck={duplicateCheck} searchDataMissing={indexesMissing}
-        waitingForArchive={isLoading || indexesLoading || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}
+      {showJobs && <JobsPopup language={language} recognition={recognition} similarity={similarityJob} similarityIndexing={similarityIndexing} duplicateCheck={duplicateCheck} searchDataMissing={indexesMissing} onRetrySearchData={retryIndexes} readingSearchData={indexesLoading}
+        waitingForArchive={isLoading || indexesLoading || indexesMissing || archiveBlocked || photoLoadError} onClose={() => setShowJobs(false)} />}
     </div>
   );
 };
