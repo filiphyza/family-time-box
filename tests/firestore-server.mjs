@@ -3,7 +3,8 @@ const chunk = value => { const text = JSON.stringify(value); return `${text.leng
 const encode = value => value === null ? { nullValue: null } : Array.isArray(value) ? { arrayValue: { values: value.map(encode) } }
   : typeof value === 'object' ? { mapValue: { fields: encodeFields(value) } } : typeof value === 'number' ? Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value }
   : typeof value === 'boolean' ? { booleanValue: value } : { stringValue: value };
-const encodeFields = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [key, encode(value)]));
+// Search data is asked for by the time it was saved, so that one has to be a time for the client as well.
+const encodeFields = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [key, key === 'updatedAt' && typeof value === 'string' ? { timestampValue: value } : encode(value)]));
 const decode = value => value.mapValue ? decodeFields(value.mapValue.fields) : value.arrayValue ? (value.arrayValue.values || []).map(decode)
   : 'nullValue' in value ? null : 'integerValue' in value ? Number(value.integerValue) : Object.values(value)[0];
 const decodeFields = (fields = {}) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
@@ -27,11 +28,18 @@ const archiveOf = data => {
   return archives.get(data);
 };
 
-/** The ids a query asks for: "equal", "in" and "contains", newest first with a limit, and what comes after the last one. */
+/** The ids a query asks for: "equal", "in", "contains" and "later than"; history newest first, search data oldest first or by id, with a limit and what comes after the last one. */
 const matching = ({ where, orderBy = [], startAt, limit }, records) => {
   const filters = (where?.compositeFilter?.filters ?? (where ? [where] : [])).map(({ fieldFilter: { field, op, value } }) => ({ field: field.fieldPath, op, value: decode(value) }));
-  const matches = { EQUAL: (is, value) => is === value, IN: (is, value) => value.includes(is), ARRAY_CONTAINS: (is, value) => is?.includes(value) };
+  const matches = { EQUAL: (is, value) => is === value, IN: (is, value) => value.includes(is), ARRAY_CONTAINS: (is, value) => is?.includes(value), GREATER_THAN: (is, value) => typeof is === 'string' && Date.parse(is) > Date.parse(value) };
   const ids = Object.keys(records).filter(id => filters.every(({ field, op, value }) => matches[op](records[id][field], value)));
+  const [first] = orderBy, most = limit?.value ?? limit;
+  if (first?.field.fieldPath === 'updatedAt' || first?.field.fieldPath === '__name__' && most) {
+    const timed = first.field.fieldPath === 'updatedAt', values = startAt?.values, compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    const order = ([a, x], [b, y]) => (timed ? Date.parse(a) - Date.parse(b) : 0) || compare(x, y), place = id => [records[id].updatedAt, id];
+    const after = values && [timed ? decode(values[0]) : '', values.at(-1).referenceValue.split('/').at(-1)];
+    return ids.sort((a, b) => order(place(a), place(b))).filter(id => !after || order(place(id), after) > 0).slice(0, most);
+  }
   if (!orderBy.some(({ field }) => field.fieldPath === 'at')) return ids;
   const key = id => [records[id].at, id], later = ([a, x], [b, y]) => a - b || (x < y ? -1 : x > y ? 1 : 0);
   const [at, last] = startAt?.values ?? [], from = at && [decode(at), last.referenceValue.split('/').at(-1)];
@@ -43,13 +51,14 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
  * `role` and `personId`: the member record of whoever signs in, unless `data` has one; without a `role` there is none.
  * `deniedLists`: collections nobody may list. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
+ * `listed`: gets the name of a collection and the ids a list of it returns, and says whether the connection is cut instead of answering.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
  * every request. `links`: the sign-in links that were sent, as { email, returnTo }, and `openLink(link)` the address it opens; each works once. `files`: the names of the stored images, and `contents` what is in them, as { type, body } by name; without one it is a pixel. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
+  const server = { online: true, denied: false, deniedLists: [], listed: null, links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
   server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
@@ -77,9 +86,8 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       if (removed) { delete records[id]; archive.deleted.add(removed); }
       if (!update) continue;
       const next = decodeFields(update.fields);
-      if (!updateMask) { records[id] = next; continue; }
-      const record = structuredClone(records[id] || {});
-      for (const path of updateMask.fieldPaths) {
+      const record = updateMask ? structuredClone(records[id] || {}) : next;
+      for (const path of updateMask?.fieldPaths ?? []) {
         const [field, key] = path.split('.');
         const [target, from, name] = key ? [record[field] ||= {}, next[field] || {}, key] : [record, next, field];
         if (name in from) target[name] = from[name]; else delete target[name];
@@ -147,6 +155,11 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       if (lose) return route.abort();
       return error ? json({ error }, error.code) : json({ writeResults: results(list, stamp(archive.count)), commitTime: stamp(archive.count) });
     }
+    if (url.pathname.endsWith(':runAggregationQuery')) {
+      const { structuredQuery, aggregations } = request.postDataJSON().structuredAggregationQuery, [, project] = decodeURIComponent(url.pathname).match(/projects\/([^/]+)/);
+      const count = matching(structuredQuery, data[project]?.[structuredQuery.from[0].collectionId] || {}).length;
+      return json([{ result: { aggregateFields: { [aggregations[0].alias]: { integerValue: String(count) } } }, readTime: stamp(archive.count + 1) }]);
+    }
     if (request.postData()) server.sent.push(`${decodeURIComponent(url.search)} ${decodeURIComponent(request.postData().replaceAll('+', ' '))}`);
     const writing = writes && url.pathname.includes('/Write/');
     if (!writing && !url.pathname.includes('/Listen/')) return route.abort();
@@ -173,7 +186,9 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
         if (server.deniedLists.includes(collection)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 7, message: 'Denied' } } }); channel.wake(); continue; }
         const asked = addTarget.query?.structuredQuery;
-        const names = collection ? matching(asked, records[collection] || {}).map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
+        const ids = collection && matching(asked, records[collection] || {});
+        if (ids && server.listed?.(collection, ids)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 14, message: 'Cut' } } }); channel.wake(); continue; }
+        const names = collection ? ids.map(id => `${database}/documents/${collection}/${id}`) : addTarget.documents.documents;
         // The client ignores what is not newer than "it was not there", so a record made later has to be.
         // A client that asks again keeps what it had, unless it hears that it is gone.
         if (collection) names.push(...[...archive.deleted].filter(name => name.startsWith(`${database}/documents/${collection}/`) && !records[collection]?.[name.split('/').at(-1)]));

@@ -15,7 +15,7 @@ import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFi
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore, type Transaction,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, limit, orderBy, startAfter, type QueryConstraint, type QueryDocumentSnapshot, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore, type Transaction,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
@@ -583,6 +583,19 @@ const firestoreFor = (app: FirebaseApp): Firestore => {
 // Index records read from the server again on each visit despite the cache: a margin for clock
 // differences between writers, since server timestamps are not strictly ordered by commit.
 const INDEX_SYNC_MARGIN_MS = 10 * 60 * 1000;
+// So many are asked for at once, a few megabytes. A weak connection may never get all of them in one go.
+const INDEX_PAGE = 100;
+/**
+ * Up to when this device has all changes, in ms. The newest record in the cache does not tell: one that this device
+ * wrote or read by itself is newer than those that a cut off read left out. Without a mark, 0: all are read once.
+ */
+const indexesReadUntil = (db: Firestore) => {
+  const key = `ancestry-lens-search-data-${db.app.options.projectId}`;
+  return {
+    get: (): number => { try { return Number(localStorage.getItem(key)) || 0; } catch { return 0; } },
+    set: (time: number): void => { try { localStorage.setItem(key, String(time)); } catch { /* read again next time */ } },
+  };
+};
 
 class CloudStorageAdapter implements StorageAdapter {
   private reader?: string; // who the tree was loaded for; another tab can sign someone else in
@@ -750,34 +763,47 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
+  /** Passes on what the server has, in parts, and starts after `last`. */
+  private async readIndexPages(filters: QueryConstraint[], onPage: (docs: QueryDocumentSnapshot[]) => void, last?: QueryDocumentSnapshot): Promise<void> {
+    for (;;) {
+      const { docs } = await getDocsFromServer(query(collection(this.db, PHOTO_INDEX_COLLECTION), ...filters, ...(last ? [startAfter(last)] : []), limit(INDEX_PAGE)));
+      onPage(docs);
+      if (docs.length < INDEX_PAGE) return;
+      last = docs[docs.length - 1];
+    }
+  }
+
+  /** What arrived before reading all records by id was cut off, for the next attempt on this page. */
+  private indexesById: { records: Map<string, Record<string, any>>; last?: QueryDocumentSnapshot } | null = null;
+
   /**
-   * Every index record, read from the on-device cache first; from the server only the records
-   * changed since the newest one in the cache. If the cache is missing records (cleared, another
-   * device, first visit), all of them come from the server.
+   * Every index record, read from the on-device cache first; from the server only the records changed since the
+   * last visit, oldest first: when that is cut off, the next attempt goes on after those that arrived.
+   * If records are still missing (the cache lost some, or they carry no time), all of them come from the server.
    */
   async loadPhotoIndexes(): Promise<Map<string, PhotoIndexes>> {
     if (!this.initialized) return new Map();
     const indexes = collection(this.db, PHOTO_INDEX_COLLECTION);
     const records = new Map<string, Record<string, any>>();
-    let newest = 0;
-    try {
-      for (const snapshot of (await getDocsFromCache(indexes)).docs) {
-        const data = snapshot.data();
-        records.set(snapshot.id, data);
-        if (data.updatedAt instanceof Timestamp) newest = Math.max(newest, data.updatedAt.toMillis());
-      }
-    } catch { /* no cache in this browser */ }
-    let complete = false;
-    if (records.size && newest) {
-      const changed = await getDocsFromServer(query(indexes, where('updatedAt', '>', Timestamp.fromMillis(newest - INDEX_SYNC_MARGIN_MS))));
-      for (const snapshot of changed.docs) records.set(snapshot.id, snapshot.data());
-      // Records deleted elsewhere may linger in the cache (harmless: their photos are gone), so
-      // only fewer records than the server has means the cache missed some.
-      complete = records.size >= (await getCountFromServer(indexes)).data().count;
-    }
-    if (!complete) {
-      records.clear();
-      for (const snapshot of (await getDocsFromServer(indexes)).docs) records.set(snapshot.id, snapshot.data());
+    try { for (const snapshot of (await getDocsFromCache(indexes)).docs) records.set(snapshot.id, snapshot.data()); }
+    catch { /* no cache in this browser */ }
+    const readUntil = indexesReadUntil(this.db), known = records.size ? readUntil.get() : 0;
+    await this.readIndexPages([where('updatedAt', '>', Timestamp.fromMillis(Math.max(0, known - INDEX_SYNC_MARGIN_MS))), orderBy('updatedAt')],
+      docs => {
+        for (const snapshot of docs) records.set(snapshot.id, snapshot.data());
+        const last = docs[docs.length - 1]?.data().updatedAt;
+        if (last instanceof Timestamp) readUntil.set(last.toMillis());
+      });
+    // Records deleted elsewhere may linger in the cache (harmless: their photos are gone), so
+    // only fewer records than the server has means that some are missing.
+    if (records.size < (await getCountFromServer(indexes)).data().count) {
+      const all = this.indexesById ?? (this.indexesById = { records: new Map() } as NonNullable<typeof this.indexesById>);
+      await this.readIndexPages([orderBy(documentId())], docs => {
+        for (const snapshot of docs) all.records.set(snapshot.id, snapshot.data());
+        all.last = docs[docs.length - 1] ?? all.last;
+      }, all.last);
+      this.indexesById = null;
+      return new Map([...all.records].map(([id, data]) => [id, indexesOf(data)]));
     }
     return new Map([...records].map(([id, data]) => [id, indexesOf(data)]));
   }
