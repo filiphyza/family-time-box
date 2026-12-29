@@ -18,7 +18,7 @@ const many = count => {
 };
 const load = page => page.evaluate(async () => {
   const { storageService } = await import('/services/storageService.ts');
-  return storageService.loadPhotoIndexes().then(found => found.size, error => String(error.code));
+  return storageService.loadPhotoIndexes().then(found => found.size, () => 'failed');
 });
 
 test('no job starts when the saved results cannot be read, and all go on once they can', async ({ page }) => {
@@ -66,7 +66,7 @@ test('results come in parts, and what has arrived is not asked for again, also a
   const asked = [];
   let cutAt = 2;
   server.listed = (collection, ids) => { if (collection !== 'photoIndexes') return false; asked.push(ids); return asked.length >= cutAt; };
-  expect(await load(page)).toBe('unavailable');
+  expect(await load(page)).toBe('failed');
   expect(asked[0]).toHaveLength(100);
   await page.reload();
   await page.locator('.rk-gallery img').first().waitFor();
@@ -88,7 +88,7 @@ test('results without a time are found as well, also in parts', async ({ page })
   const asked = [];
   let cut = true;
   server.listed = (collection, ids) => { if (collection !== 'photoIndexes' || !ids.length) return false; asked.push(ids.length); return cut && asked.length >= 2; };
-  expect(await load(page)).toBe('unavailable');
+  expect(await load(page)).toBe('failed');
   cut = false; asked.length = 0;
   expect(await load(page)).toBe(130);
   expect(asked).toEqual([30]);
@@ -103,7 +103,7 @@ test('a new record on a device that has only a part of the changes does not hide
   Object.values(records.photoIndexes).forEach((record, index) => { record.faceRecognition = { modelId: 'later', faces: [] }; record.updatedAt = at(1e6 + index * 60); });
   let asked = 0;
   server.listed = collection => collection === 'photoIndexes' && ++asked >= 2;
-  expect(await load(page)).toBe('unavailable');
+  expect(await load(page)).toBe('failed');
   server.listed = null;
   const later = await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');

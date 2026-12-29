@@ -160,6 +160,13 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       const count = matching(structuredQuery, data[project]?.[structuredQuery.from[0].collectionId] || {}).length;
       return json([{ result: { aggregateFields: { [aggregations[0].alias]: { integerValue: String(count) } } }, readTime: stamp(archive.count + 1) }]);
     }
+    if (url.pathname.endsWith(':runQuery')) {
+      const { structuredQuery } = request.postDataJSON(), [, database] = decodeURIComponent(url.pathname).match(/(projects\/.+)\/documents:/), collection = structuredQuery.from[0].collectionId;
+      if (server.deniedLists.includes(collection)) return json([{ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } }], 403);
+      const ids = matching(structuredQuery, data[database.split('/')[1]]?.[collection] || {}), readTime = stamp(archive.count + 1);
+      if (server.listed?.(collection, ids)) return route.abort();
+      return json(ids.length ? ids.map(id => ({ document: document(`${database}/documents/${collection}/${id}`), readTime })) : [{ readTime }]);
+    }
     if (request.postData()) server.sent.push(`${decodeURIComponent(url.search)} ${decodeURIComponent(request.postData().replaceAll('+', ' '))}`);
     const writing = writes && url.pathname.includes('/Write/');
     if (!writing && !url.pathname.includes('/Listen/')) return route.abort();

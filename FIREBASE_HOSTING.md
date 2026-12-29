@@ -192,6 +192,10 @@ background. A device that has opened the app before keeps that data in its brows
 changed since its last visit, 100 records at a time, so that a weak connection can go on where it was cut off. The
 background jobs wait until all of it is there; without it they would do everything again.
 
+This data does not go through the Firestore client that reads everything else (`services/searchData.ts`). That client goes
+through its whole cache for every question. With tens of megabytes in it, a phone took longer than the 10 seconds after
+which the client reports that the server cannot be reached.
+
 To move an archive created before this change, do these steps once, in this order:
 
 1. Deploy the new rules and functions. Without the new rules the app cannot read `photoIndexes`. The old analysis

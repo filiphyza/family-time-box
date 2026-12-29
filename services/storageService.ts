@@ -14,10 +14,11 @@ import { parseTree, treeRecords, type TreeChange, type TreePart, type TreeWritte
 import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser, isPermissionDenied, signedInUser } from './firebaseApp';
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
-  collection, query, where, getDocs, getDocsFromCache, getDocsFromServer, getCountFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, limit, orderBy, startAfter, type QueryConstraint, type QueryDocumentSnapshot, writeBatch, deleteField, runTransaction, serverTimestamp, Timestamp, type Firestore, type Transaction,
+  collection, query, where, getDocs, getDocsFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, type Firestore, type Transaction,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
+import type { SearchDataProgress } from './searchData';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
 import { decideFamilySuggestion, readFamilySuggestion, readFamilySuggestions, sendFamilySuggestion, withdrawFamilySuggestion, type FamilySuggestionStore } from './familySuggestionStorage';
 import { permissionsOf, type Member } from '../utils/roles';
@@ -558,16 +559,15 @@ class FileSystemAdapter implements StorageAdapter {
 
 // --- Cloud (Firebase) Adapter ---
 
-// One Firestore instance per app, with a persistent on-device cache: search data that has not
-// changed since the last visit is read from the device instead of downloaded again. Browsers
-// without IndexedDB (or a private window) fall back to an in-memory cache.
+// One Firestore instance per app, with a persistent on-device cache, which also keeps changes that are
+// not sent yet. Browsers without IndexedDB (or a private window) fall back to an in-memory cache.
 const firestores = new WeakMap<FirebaseApp, Firestore>();
 const firestoreFor = (app: FirebaseApp): Firestore => {
   let db = firestores.get(app);
   if (!db) {
     try {
       db = initializeFirestore(app, {
-        // Unlimited: a cache trimmed by size would silently miss search data (see loadPhotoIndexes).
+        // Unlimited: it is never busy with making room. The search data is not in here (see searchData.ts).
         localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: CACHE_SIZE_UNLIMITED }),
       });
     } catch (error) {
@@ -578,23 +578,6 @@ const firestoreFor = (app: FirebaseApp): Firestore => {
     firestores.set(app, db);
   }
   return db;
-};
-
-// Index records read from the server again on each visit despite the cache: a margin for clock
-// differences between writers, since server timestamps are not strictly ordered by commit.
-const INDEX_SYNC_MARGIN_MS = 10 * 60 * 1000;
-// So many are asked for at once, a few megabytes. A weak connection may never get all of them in one go.
-const INDEX_PAGE = 100;
-/**
- * Up to when this device has all changes, in ms. The newest record in the cache does not tell: one that this device
- * wrote or read by itself is newer than those that a cut off read left out. Without a mark, 0: all are read once.
- */
-const indexesReadUntil = (db: Firestore) => {
-  const key = `ancestry-lens-search-data-${db.app.options.projectId}`;
-  return {
-    get: (): number => { try { return Number(localStorage.getItem(key)) || 0; } catch { return 0; } },
-    set: (time: number): void => { try { localStorage.setItem(key, String(time)); } catch { /* read again next time */ } },
-  };
 };
 
 class CloudStorageAdapter implements StorageAdapter {
@@ -763,49 +746,11 @@ class CloudStorageAdapter implements StorageAdapter {
     }
   }
 
-  /** Passes on what the server has, in parts, and starts after `last`. */
-  private async readIndexPages(filters: QueryConstraint[], onPage: (docs: QueryDocumentSnapshot[]) => void, last?: QueryDocumentSnapshot): Promise<void> {
-    for (;;) {
-      const { docs } = await getDocsFromServer(query(collection(this.db, PHOTO_INDEX_COLLECTION), ...filters, ...(last ? [startAfter(last)] : []), limit(INDEX_PAGE)));
-      onPage(docs);
-      if (docs.length < INDEX_PAGE) return;
-      last = docs[docs.length - 1];
-    }
-  }
-
-  /** What arrived before reading all records by id was cut off, for the next attempt on this page. */
-  private indexesById: { records: Map<string, Record<string, any>>; last?: QueryDocumentSnapshot } | null = null;
-
-  /**
-   * Every index record, read from the on-device cache first; from the server only the records changed since the
-   * last visit, oldest first: when that is cut off, the next attempt goes on after those that arrived.
-   * If records are still missing (the cache lost some, or they carry no time), all of them come from the server.
-   */
+  private searchDataProgress: SearchDataProgress = { records: new Map() };
   async loadPhotoIndexes(): Promise<Map<string, PhotoIndexes>> {
     if (!this.initialized) return new Map();
-    const indexes = collection(this.db, PHOTO_INDEX_COLLECTION);
-    const records = new Map<string, Record<string, any>>();
-    try { for (const snapshot of (await getDocsFromCache(indexes)).docs) records.set(snapshot.id, snapshot.data()); }
-    catch { /* no cache in this browser */ }
-    const readUntil = indexesReadUntil(this.db), known = records.size ? readUntil.get() : 0;
-    await this.readIndexPages([where('updatedAt', '>', Timestamp.fromMillis(Math.max(0, known - INDEX_SYNC_MARGIN_MS))), orderBy('updatedAt')],
-      docs => {
-        for (const snapshot of docs) records.set(snapshot.id, snapshot.data());
-        const last = docs[docs.length - 1]?.data().updatedAt;
-        if (last instanceof Timestamp) readUntil.set(last.toMillis());
-      });
-    // Records deleted elsewhere may linger in the cache (harmless: their photos are gone), so
-    // only fewer records than the server has means that some are missing.
-    if (records.size < (await getCountFromServer(indexes)).data().count) {
-      const all = this.indexesById ?? (this.indexesById = { records: new Map() } as NonNullable<typeof this.indexesById>);
-      await this.readIndexPages([orderBy(documentId())], docs => {
-        for (const snapshot of docs) all.records.set(snapshot.id, snapshot.data());
-        all.last = docs[docs.length - 1] ?? all.last;
-      }, all.last);
-      this.indexesById = null;
-      return new Map([...all.records].map(([id, data]) => [id, indexesOf(data)]));
-    }
-    return new Map([...records].map(([id, data]) => [id, indexesOf(data)]));
+    const { loadSearchData } = await import('./searchData');
+    return loadSearchData(this.db.app, this.searchDataProgress);
   }
 
   async loadPhoto(known: Photo): Promise<Photo | null> {
