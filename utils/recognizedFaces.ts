@@ -65,16 +65,11 @@ export class ArchiveFaceMatcher {
   private compared = new WeakMap<number[], { upTo: number; similar: Map<number[], number> }>(); // by the untagged face
   private references = new Map<number[], FaceReference>(); // by the tagged face; those of the last finished update
   private inSeries = new Map<string, FaceReference[]>(); // the same, by the series of their photo
-  private units = new WeakMap<number[], Float64Array>();
+  private near = new WeakMap<number[], Map<number[], number>>(); // by the untagged face: how similar those of its series are, however little
 
   private tree = peopleById([]);
 
   constructor(modelId: string) { this.modelId = modelId; }
-
-  private similarity(one: number[], other: number[]): number {
-    const [a, b] = [one, other].map(embedding => { let vector = this.units.get(embedding); if (!vector) this.units.set(embedding, vector = unit(embedding)); return vector; });
-    return Math.min(1, a.reduce((sum, value, index) => sum + value * b[index], 0));
-  }
 
   private untagged = (photo: Photo): IndexedFace[] => validFaceIndex(photo.faceRecognition, this.modelId)
     ? photo.faceRecognition.faces.filter(face => !(photo.faceTags || []).some(tag => inFace(face, tag))) : [];
@@ -107,10 +102,24 @@ export class ArchiveFaceMatcher {
         sliceEnd = performance.now() + 8;
       }
     }
+    const inSeries = new Map<string, FaceReference[]>(), seriesOf = new Map(photos.map(photo => [photo.id, photo.series?.id])), vectors = new Map(this.known.map(({ embedding, vector }) => [embedding, vector]));
+    for (const reference of references.values()) { const id = seriesOf.get(reference.photoId); if (id) inSeries.set(id, [...inSeries.get(id) ?? [], reference]); }
+    for (const photo of photos) {
+      const others = photo.series && inSeries.get(photo.series.id);
+      if (others) for (const { embedding } of this.untagged(photo)) {
+        const near = this.near.get(embedding) ?? new Map<number[], number>(), missing = others.filter(other => !near.has(other.embedding));
+        const vector = missing.length ? unit(embedding) : null;
+        if (vector) for (const other of missing) near.set(other.embedding, Math.min(1, vectors.get(other.embedding)!.reduce((sum, value, index) => sum + value * vector[index], 0)));
+        this.near.set(embedding, near);
+      }
+      if (performance.now() > sliceEnd) {
+        await pause();
+        if (stopped()) return false;
+        sliceEnd = performance.now() + 8;
+      }
+    }
     this.references = references;
-    this.inSeries = new Map();
-    const seriesOf = new Map(photos.map(photo => [photo.id, photo.series?.id]));
-    for (const reference of references.values()) { const id = seriesOf.get(reference.photoId); if (id) this.inSeries.set(id, [...this.inSeries.get(id) ?? [], reference]); }
+    this.inSeries = inSeries;
     this.tree = peopleById(people);
     return true;
   }
@@ -127,8 +136,11 @@ export class ArchiveFaceMatcher {
         if (reference && may(reference)) candidates.push({ reference, similarity });
       }
       const clear = candidates.some(({ similarity }) => similarity >= FACE_MATCH_THRESHOLD);
-      const person = clear || !photo.series ? pickFaceMatch(candidates)
-        : pickFaceMatch((this.inSeries.get(photo.series.id) ?? []).filter(may).map(reference => ({ reference, similarity: this.similarity(face.embedding, reference.embedding) })), SERIES_THRESHOLD, SERIES_MARGIN);
+      const near = clear || !photo.series ? undefined : this.near.get(face.embedding);
+      const person = near ? pickFaceMatch((this.inSeries.get(photo.series!.id) ?? []).flatMap(reference => {
+        const similarity = near.get(reference.embedding);
+        return similarity === undefined || !may(reference) ? [] : [{ reference, similarity }];
+      }), SERIES_THRESHOLD, SERIES_MARGIN) : pickFaceMatch(candidates);
       if (person && !(photo.faceTags || []).some(tag => isSamePerson(tag, person))) found.push({ face, person });
     }
     return found.filter(item => !found.some(other => other !== item && isSamePerson(other.person, item.person) &&
