@@ -93,13 +93,14 @@ jobs:
           if-no-files-found: ignore
 
   browser:
-    name: Browser tests (${{ matrix.shard }}/4)
+    name: Browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        # With four, the longest one came up to the time limit, and a deploy was skipped although all tests had passed.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -110,7 +111,7 @@ jobs:
       # The runner image has Chrome, so Chromium's system libraries are there. --with-deps would only
       # add fonts, and a slow package mirror then holds up the deploy (4 minutes in one run).
       - run: npx playwright install --only-shell chromium
-      - run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list,html --trace=retain-on-failure
+      - run: npx playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=list,html --trace=retain-on-failure
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
