@@ -16,6 +16,6 @@ export const SelectMark: React.FC<Props> = ({ selected, onStart, language }) => 
   if (selected === undefined && !onStart) return null;
   return <span aria-hidden="true" className="rk-check" title={selected === undefined ? translations[language].select : undefined}
     onClick={selected === undefined ? event => { event.preventDefault(); event.stopPropagation(); onStart!(event); } : undefined}>
-    {selected === true ? <Check size={16} strokeWidth={3} /> : selected === 'mixed' && <span className="h-0.5 w-3 bg-ink" />}
+    {selected === true ? <Check size={9} strokeWidth={4} /> : selected === 'mixed' && <span className="h-[1.5px] w-1.5 bg-ink" />}
   </span>;
 };

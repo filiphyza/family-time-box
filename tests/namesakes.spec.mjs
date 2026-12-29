@@ -301,3 +301,40 @@ test('captions use each namesake\'s own wording, without years', async ({ page }
     taggedPeople: [{ name: 'Anna Nová' }, { name: 'Grandpa Jozef' }, { name: 'Jozef Hyža' }],
   });
 });
+
+test('removing a face tag takes the person off the photo, unless something else still names them', async ({ page }) => {
+  const anna = (id, more = {}) => ({ id, name: 'Anna Nová', personId: 'anna', x: 30, y: 30, ...more });
+  await seed(page, { photos: [
+    { id: 'tagged', people: ['Anna Nová', 'Eva'], personIds: ['anna'], taggedAt: { 'id:anna': 5, 'name:eva': 6 }, unconfirmed: { people: [{ name: 'Anna Nová', personId: 'anna' }] }, faceTags: [anna('one')] },
+    { id: 'twice', people: ['Anna Nová'], personIds: ['anna'], faceTags: [anna('one'), anna('two', { x: 70 })] },
+    // The family named Anna; the app only suggested where her face is.
+    { id: 'listed', people: ['Anna Nová'], personIds: ['anna'], faceTags: [anna('one', { aiSuggested: true })] },
+    PHOTOS[2],
+  ] });
+  const remove = async (id, label) => {
+    const editor = await openPhoto(page, id);
+    await editor.getByRole('button', { name: `Show name: ${label}`, exact: true }).first().click();
+    await editor.getByRole('button', { name: `Remove face tag: ${label}`, exact: true }).first().click();
+    await expect.poll(async () => (await stored(page)).photos[id].faceTags.length).toBe(id === 'both-photo' || id === 'twice' ? 1 : 0);
+    const photo = (await stored(page)).photos[id];
+    const removable = await editor.getByRole('button', { name: /^Remove person: / }).evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label').replace('Remove person: ', '')));
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    return { photo, removable };
+  };
+
+  const tagged = await remove('tagged', 'Anna Nová (? - ?)');
+  expect(tagged.removable).toEqual(['Eva']);
+  expect(tagged.photo).toMatchObject({ people: ['Eva'], personIds: [], taggedAt: { 'name:eva': 6 }, unconfirmed: { people: [] } });
+  expect(tagged.photo.taggedAt).not.toHaveProperty('id:anna');
+
+  const twice = await remove('twice', 'Anna Nová (? - ?)');
+  expect(twice.photo).toMatchObject({ people: ['Anna Nová'], personIds: ['anna'] });
+  const listed = await remove('listed', 'Anna Nová (? - ?)');
+  expect(listed.photo).toMatchObject({ people: ['Anna Nová'], personIds: ['anna'] });
+
+  // Two people share the name: only the one whose tag was removed goes.
+  const both = await remove('both-photo', 'Jozef Hyža (1890 - 1962)');
+  expect(both.photo).toMatchObject({ people: ['Jozef Hyža', 'Anna Nová'], personIds: ['young'], faceTags: [{ id: 'tag-both-young' }] });
+  expect(both.removable).toEqual(['Jozef Hyža (1960 - ?)', 'Anna Nová (? - ?)']);
+});
