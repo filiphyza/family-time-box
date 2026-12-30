@@ -30,8 +30,9 @@ test('JPEG with EXIF only, XMP only and IPTC only', () => {
     .toEqual({ ...texts, author: 'Eva Vzorová', pixels });
 });
 
-test('IPTC without a character set: UTF-8 when it is valid, otherwise Central European', () => {
-  expect(readFileMetadata(jpeg({ iptc: iptc([2, 5, 'Žatva'], [2, 120, cp1250('Žatva, ťažká, naša, ľan')]) }))).toMatchObject({ title: 'Žatva', comment: 'Žatva, ťažká, naša, ľan' });
+test('IPTC without a character set: UTF-8 when all of it is valid, otherwise Central European', () => {
+  expect(readFileMetadata(jpeg({ iptc: iptc([2, 5, 'Žatva'], [2, 120, 'ťažká']) }))).toMatchObject({ title: 'Žatva', comment: 'ťažká' });
+  expect(readFileMetadata(jpeg({ iptc: iptc([2, 5, cp1250('Žatva')], [2, 120, cp1250('ťažká, naša, ľan')], [2, 25, 'voz']) }))).toMatchObject({ title: 'Žatva', comment: 'ťažká, naša, ľan', keywords: ['voz'] });
   // Declared UTF-8 that was cut inside a letter keeps its other letters.
   expect(readFileMetadata(jpeg({ iptc: iptc(IPTC_UTF8, [2, 120, Buffer.from('Žatva á').subarray(0, -1)]) })).comment).toBe('Žatva \uFFFD');
 });
@@ -48,9 +49,27 @@ test("Windows' texts win over XMP, XMP over IPTC, and those over the EXIF descri
   expect(comment({ exif: exif({ 0x9c9c: windowsText('') }) })).toBe('Poznámka');
 });
 
-test('a title that Windows also wrote as the description is not a comment', () => {
-  const file = jpeg({ exif: tiff({ main: { 0x010e: ascii(TITLE), 0x9c9b: windowsText(TITLE) } }), xmp: xmp(xmpList('dc:title', 'Alt', TITLE) + xmpList('dc:description', 'Alt', TITLE)) });
-  expect(readFileMetadata(file)).toEqual({ title: TITLE, keywords: [], pixels: { width: 60, height: 40 } });
+test('a comment equal to the title stays; only an EXIF description that repeats the title is none', () => {
+  const same = 'Na lyžiach 1975', both = xmp(xmpList('dc:title', 'Alt', same) + xmpList('dc:description', 'Alt', same));
+  const read = main => readFileMetadata(jpeg({ exif: tiff({ main }), xmp: both }));
+  expect(read({ 0x010e: ascii('OLYMPUS DIGITAL CAMERA') })).toMatchObject({ title: same, comment: same });
+  expect(read({})).toMatchObject({ title: same, comment: same });
+  expect(readFileMetadata(tiff({ main: { 0x010e: ascii(TITLE), 0x9c9b: windowsText(TITLE) } }))).toEqual({ title: TITLE, keywords: [] });
+});
+
+test('long texts and many keywords are cut to what a record can hold', () => {
+  const many = 40_000, limit = 32_768;
+  const long = readFileMetadata(tiff({ main: { 0x9c9b: windowsText('ž'.repeat(many)), 0x9c9c: windowsText(`a${'😀'.repeat(many)}`), 0x9c9d: windowsText('x'.repeat(limit)), 0x0131: ascii('y'.repeat(many)) } }));
+  expect([long.title.length, long.author.length, long.software.length]).toEqual([limit, limit, limit]);
+  expect(long.comment === `a${'😀'.repeat(limit / 2 - 1)}`).toBe(true); // no half of a pair at the end
+  const words = readFileMetadata(jpeg({ exif: tiff({ main: { 0x9c9e: windowsText(Array.from({ length: 499 }, (_, index) => `w${index}`).join(';')) } }), iptc: iptc([2, 25, 'a'], [2, 25, 'b'], [2, 25, 'c']) })).keywords;
+  expect(words).toHaveLength(500);
+  expect(words.at(-1)).toBe('a');
+  expect(readFileMetadata(tiff({ main: { 0x9c9e: windowsText(`${'a'.repeat(30_000)};${'b'.repeat(30_000)};c`) } })).keywords.map(word => word.length)).toEqual([30_000, limit - 30_000]);
+  // A large packet is still read, and a text's limit counts bytes, whatever the type of its values.
+  expect(readFileMetadata(tiff({ main: { 700: raw(Buffer.concat([packet, Buffer.alloc(1_000_000, 32)])) } }))).toEqual(texts);
+  const wide = Buffer.alloc(5_000_000, 97);
+  expect(readFileMetadata(tiff({ main: { 0x0131: [4, wide.length / 4, () => wide] } }))).toEqual({ keywords: [] });
 });
 
 test('a UserComment in UTF-16 in either byte order, whatever its first letter', () => {
@@ -125,16 +144,13 @@ test('the EXIF block keeps its own bytes and where each value stands', () => {
 });
 
 const full = () => ({ exif: tiff({ main: { ...windows, ...camera, 0x011a: rational([300, 1]) }, exif: { 0x9003: ascii('2004:07:23 18:05:09') }, gps: { 1: ascii('N'), 2: rational([48, 1], [0, 1], [0, 1]) } }), xmp: packet, iptc: iptc([2, 5, TITLE]) });
-const quick = (bytes, read = readFileMetadata) => {
-  const start = performance.now(), result = read(bytes);
-  expect(performance.now() - start).toBeLessThan(1000);
-  return result;
-};
+/** For everything a test reads: slow input takes minutes, a busy machine does not. */
+const inTime = (run, limit = 10_000) => { const start = performance.now(); run(); expect(performance.now() - start).toBeLessThan(limit); };
 
 test('a file cut anywhere is read as far as it goes', () => {
   const { exif, ...rest } = full();
   for (const file of [tiff({ main: { ...windows, 700: raw(rest.xmp), 33723: raw(rest.iptc) }, exif: {}, gps: {} }), jpeg(full()), png(full()), webp(full())]) {
-    for (let end = 0; end < file.length; end += 64) expect(Array.isArray(quick(file.subarray(0, end)).keywords)).toBe(true);
+    inTime(() => { for (let end = 0; end < file.length; end += 64) expect(Array.isArray(readFileMetadata(file.subarray(0, end)).keywords)).toBe(true); });
   }
   const cut = jpeg({ exif, xmp: rest.xmp });
   expect(readFileMetadata(cut.subarray(0, exif.length + 40))).toMatchObject(texts);
@@ -143,30 +159,36 @@ test('a file cut anywhere is read as far as it goes', () => {
 
 test('offsets and counts beyond the end are left out, whatever stands there', () => {
   const file = full().exif;
-  for (let at = 4; at + 4 <= file.length; at += 2) for (const value of [0xffffffff, file.length - 1]) {
-    const broken = Buffer.from(file);
-    broken.writeUInt32LE(value, at);
-    expect(Array.isArray(quick(broken).keywords)).toBe(true);
-  }
+  inTime(() => {
+    for (let at = 4; at + 4 <= file.length; at += 2) for (const value of [0xffffffff, file.length - 1]) {
+      const broken = Buffer.from(file);
+      broken.writeUInt32LE(value, at);
+      expect(Array.isArray(readFileMetadata(broken).keywords)).toBe(true);
+    }
+  });
   const far = tiff({ main: { 0x9c9b: [1, 0xfffffff0, () => Buffer.alloc(8)], 0x9c9c: windowsText('Zostane') } });
   expect(readFileMetadata(far)).toEqual({ comment: 'Zostane', keywords: [] });
 });
 
 test('directories that point to themselves or to each other end', () => {
   const self = tiff({ main: { 0x8769: long(8), 0x8825: long(8), 0x9c9b: windowsText('Kruh') }, next: 8 });
-  expect(quick(self)).toEqual({ title: 'Kruh', keywords: [] });
-  const { exif, gps, next } = quick(self, readExif);
+  expect(readFileMetadata(self)).toEqual({ title: 'Kruh', keywords: [] });
+  const { exif, gps, next } = readExif(self);
   expect([exif, gps, next]).toEqual([undefined, undefined, 0]);
-  expect(quick(tiff({ main: { 0x9c9b: windowsText('Kruh') }, exif: { 0x8769: long(8) } }))).toEqual({ title: 'Kruh', keywords: [] });
+  expect(readFileMetadata(tiff({ main: { 0x9c9b: windowsText('Kruh') }, exif: { 0x8769: long(8) } }))).toEqual({ title: 'Kruh', keywords: [] });
 });
 
 test('long nonsense texts do not take long', () => {
   const many = 1_000_000;
-  for (const text of ['<'.repeat(many), '<!--'.repeat(many / 4), '<a '.repeat(many / 3), `<${'a'.repeat(many)}>`, `<a ${'b'.repeat(many)}>`, `<a ${'='.repeat(many)}>`, `<a ${'b="'.repeat(many / 3)}>`, '<a>'.repeat(many / 3), '&'.repeat(many), `<a${' '.repeat(many)}`]) {
-    quick(xmp(`<dc:title>${text}`).toString(), readXmp);
-    quick(xmp(text).toString(), readXmp);
-  }
-  quick(tiff({ main: { 0x9c9c: raw(Buffer.concat([Buffer.alloc(many * 2), Buffer.from('a\0')]), 1), 0x9c9e: windowsText(';'.repeat(many)), 33723: raw(Buffer.from('\x1c\x02\x19\0\0'.repeat(many / 2))) } }));
+  inTime(() => {
+    for (const text of ['<'.repeat(many), '<!--'.repeat(many / 4), '<a '.repeat(many / 3), `<${'a'.repeat(many)}>`, `<a ${'b'.repeat(many)}>`, `<a ${'='.repeat(many)}>`, `<a ${'b="'.repeat(many / 3)}>`, '<a>'.repeat(many / 3), '&'.repeat(many), `<a${' '.repeat(many)}`]) {
+      readXmp(xmp(`<dc:title>${text}`).toString());
+      readXmp(xmp(text).toString());
+    }
+    readFileMetadata(tiff({ main: { 0x9c9c: raw(Buffer.concat([Buffer.alloc(many * 2), Buffer.from('a\0')]), 1), 0x9c9e: windowsText(';'.repeat(many)) } }));
+  });
+  // Every value alone is no UTF-8.
+  for (const value of ['\xff', '']) inTime(() => readFileMetadata(tiff({ main: { 33723: raw(Buffer.from(`\x1c\x02\x19\0${String.fromCharCode(value.length)}${value}`.repeat(690_000), 'latin1')) } })), 3000);
 });
 
 test('the browser reads the same as Node', async ({ page }) => {

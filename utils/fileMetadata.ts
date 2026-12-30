@@ -1,4 +1,4 @@
-import { entryBytes, entryNumber, readExif, undeclaredText, userCommentText, utf16Text, utf8Text, type ExifBlock, type ExifEntry } from './exif';
+import { entryBytes, entryNumber, readExif, undeclaredText, undeclaredTexts, userCommentText, utf16Text, utf8Text, type ExifBlock, type ExifEntry } from './exif';
 import { readXmp } from './xmp';
 
 /**
@@ -23,8 +23,12 @@ interface Parts {
   dpi?: FileMetadata['dpi'];
 }
 
-// Longer "texts" are damage, or offsets into the pixels of a scan.
-const LONGEST_TEXT = 1 << 22;
+// Longer parts are damage, or offsets into the pixels of a scan.
+const MOST_BYTES = 1 << 22;
+// The texts are stored in a cloud record, which holds at most 1 MB.
+const MOST_LETTERS = 32_768, MOST_KEYWORDS = 500;
+/** The start of a text, without half of a surrogate pair at its end. */
+const cut = (text: string, limit = MOST_LETTERS) => text.length <= limit ? text : text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(limit - 1)) ? limit - 1 : limit).trimEnd();
 const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0', PHOTOSHOP_HEADER = 'Photoshop 3.0\0', EXIF_HEADER = 'Exif\0\0', PNG_XMP = 'XML:com.adobe.xmp\0';
 
 const startsWith = (bytes: Uint8Array, text: string, at = 0) => {
@@ -40,12 +44,12 @@ const resolution = (x = 0, y = x, toInch = 1) => {
   const perInch = (value: number) => Math.round(value * toInch * 100) / 100;
   return x > 0 && y > 0 ? { x: perInch(x), y: perInch(y) } : undefined;
 };
-const xmpOf = (bytes: Uint8Array) => bytes.length <= LONGEST_TEXT ? readXmp(utf8Text(bytes)) : undefined;
+const xmpOf = (bytes: Uint8Array) => bytes.length <= MOST_BYTES ? readXmp(utf8Text(bytes)) : undefined;
 const exifOf = (bytes: Uint8Array) => readExif(startsWith(bytes, EXIF_HEADER) ? bytes.subarray(EXIF_HEADER.length) : bytes);
 
 const TITLE = 5, KEYWORD = 25, AUTHOR = 80, CAPTION = 120;
 const readIptc = (bytes: Uint8Array) => {
-  const found = new Map<number, Uint8Array[]>([TITLE, KEYWORD, AUTHOR, CAPTION].map(dataset => [dataset, []]));
+  const found: Array<{ dataset: number; value: Uint8Array }> = [], counts = new Map([TITLE, KEYWORD, AUTHOR, CAPTION].map(dataset => [dataset, 0]));
   let utf8 = false;
   for (let at = 0; at + 5 <= bytes.length && bytes[at] === 0x1c;) {
     const record = bytes[at + 1], dataset = bytes[at + 2];
@@ -61,9 +65,13 @@ const readIptc = (bytes: Uint8Array) => {
     const value = bytes.subarray(at, at + length);
     at += length;
     if (record === 1 && dataset === 90) utf8 = startsWith(value, '\x1b%G');
-    if (record === 2) found.get(dataset)?.push(value);
+    const count = counts.get(dataset);
+    if (record !== 2 || !length || count === undefined || count >= MOST_KEYWORDS) continue;
+    counts.set(dataset, count + 1);
+    found.push({ dataset, value });
   }
-  return new Map([...found].map(([dataset, values]) => [dataset, values.map(utf8 ? utf8Text : undeclaredText)]));
+  const values = found.map(({ value }) => value), texts = utf8 ? values.map(utf8Text) : undeclaredTexts(values);
+  return new Map([...counts.keys()].map(dataset => [dataset, texts.filter((_, index) => found[index].dataset === dataset)]));
 };
 
 /** The IPTC part of Photoshop's resources. */
@@ -82,7 +90,7 @@ const readTiff = (bytes: Uint8Array): Parts => {
   const part = (tag: number) => { const entry = exif.main.get(tag); return entry && entryBytes(exif, entry); };
   const xmp = part(700), iptc = part(33723);
   return {
-    exif, xmp: xmp && xmpOf(xmp), iptc: iptc && iptc.length <= LONGEST_TEXT ? readIptc(iptc) : undefined,
+    exif, xmp: xmp && xmpOf(xmp), iptc: iptc && iptc.length <= MOST_BYTES ? readIptc(iptc) : undefined,
     pixels: size(entryNumber(exif, exif.main.get(0x0100)), entryNumber(exif, exif.main.get(0x0101))),
   };
 };
@@ -150,22 +158,41 @@ const takenAt = (text = '') => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(taken) && !taken.startsWith('0000') ? taken : undefined;
 };
 
+/** Each keyword once, as many as a record can hold. */
+const limitKeywords = (words: string[]) => {
+  const kept = new Set<string>();
+  let left = MOST_LETTERS;
+  for (const word of words) {
+    if (kept.size >= MOST_KEYWORDS || !left) break;
+    const text = cut(word.trim(), left);
+    if (!text || kept.has(text)) continue;
+    kept.add(text);
+    left -= text.length;
+  }
+  return [...kept];
+};
+
 const describe = ({ exif, xmp, iptc, pixels, dpi }: Parts): FileMetadata => {
   // What follows the first zero is left over from an older, longer text.
-  const text = (entry: ExifEntry | undefined, decode: (bytes: Uint8Array) => string) =>
-    exif && entry && entry.count <= LONGEST_TEXT ? decode(entryBytes(exif, entry)).split('\0', 1)[0].trim() || undefined : undefined;
-  const windows = (tag: number) => text(exif?.main.get(tag), bytes => utf16Text(bytes));
+  const whole = (entry: ExifEntry | undefined, decode: (bytes: Uint8Array) => string) => {
+    const bytes = exif && entry && entryBytes(exif, entry);
+    return bytes && bytes.length <= MOST_BYTES ? decode(bytes).split('\0', 1)[0].trim() || undefined : undefined;
+  };
+  const text = (...source: Parameters<typeof whole>) => { const value = whole(...source); return value && cut(value); };
+  const utf16 = (bytes: Uint8Array) => utf16Text(bytes);
+  const windows = (tag: number) => text(exif?.main.get(tag), utf16);
   const plain = (tag: number, directory = exif?.main) => text(directory?.get(tag), undeclaredText);
   const number = (tag: number, directory = exif?.main, index = 0) => exif ? entryNumber(exif, directory?.get(tag), index) : undefined;
-  const listed = (name: string) => xmp?.get(name)?.join('; ');
-  const record = (dataset: number) => iptc?.get(dataset)?.filter(Boolean).join('; ') || undefined;
+  const joined = (values?: string[]) => cut(values?.filter(Boolean).join('; ') ?? '') || undefined;
+  const listed = (name: string) => joined(xmp?.get(name));
+  const record = (dataset: number) => joined(iptc?.get(dataset));
 
   const title = windows(0x9c9b) ?? listed('dc:title') ?? record(TITLE);
-  // Windows and other programs also write the title where a comment may stand.
-  const comment = windows(0x9c9c) ?? [
-    listed('exif:UserComment'), listed('dc:description'), record(CAPTION), text(exif?.exif?.get(0x9286), bytes => userCommentText(bytes)), plain(0x010e),
-  ].find(value => value && value !== title);
-  const keywords = [...windows(0x9c9e)?.split(';') ?? [], ...xmp?.get('dc:subject') ?? [], ...iptc?.get(KEYWORD) ?? []].map(word => word.trim()).filter(Boolean);
+  const description = plain(0x010e);
+  const comment = windows(0x9c9c) ?? listed('exif:UserComment') ?? listed('dc:description') ?? record(CAPTION)
+    ?? text(exif?.exif?.get(0x9286), bytes => userCommentText(bytes))
+    ?? (description === title ? undefined : description); // Windows writes the title there, too
+  const keywords = [...whole(exif?.main.get(0x9c9e), utf16)?.split(';') ?? [], ...xmp?.get('dc:subject') ?? [], ...iptc?.get(KEYWORD) ?? []];
 
   const make = plain(0x010f), model = plain(0x0110);
   const degrees = (tag: number, positive: string, negative: string, limit: number) => {
@@ -187,7 +214,7 @@ const describe = ({ exif, xmp, iptc, pixels, dpi }: Parts): FileMetadata => {
     pixels, dpi: (unit === 2 || unit === 3 ? resolution(number(0x011a), number(0x011b), unit === 3 ? 2.54 : 1) : undefined) ?? dpi,
   };
   // Without empty fields, which the cloud database refuses.
-  return { ...Object.fromEntries(Object.entries(found).filter(([, value]) => value !== undefined)), keywords: [...new Set(keywords)] };
+  return { ...Object.fromEntries(Object.entries(found).filter(([, value]) => value !== undefined)), keywords: limitKeywords(keywords) };
 };
 
 /** Never throws; a file that cannot be read gives no texts and no keywords. */

@@ -69,12 +69,15 @@ const clean = (text: string) => {
   while (end && text.charCodeAt(end - 1) === 0) end--;
   return text.slice(0, end).trim();
 };
-export const utf8Text = (bytes: Uint8Array) => clean(new TextDecoder('utf-8').decode(bytes));
-/** Text that does not say its character set: UTF-8 when it is valid, otherwise Central European Windows. */
-export const undeclaredText = (bytes: Uint8Array) => {
-  try { return clean(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
-  catch { return clean(new TextDecoder('windows-1250').decode(bytes)); }
+// Kept, as a file may hold very many short texts.
+const utf8 = new TextDecoder('utf-8'), strictUtf8 = new TextDecoder('utf-8', { fatal: true }), centralEuropean = new TextDecoder('windows-1250');
+export const utf8Text = (bytes: Uint8Array) => clean(utf8.decode(bytes));
+/** Texts that do not say their character set: UTF-8 when all are valid, otherwise Central European Windows. */
+export const undeclaredTexts = (texts: Uint8Array[]) => {
+  try { return texts.map(bytes => clean(strictUtf8.decode(bytes))); }
+  catch { return texts.map(bytes => clean(centralEuropean.decode(bytes))); }
 };
+export const undeclaredText = (bytes: Uint8Array) => undeclaredTexts([bytes])[0];
 export const utf16Text = (bytes: Uint8Array, bigEndian = false) => {
   const marked = bytes[0] === 0xfe && bytes[1] === 0xff ? true : bytes[0] === 0xff && bytes[1] === 0xfe ? false : bigEndian;
   return clean(new TextDecoder(marked ? 'utf-16be' : 'utf-16le').decode(bytes));
