@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArchivePhoto, type ArchivePhoto } from '../src/archive';
 import { confirmedValue, photoDetail, searchPhotos } from '../src/queries';
-import { planFaceName, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY, type TreeSuggestionInput } from '../src/suggestions';
+import { planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY, type TreeSuggestionInput } from '../src/suggestions';
 import type { FamilyTreeSuggestions } from '../../types';
 import { applyTreeSuggestion, applyTreeSuggestions, describeTreeSuggestion, projectTree, suggestionBranch, treeSuggestionProblem, validateTreeSuggestions, withNeeds } from '../../utils/treeSuggestions';
 import { emptyTreeSuggestions } from '../../utils/treeSuggestions';
@@ -59,6 +59,18 @@ describe('photo detail suggestions', () => {
     expect(() => planPhotoDetails(photo('p3'), {}, known)).toThrow(/at least one/);
   });
 
+  it('leaves alone what the photo\'s file suggests until the family decided', () => {
+    const fromFile = { ...photo('p3'), location: 'Vzorovo', aiMetadata: { location: { value: 'Vzorovo', sourcePhotoIds: [], suggestedBy: 'file' } } };
+    expect(() => planPhotoDetails(fromFile, { location: 'Senica' }, known)).toThrow(/file itself suggests a place \("Vzorovo"\).*confirm or dismiss/);
+    expect(() => planPhotoDetails(fromFile, { location: 'Senica', date: '1975' }, known)).toThrow(/file itself/);
+    expect(planPhotoDetails(fromFile, { date: '1975' }, known).changed).toEqual(['date']);
+    expect(() => planMarkUnconfirmed(fromFile, tree, { location: true })).toThrow(/waiting for the family/);
+    expect(() => planWithdrawFromPhoto(fromFile, { field: 'location' })).toThrow(/leave it to the family/);
+    // Dismissed, or replaced by the family: the old suggestion no longer counts.
+    expect(planPhotoDetails({ ...fromFile, location: '' }, { location: 'Senica' }, known).changed).toEqual(['place']);
+    expect(() => planPhotoDetails({ ...fromFile, location: 'Skalica' }, { location: 'Senica' }, known)).toThrow(/the family entered/);
+  });
+
   it('withdraws only Claude\'s own pending values', () => {
     const suggested = applyPatch(photo('p3'), planPhotoDetails(photo('p3'), { date: '1975' }, known).patch);
     // The only entry: the whole aiMetadata map goes, so nothing is left behind.
@@ -95,6 +107,12 @@ describe('face name suggestions', () => {
     expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová', x: 40.5, y: 31 })).toThrow(/Another tag/);
     expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová', faceId: 'zzz' })).toThrow(/No detected face/);
     expect(() => planFaceName(photo('p1'), tree, { person: 'Eva Hyžová' })).toThrow(/faceId/);
+  });
+
+  it('names no face while the name in the photo\'s file still waits for the app', () => {
+    const waiting = { ...photo('p3'), autoSuggestions: { faces: false, metadata: false, file: true } };
+    expect(() => planFaceName(waiting, tree, { person: 'palo', faceId: 'd' })).toThrow(/file itself names somebody/);
+    expect(planFaceName({ ...waiting, autoSuggestions: { ...waiting.autoSuggestions, file: false } }, tree, { person: 'palo', faceId: 'd' }).tag.name).toBe('Pavol Hyža');
   });
 
   it('keeps the name when the photo already lists the person', () => {

@@ -583,6 +583,25 @@ test('notes are joined in the cloud without entering the photo record', async ({
   expect(await notes()).toEqual({ a: 'Album 3\n\nAttic', a1: 'Attic', a2: 'Attic', a3: 'Album 3' });
 });
 
+for (const refused of [false, true]) test(`cloud: a scan added while the file details could not be loaded ${refused ? 'is stored without its own' : 'keeps its own, and replaces none'}`, async ({ page }) => {
+  const { server, records } = await open(page, 'cloud', { a: pair().a }), old = { 'a-legacy-v1': { fileName: 'a.tif', back: 'To Eva' } };
+  const warnings = [];
+  page.on('console', message => { if (message.type() === 'warning' && message.text().includes('file details')) warnings.push(message.text()); });
+  records.photoFiles = { a: { scans: structuredClone(old) } };
+  server.deniedLists.push('photoFiles');
+  if (refused) server.deniedRecords.push('photoFiles');
+  const added = await page.evaluate(async match => {
+    await storage.loadPhotos();
+    const { originalRevision, fileDetails } = await storage.addScan(archiveKey, shown('a'), { dataUrl: picture('better'), fileName: 'better.jpg', details: { fileName: 'better.tif', title: 'Lake' } }, match);
+    return { originalRevision, fileDetails };
+  }, SAME);
+  expect(records.photos.a).toMatchObject({ fileName: 'better.jpg', originalRevision: added.originalRevision, otherScans: [{ id: 'a-legacy-v1' }] });
+  const own = { [added.originalRevision]: { fileName: 'better.tif', title: 'Lake' } };
+  expect(added.fileDetails).toEqual(refused ? undefined : own);
+  expect(records.photoFiles.a.scans).toEqual({ ...old, ...(refused ? {} : own) });
+  expect(warnings).toHaveLength(refused ? 2 : 1); // the first one is about the list
+});
+
 test('cloud: a failure between the photo and its notes loses no notes, and none are there twice', async ({ page }) => {
   const { server } = await open(page, 'cloud', Object.assign({}, ...['', 1, 2, 3].map(n => pair(n, { notes: 'Album 3' }, { notes: 'Attic' }))));
   const interrupted = (n, step, when, choices = {}) => page.evaluate(({ n, step, when, choices, match }) => { failOnce(step, when); return outcome(() => storage.joinPhotos(archiveKey, shown(`a${n}`), shown(`b${n}`), match, { fields: choices, faces: {} }, async () => {})); }, { n, step, when, choices, match: SAME });

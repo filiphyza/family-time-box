@@ -19,7 +19,8 @@ It writes the same fields the app writes:
 
 - `faceRecognition` and `similarityIndex`, in the photo's record in `photoIndexes` (see "Search data in its own
   collection" in `FIREBASE_HOSTING.md`)
-- for automatic suggestions: `faceTags`, `people`, `dateOfPhoto`, `location`, `aiMetadata`, `autoSuggestions`
+- for automatic suggestions: `faceTags`, `people`, `dateOfPhoto`, `location`, `aiMetadata`, `autoSuggestions`.
+  Faces are left alone while the name in the photo's file waits for the app (`autoSuggestions.file`)
 
 If the original cannot be read or analysed, it records `serverAnalysis` (the error and the number of attempts).
 After 3 failed attempts on the same original, it leaves the photo to the app.

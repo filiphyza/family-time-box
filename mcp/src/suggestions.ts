@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions } from '../../types';
+import { FROM_FILE } from '../../utils/fileSource';
 import { isPartialDate } from '../../utils/partialDates';
 import { normalizePersonName, personLabel, personNameKey } from '../../utils/people';
 import { idKey, isUnconfirmedPerson, nameKey, setUnconfirmedPerson } from '../../utils/personDirectory';
@@ -11,7 +12,7 @@ import { fold, isSuggestedValue, personResolver, type SuggestableField } from '.
  * Planning for suggestion writes. Each function looks at the current record and returns only the
  * fields to change, or throws a message for Claude. The rules mirror the app:
  * - A suggestion only fills an empty field or replaces another unconfirmed suggestion; it never
- *   touches anything the family entered or confirmed.
+ *   touches anything the family entered or confirmed, nor what the photo's own file says.
  * - Suggested photo values are flagged exactly like the app's own AI suggestions, so the app shows
  *   them in violet with a Confirm button. Tree suggestions wait in their own queue.
  */
@@ -65,6 +66,9 @@ export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
       throw new Error(`This photo already has a ${FIELD_LABEL[field]} the family entered ("${current.slice(0, 80)}"). Suggestions never replace it; mention your idea to the user instead.`);
     }
     if (current === value) continue;
+    if (current && photo.aiMetadata?.[field]?.suggestedBy === FROM_FILE) {
+      throw new Error(`The photo's file itself suggests a ${FIELD_LABEL[field]} ("${current.slice(0, 80)}"). The family has to confirm or dismiss it in the app first; mention your idea to the user instead.`);
+    }
     patch[field] = value;
     patch[`aiMetadata.${field}`] = { value, sourcePhotoIds: sources, suggestedBy: SUGGESTED_BY, ...(reason ? { reason } : {}) };
     changed.push(FIELD_LABEL[field]);
@@ -131,6 +135,7 @@ const insideBox = (tag: Pick<FaceTag, 'x' | 'y'>, face: { x: number; y: number; 
   tag.x >= face.x && tag.x <= face.x + face.width && tag.y >= face.y && tag.y <= face.y + face.height;
 
 export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: FaceInput): { patch: PhotoPatch; tag: FaceTag } => {
+  if (photo.autoSuggestions?.file) throw new Error('The photo\'s file itself names somebody, and the app has not suggested that name yet. It does so when an editor opens the archive; look at the photo again after that.');
   const resolver = personResolver(tree);
   const treePerson = resolver.find(input.person);
   const name = treePerson?.name || normalizePersonName(input.person);

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { ascii, loadSource, tiff, windowsText } from './metadata-files.mjs';
+import { ascii, loadSource, raw, tiff, windowsText } from './metadata-files.mjs';
 
 const { parseCommentDate, parsePhotoCommentDate } = await loadSource('utils/photoCommentDates.ts');
 const { detailsOfShownScan, keywordParts, namesNotOnPhoto, shownScanId, suggestionsFromFile, toFileDetails } = await loadSource('utils/fileDetails.ts');
@@ -209,6 +209,18 @@ test('the same text as a Windows comment is somebody\'s own', () => {
 
 test('an image description without a clear date leaves the date to the camera', () => {
   expect(suggested({ comment: 'Model 2026', commentSource: 'ImageDescription', taken: '2001-05-06T07:08:09' })).toMatchObject({ dateOfPhoto: '2001-05-06', aiMetadata: { dateOfPhoto: fromFile('2001-05-06') } });
+});
+
+// Windows writes the title of a TIFF into the image description as well.
+for (const [what, texts, expected] of [
+  ['alone', {}, { dateOfPhoto: '1975', description: '', unconfirmed: { date: true } }],
+  ['before the date of a camera', { exif: { 0x9003: ascii('2001:05:06 07:08:09') } }, { dateOfPhoto: '1975', description: '', unconfirmed: { date: true } }],
+  ['with a comment that has none', { comment: 'Na dvore' }, { dateOfPhoto: '1975', description: 'Na dvore', unconfirmed: { date: true }, aiMetadata: { description: fromFile('Na dvore') } }],
+  ['after the date of the comment', { comment: '1968' }, { dateOfPhoto: '1968', description: '' }],
+  ['not when there is more in it', { title: 'Žatva 1975' }, { dateOfPhoto: '', description: 'Žatva 1975', aiMetadata: { description: fromFile('Žatva 1975') } }],
+]) test(`a title that is only a date gives an unsure date: ${what}`, () => {
+  const { title = '1975', comment, exif } = texts, main = { 0x010e: raw(Buffer.from(`${title}\0`), 2), 0x9c9b: windowsText(title), ...(comment ? { 0x9c9c: windowsText(comment) } : {}) };
+  expect(suggestionsFromFile(toFileDetails(readFileMetadata(tiff({ main, exif })), 'scan-1.tif'))).toStrictEqual(expected);
 });
 
 test('details belong to the scan that is shown', () => {

@@ -74,19 +74,20 @@ export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDet
 /** What cameras and scanners write where people would describe the photo. */
 const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
 
-/** Only the comment's date is taken as said; the rest waits for somebody to confirm it. */
+/** Only the comment's date is taken as said, and that of a title which is nothing else as a guess; the rest waits for somebody to confirm it. */
 export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
   const { place = '', estimated } = keywordParts(details.keywords);
   const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
   // A scanner's own text may hold a year that is not the photo's, so there it has to be nothing but a date.
-  const found = parseCommentDate(comment), dated = details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined, cameraDate = dated ? undefined : details.taken?.slice(0, 10);
-  const titleSays = title && parseCommentDate(title)?.rest !== '' ? title : '';
+  const found = parseCommentDate(comment), dated = details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined;
+  const inTitle = parseCommentDate(title), titleDate = !dated && inTitle?.rest === '' ? inTitle : undefined, cameraDate = dated || titleDate ? undefined : details.taken?.slice(0, 10);
+  const titleSays = title && inTitle?.rest !== '' ? title : '';
   const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);
-  const unconfirmed = { ...(dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };
+  const unconfirmed = { ...(titleDate || dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };
   const suggestion = (value: string) => ({ value, sourcePhotoIds: [], suggestedBy: FROM_FILE });
   const aiMetadata = { ...(cameraDate ? { dateOfPhoto: suggestion(cameraDate) } : {}), ...(location ? { location: suggestion(location) } : {}), ...(description ? { description: suggestion(description) } : {}) };
   return {
-    dateOfPhoto: dated?.date ?? cameraDate ?? '', description, ...(location ? { location } : {}),
+    dateOfPhoto: (dated ?? titleDate)?.date ?? cameraDate ?? '', description, ...(location ? { location } : {}),
     ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}), ...(Object.keys(aiMetadata).length ? { aiMetadata } : {}),
   };
 };

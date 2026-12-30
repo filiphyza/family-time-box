@@ -78,8 +78,8 @@ export interface StorageAdapter {
    * `base`: the version `photo` was made from. Only the differences are then written, over whatever
    * is stored by now, and a photo that was deleted meanwhile is not brought back.
    */
-  /** Writes what is different from `base`, or all of a new photo. False: all but the file details, see `detailsUnavailable`. */
-  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo): Promise<boolean | void>;
+  /** Writes what is different from `base`, or all of a new photo. False: all but the file details, see `detailsUnavailable`. `newScanDetails`: only those of a scan that was just added differ. */
+  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo, newScanDetails?: boolean): Promise<boolean | void>;
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<ScanIndex>;
@@ -737,7 +737,7 @@ class CloudStorageAdapter implements StorageAdapter {
       return { scans: fileDetails };
     }
   }
-  /** A new photo is asked about once more, as the archive has no other copy of its details. */
+  /** For a new photo or scan the server is asked once more, as the archive has no other copy of its details. */
   private async takesFileDetails(id: string): Promise<boolean> {
     if (!this.detailsUnavailable) return true;
     try { await getDocFromServer(doc(this.db, PHOTO_FILES, id)); return true; }
@@ -817,9 +817,9 @@ class CloudStorageAdapter implements StorageAdapter {
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
   }
 
-  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo): Promise<boolean | void> {
+  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo, newScanDetails = false): Promise<boolean | void> {
     if (!this.initialized) return;
-    if (base) return this.updatePhoto(base, photo);
+    if (base) return this.updatePhoto(base, photo, newScanDetails);
 
     const { notes, fileDetails, ...photoToSave } = withoutIndexes(photo) as Photo;
     const details = photoChanges({} as Photo, { fileDetails } as Photo);
@@ -849,10 +849,11 @@ class CloudStorageAdapter implements StorageAdapter {
 
       // 3. Save Metadata to Firestore. A new original starts with an empty index record, which
       // tells every reader that search data still inside an old record is outdated.
+      const complete = !details.length || await this.takesFileDetails(photo.id);
+      if (!complete && photoToSave.autoSuggestions?.file) photoToSave.autoSuggestions = { ...photoToSave.autoSuggestions, file: false }; // the name in them will never come
       const batch = writeBatch(this.db);
       batch.set(doc(this.db, "photos", photo.id), { ...photoToSave, ...signature() });
       if (notes) batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes, ...signature() });
-      const complete = !details.length || await this.takesFileDetails(photo.id);
       if (complete && details.length) this.writeFileDetails(batch, photo.id, details);
       if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
       await batch.commit();
@@ -864,10 +865,11 @@ class CloudStorageAdapter implements StorageAdapter {
   }
 
   /** Writes only what changed, so edits made on other devices since `base` was read stay. */
-  private async updatePhoto(base: Photo, photo: Photo): Promise<boolean | void> {
+  private async updatePhoto(base: Photo, photo: Photo, newScanDetails: boolean): Promise<boolean | void> {
     const changes = photoChanges(withoutIndexes(base) as Photo, withoutIndexes(photo) as Photo);
     if (!changes.length) return;
-    const details = changes.some(inDetails), complete = !details || !this.detailsUnavailable;
+    const details = changes.some(inDetails), complete = !details || !this.detailsUnavailable || newScanDetails && await this.takesFileDetails(photo.id);
+    if (!complete && newScanDetails) return false;
     if (!complete) {
       // A preview made on the way is no edit, nor is the name that an old photo's scan has anyway.
       if (changes.every(change => inDetails(change) || change.path[0].startsWith('thumbnail') || change.path[0] === 'originalRevision' && !base.originalRevision && photo.originalRevision === 'legacy-v1')) throw new Error('The file details cannot be changed, as they could not be read.');
@@ -1677,6 +1679,7 @@ class StorageService {
       // The page shows only the details that are stored.
       if (await adapter.savePhoto(prepared, !cached, cached) === false) {
         if (cached?.fileDetails) prepared.fileDetails = cached.fileDetails; else delete prepared.fileDetails;
+        if (!cached && prepared.autoSuggestions?.file) prepared.autoSuggestions = { ...prepared.autoSuggestions, file: false };
       }
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;

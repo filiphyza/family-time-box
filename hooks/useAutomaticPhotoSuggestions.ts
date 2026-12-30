@@ -38,11 +38,12 @@ export function useAutomaticPhotoSuggestions(options: Options) {
     const valid = () => mounted.current && live.current.enabled && live.current.archiveKey === archiveKey;
     const ready = (photo: Photo): SuggestionDomains => {
       const { faceIndexing: face, sceneIndexing: scene, automatic } = live.current;
+      // Where the details could not be read, the name waits for them, and the faces for the name.
+      const missing = Boolean(photo.autoSuggestions?.file && !photo.fileDetails);
       return {
-        faces: Boolean(automatic && photo.autoSuggestions?.faces && !face.paused && !face.clearing && face.completed + face.failed >= face.total && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID)),
+        faces: Boolean(automatic && photo.autoSuggestions?.faces && !missing && !face.paused && !face.clearing && face.completed + face.failed >= face.total && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID)),
         metadata: Boolean(automatic && photo.autoSuggestions?.metadata && !scene.paused && scene.completed + scene.failed >= scene.total && validSimilarityIndex(photo)),
-        // Where the details could not be read, the name waits for them.
-        file: Boolean(photo.autoSuggestions?.file && photo.fileDetails && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID)),
+        file: Boolean(photo.autoSuggestions?.file && !missing && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID)),
       };
     };
     const next = () => {
@@ -75,7 +76,7 @@ export function useAutomaticPhotoSuggestions(options: Options) {
         catch (error) {
           if (!valid()) break;
           failures.current.add(photo.id);
-          console.warn('Could not save automatic photo suggestions. They will be retried.', error);
+          console.warn('Automatic photo suggestions could not be made. They will be tried again.', error);
           clearTimeout(retryTimer.current);
           retryTimer.current = setTimeout(() => { failures.current.clear(); if (mounted.current) setRevision(value => value + 1); }, 10000);
         }

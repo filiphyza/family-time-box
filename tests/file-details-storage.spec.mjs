@@ -154,6 +154,10 @@ test('when the details are refused, the photos are there and new ones are saved 
   expect(warnings).toHaveLength(1);
 
   for (const id of ['new', 'newer']) expect(await add(page, photo(id, { fileDetails: { [`${id}-legacy-v1`]: DETAILS } }))).not.toHaveProperty('fileDetails');
+  // Without them, the faces need not wait for a name from the file.
+  const waiting = await add(page, photo('named', { fileDetails: { 'named-legacy-v1': DETAILS }, autoSuggestions: { faces: true, metadata: true, file: true } }));
+  for (const saved of [waiting, records.photos.named]) expect(saved.autoSuggestions).toEqual({ faces: true, metadata: true, file: false });
+  delete records.photos.named;
   // An edit of the details alone is not saved, and says so; of others with it, only the details are left out.
   await expect(save(page, { scan: SCAN, details: { back: 'Unseen' } })).rejects.toThrow('could not be read');
   expect(await save(page, { description: 'Orchard', scan: SCAN, details: { back: 'Unseen' } })).not.toHaveProperty('fileDetails');

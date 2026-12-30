@@ -250,7 +250,7 @@ const addDetails = async ({ adapter, remember }: OpenArchive, photo: Photo, deta
     const now = await adapter.loadPhoto(photo); // as it is stored after the step before
     if (!now) return photo;
     const fileDetails = { ...now.fileDetails, [shownScanId(photo)]: details }, next = { ...photo, fileDetails };
-    await adapter.savePhoto({ ...now, fileDetails }, false, now);
+    if (await adapter.savePhoto({ ...now, fileDetails }, false, now, true) === false) return photo;
     remember(next);
     return next;
   } catch (error) {

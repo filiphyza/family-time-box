@@ -106,6 +106,51 @@ for (const mode of ['manual', 'automatic']) {
   });
 }
 
+test('the suggested name stays once it is confirmed', async ({ page }) => {
+  await open(page, { faces: 1 });
+  const { id } = await upload(page, scan(EVA));
+  await settled(page);
+  await page.locator(`.rk-tile[href*="${id}"]`).click();
+  await editor(page).getByRole('button', { name: 'Confirm name: Eva Vzorová (? - ?)', exact: true }).click();
+  const confirmed = [{ id: expect.any(String), name: 'Eva Vzorová', personId: 'eva', x: 20, y: 35 }];
+  await expect.poll(async () => (await uploaded(page)).faceTags).toEqual(confirmed);
+  await expect(fromFile(editor(page))).toHaveCount(0);
+  await page.reload();
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(1500); // longer than the suggestions take
+  expect(await uploaded(page)).toMatchObject({ faceTags: confirmed, people: ['Eva Vzorová'], autoSuggestions: { file: false } });
+});
+
+test('the name is suggested later when the code for it could not be loaded', async ({ page }) => {
+  await open(page, { faces: 1 });
+  const warnings = [], code = '**/utils/automaticPhotoSuggestions.ts*';
+  page.on('console', message => { if (message.type() === 'warning' && message.text().includes('utomatic photo suggestions')) warnings.push(message.text()); });
+  await page.route(code, route => route.abort());
+  await upload(page, scan(EVA));
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain('Automatic photo suggestions could not be made. They will be tried again.');
+  expect(await uploaded(page)).toMatchObject({ faceTags: [], autoSuggestions: { file: true } });
+  await page.unroute(code);
+  await expect.poll(async () => (await uploaded(page)).faceTags.map(({ name }) => name), { timeout: 15000 }).toEqual(['Eva Vzorová']);
+});
+
+test('while the details are missing, the faces wait with the name', async ({ page }) => {
+  await open(page, { mode: 'automatic', faces: 1 });
+  const put = fields => page.evaluate(async fields => {
+    const { storageService } = await import('/services/storageService.ts'), photos = await storageService.loadPhotos();
+    const known = photos.find(({ id }) => id === 'late') ?? { ...photos[0], id: 'late', people: [], faceTags: [], dateOfPhoto: '', location: '', description: 'Late', autoSuggestions: { faces: true, metadata: true, file: true } };
+    await storageService.savePhoto({ ...known, ...fields });
+  }, fields);
+  await put({});
+  await page.reload();
+  await expect.poll(async () => (await uploaded(page)).autoSuggestions).toEqual({ faces: true, metadata: false, file: true });
+  await page.waitForTimeout(1500); // longer than the suggestions take
+  expect((await uploaded(page)).faceTags).toEqual([]);
+  await put({ fileDetails: { [(await uploaded(page)).originalRevision]: { fileName: 'late.tif', keywords: ['Osoba: Eva Vzorová'] } } });
+  await page.reload();
+  expect((await settled(page)).faceTags).toMatchObject([{ name: 'Eva Vzorová', suggestedBy: 'file' }]);
+});
+
 for (const [what, options, texts] of [
   ['two faces', { faces: 2 }, EVA], ['no face', { faces: 0 }, EVA], ['two people of that name', { faces: 1, namesake: true }, EVA], ['someone who is not in the tree', { faces: 1 }, { [KEYWORDS]: 'Osoba: Jana Vzorová' }],
 ]) test(`${what}: no name is suggested, and it stays that way`, async ({ page }) => {

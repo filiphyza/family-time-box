@@ -41,14 +41,18 @@ export const needs = (photo: StoredPhoto) => ({
 });
 /** Failed too often on this exact original: counts as done, like a failed browser job. */
 export const gaveUp = (photo: StoredPhoto) => photo.serverAnalysis?.source === sourceKey(photo) && photo.serverAnalysis.attempts >= MAX_ATTEMPTS;
+/** The faces wait while the page has not used the name in the photo's file, which counts for more than a likeness. The server does not read file details. */
+const waitingFor = ({ autoSuggestions: waiting }: Photo) => ({ faces: Boolean(waiting?.faces && !waiting.file), metadata: Boolean(waiting?.metadata) });
 const indexed = (photo: StoredPhoto) => { const need = needs(photo); return gaveUp(photo) || (!need.faces && !need.scene); };
 /**
  * Whether a write to this photo is worth a run of analyzeNewPhoto: something is still to be analysed
  * (a new photo, a replaced original, a removed index, a retry), or automatic suggestions are waiting.
  * Edits to an analysed photo's date, place, description or tags are not: the analysis only looks at the image.
  */
-export const worthARun = (photo: StoredPhoto) =>
-  !indexed(photo) || Boolean(photo.autoSuggestions?.faces || photo.autoSuggestions?.metadata);
+export const worthARun = (photo: StoredPhoto) => {
+  const { faces, metadata } = waitingFor(photo);
+  return !indexed(photo) || faces || metadata;
+};
 
 async function download(url: string): Promise<{ bytes: Buffer; type: string }> {
   const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
@@ -115,18 +119,19 @@ export async function analyzePhoto(db: Firestore, id: string, analyze: Analyzer)
  */
 export async function applyPendingSuggestions(db: Firestore): Promise<number> {
   const [faces, metadata] = await Promise.all([
-    db.collection('photos').where('autoSuggestions.faces', '==', true).limit(1).get(),
+    // All of them, as most photos have no `file` to ask for, and one that waits for the page must not hide another.
+    db.collection('photos').where('autoSuggestions.faces', '==', true).select('autoSuggestions').get(),
     db.collection('photos').where('autoSuggestions.metadata', '==', true).limit(1).get(),
   ]);
-  if (faces.empty && metadata.empty) return 0;
+  if (metadata.empty && !faces.docs.some(doc => waitingFor(doc.data() as Photo).faces)) return 0;
   const [all, treeSnapshot] = await Promise.all([loadIndexedPhotos(db), db.collection('archive').doc('familyTree').get()]);
   const photos = all.map(entry => entry.photo);
   if (!photos.every(indexed)) return 0; // the next analysis or the daily run comes back to it
   const people = ((treeSnapshot.data()?.people as FamilyTreePerson[] | undefined) || []);
   let applied = 0;
   for (const { doc, photo } of all) {
-    if (!photo.autoSuggestions?.faces && !photo.autoSuggestions?.metadata) continue;
-    const domains = { faces: Boolean(photo.autoSuggestions.faces), metadata: Boolean(photo.autoSuggestions.metadata) };
+    const domains = waitingFor(photo);
+    if (!domains.faces && !domains.metadata) continue;
     const next = applyAutomaticPhotoSuggestions(photo, photos, people, domains);
     if (next === photo) continue;
     const update: Record<string, unknown> = {};
