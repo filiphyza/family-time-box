@@ -54,7 +54,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
       <MultiFilter label={t.allPlaces} icon={MapPin} options={locationOptions} selected={filters.locations}
         onChange={locations => set({ locations })} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
         searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
-      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
+      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5 lg:gap-1">
         {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
           {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
           <input type="number" inputMode="numeric" min={1800} max={2100} step={1}
