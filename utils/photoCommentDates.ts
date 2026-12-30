@@ -1,3 +1,5 @@
+import { userCommentText, utf16Text, utf8Text } from './exif';
+
 // Windows Comments is XPComment (UTF-16LE), independent of scanner timestamps.
 // Keep only precision actually written in a note and decline conflicting dates.
 const monthGroups = [
@@ -70,33 +72,21 @@ const tagBytes = (tag: unknown): Uint8Array | undefined => {
   if (tag instanceof Uint8Array) return tag;
   if (Array.isArray(tag) && tag.every(value => typeof value === 'number' && value >= 0 && value <= 255)) return new Uint8Array(tag);
 };
-const clean = (text: string) => text.replace(/\0+$/g, '').trim();
-const unicodeComment = (bytes: Uint8Array, fallback = 'utf-16le') => {
-  const encoding = bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : fallback;
-  return clean(new TextDecoder(encoding).decode(bytes));
-};
 const exifComment = (tag: unknown) => {
   const bytes = tagBytes(tag);
-  if (!bytes || bytes.length < 8) return '';
-  const header = new TextDecoder('ascii').decode(bytes.subarray(0, 8));
-  if (header.startsWith('ASCII')) return clean(new TextDecoder('utf-8').decode(bytes.subarray(8)));
-  if (header.startsWith('UNICODE')) {
-    const body = bytes.subarray(8);
-    return unicodeComment(body, body[0] === 0 && body[1] !== 0 ? 'utf-16be' : 'utf-16le');
-  }
-  return '';
+  return bytes ? userCommentText(bytes, utf8Text, text => text[0] === 0 && text[1] !== 0) : '';
 };
 
 export const tiffCommentDate = (page: Record<string, unknown>): string | undefined => {
   const xp = tagBytes(page.t40092);
   // Windows' explicitly entered comment takes precedence over generic scanner
   // descriptions. No TIFF/EXIF DateTime field is a source for a photo date.
-  const windowsComment = xp?.length ? unicodeComment(xp) : '';
+  const windowsComment = xp?.length ? utf16Text(xp) : '';
   if (windowsComment) return parsePhotoCommentDate(windowsComment);
   const exif = page.exifIFD && typeof page.exifIFD === 'object' ? page.exifIFD as Record<string, unknown> : page;
   const userComment = exifComment(exif.t37510);
   if (userComment) return parsePhotoCommentDate(userComment);
-  const description = Array.isArray(page.t270) && typeof page.t270[0] === 'string' ? clean(page.t270[0]) : '';
+  const description = Array.isArray(page.t270) && typeof page.t270[0] === 'string' ? page.t270[0].replace(/\0+$/g, '').trim() : '';
   // Some TIFF writers put a date in ImageDescription instead of XPComment.
   // Only accept a standalone date here; scanner descriptions are often dated.
   const remainder = normalized(description).replace(new RegExp(`\\b(?:${monthPattern})\\b`, 'gu'), '').replace(/[\d\s.,/-]/g, '');

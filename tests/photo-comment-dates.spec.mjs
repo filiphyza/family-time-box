@@ -1,12 +1,11 @@
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import ts from 'typescript';
+import { fileURLToPath } from 'node:url';
 import UTIF from 'utif2';
+import { loadSource, tiff, windowsText } from './metadata-files.mjs';
 
-const javascript = ts.transpileModule(fs.readFileSync(new URL('../utils/photoCommentDates.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
-}).outputText;
-const { parsePhotoCommentDate, tiffCommentDate } = await import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`);
+const { parsePhotoCommentDate, tiffCommentDate } = await loadSource('utils/photoCommentDates.ts');
 
 for (const [comment, expected] of [
   ['1990', '1990'], ['1968 Radovánek 1 rok', '1968'], ['1969 Radíček 2 roky', '1969'],
@@ -36,6 +35,19 @@ test('Windows XPComment decodes UTF-16LE and takes precedence over scanner descr
   expect(tiffCommentDate({ t270: ['Scanner software 2026'] })).toBeUndefined();
   expect(tiffCommentDate({ t270: ['jún 1994'] })).toBe('1994-06');
   expect(tiffCommentDate({ exifIFD: { t37510: new Uint8Array(Buffer.concat([Buffer.from('ASCII\0\0\0'), Buffer.from('jul 1968')])) } })).toBe('1968-07');
+});
+
+test('the import script for local archives reads the same dates and writes nothing by itself', ({}, testInfo) => {
+  const script = fileURLToPath(new URL('../scripts/import-tiff-comment-dates.mjs', import.meta.url));
+  const root = testInfo.outputPath('archive'), database = `${root}/images/ancestry_db.json`, records = JSON.stringify([{ id: 'a', fileName: 'scan-1.jpg' }]);
+  fs.mkdirSync(`${root}/images`, { recursive: true });
+  const [, folders] = /familyFolders = \[(.*)\]/.exec(fs.readFileSync(script, 'utf8'));
+  for (const [, folder] of folders.matchAll(/'([^']+)'/g)) fs.mkdirSync(`${root}/${folder}`);
+  fs.writeFileSync(database, records);
+  fs.writeFileSync(`${root}/scan-1.tif`, tiff({ main: { 0x9c9c: windowsText('jún 1994 škôlka') } }));
+  const report = JSON.parse(execFileSync(process.execPath, [script, root], { encoding: 'utf8' }));
+  expect(report).toMatchObject({ mode: 'dry-run', datedTiffs: 1, changedRecords: 1, failures: 0 });
+  expect(fs.readFileSync(database, 'utf8')).toBe(records);
 });
 
 test('TIFF conversion and upload retain the Windows comment date', async ({ page }) => {
