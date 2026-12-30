@@ -71,7 +71,7 @@ interface PhotoEditorProps {
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
   /** `typing`: saved when the field is left. */
-  onUpdate: (updatedPhoto: Photo, typing?: boolean) => void;
+  onUpdate: (updatedPhoto: Photo, typing?: boolean) => Promise<boolean | void>; // whether it was saved
   /** Saves a result into the photo it was ordered for, also when that is not open any more. */
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -354,10 +354,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const [choosing, setChoosing] = useState<{ name: string; time: number }>(); // a name from the file that several people have
+  const [choosing, setChoosing] = useState<{ name: string }>(); // a name from the file that several people have
   const addNamed = (written: string) => {
     const name = withoutYears(written), [person, ...namesakes] = familyPeople.filter(({ name }) => fileNameKey(name) === fileNameKey(written));
-    if (namesakes.length) setChoosing({ name, time: Date.now() });
+    if (namesakes.length) setChoosing({ name });
     else addPerson(person ? { name: person.name, personId: person.id } : { name });
   };
 
@@ -382,11 +382,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   };
 
   /** Another scan may be shown by now, so this looks for the one that the text is about. */
-  const updateDetail = (scanId: string, field: EditableDetail, value: string): boolean => {
+  const updateDetail = (scanId: string, field: EditableDetail, value: string) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || !hasScan(current, scanId)) return false;
-    onUpdate(withDetail(current, scanId, field, value));
-    return true;
+    return onUpdate(withDetail(current, scanId, field, value));
   };
 
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
@@ -676,7 +675,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                         </span>
                     ); })}
                 </div>
-                <PersonPicker key={choosing?.time} initialName={choosing?.name} autoFocus={Boolean(choosing)} people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
+                <PersonPicker offered={choosing} people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
                 <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
             </div>
             </EditorSection>

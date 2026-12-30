@@ -12,7 +12,7 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { JobsButton, type PhotoSimilarityJob } from './components/JobsButton';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
-import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
+import { adoptPhoto, applyPhotoChanges, asManualEdit, photoChanges, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
 import { ArchiveNotOpenError, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
@@ -80,6 +80,7 @@ const VIEW_OF_PAGE = { photos: 'gallery', documents: 'documents', tree: 'tree', 
 const NO_DOCUMENT: DocumentPlace = { id: null, pageId: '', adding: false };
 
 class PhotoGone extends Error {}
+const loadKeptTexts = loadOnDemand(() => import('./utils/keptTexts'));
 const loadAutomaticSuggestions = loadOnDemand(() => import('./utils/automaticPhotoSuggestions'));
 interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
 
@@ -482,8 +483,8 @@ const App: React.FC = () => {
     }
   });
 
-  /** `typing`: the page shows it at once, but it is saved when the field is left. */
-  const handlePhotoUpdate = async (updated: Photo, typing = false) => {
+  /** `typing`: the page shows it at once, but it is saved when the field is left. Returns whether it was saved, nothing while it is typed. */
+  const handlePhotoUpdate = async (updated: Photo, typing = false): Promise<boolean | void> => {
     if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
     if (!typing) saveTyped();
     const previous = photosRef.current.find(photo => photo.id === updated.id);
@@ -498,7 +499,7 @@ const App: React.FC = () => {
     photosRef.current = photosRef.current.map(p => p.id === updated.id ? updated : p);
     setPhotos(prev => prev.map(p => p.id === updated.id ? updated : p));
     setSelectedPhoto(current => current?.id === updated.id ? updated : current);
-    if (!typing || !previous) { await storePhotoEdit(updated, previous); return; }
+    if (!typing || !previous) return storePhotoEdit(updated, previous);
     const typed = typedPhotos.current.get(updated.id) ?? { from: previous, fields: new Set<keyof Photo>() };
     for (const field of new Set([...Object.keys(previous), ...Object.keys(updated)]) as Set<keyof Photo>) if (previous[field] !== updated[field]) typed.fields.add(field);
     typedPhotos.current.set(updated.id, typed);
@@ -529,9 +530,9 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: false }));
         }
+        return true;
     } catch (e) {
         console.error("Failed to save update", e);
-        if (e instanceof PhotoChangedElsewhere) void refreshPhoto(updated.id);
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           const refused = isRefused(e), stored = committedPhotos.current.get(updated.id);
           if (refused && stored) {
@@ -541,6 +542,12 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: refused ? 'refused' : true }));
         }
+        if (e instanceof PhotoChangedElsewhere) {
+          await refreshPhoto(updated.id); // clears the error when only details of a scan that is gone could not be saved
+          const stored = committedPhotos.current.get(updated.id), current = getCurrentPhoto(updated.id);
+          if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && stored && current && photoChanges(stored, current).length) setPhotoSaveErrors(errors => ({ ...errors, [updated.id]: true }));
+        }
+        return false;
     }
   };
 
@@ -1105,11 +1112,18 @@ const App: React.FC = () => {
       const latest = await storageService.refreshPhoto(id);
       if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
       if (!latest) return false;
+      // Loaded before anything is taken out of the photo: a text that cannot be kept stays there.
+      const kept = withoutGoneDetails(latest, getCurrentPhoto(id)!) !== getCurrentPhoto(id) && await loadKeptTexts();
+      if (kept) saveTyped(); // all of a text that is still being typed
+      if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
       const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
+      if (kept) kept.keepGoneTexts(latest, base, getCurrentPhoto(id)!);
       committedPhotos.current.set(id, latest);
       // Edits still waiting to be saved stay on top.
       const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, withoutGoneDetails(latest, rebasePhoto(latest, base, photo))) : photo;
-      if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return true;
+      const merged = merge(getCurrentPhoto(id)!);
+      if (!photoChanges(latest, merged).length) setPhotoSaveErrors(current => current[id] === true ? { ...current, [id]: false } : current); // nothing is left to save
+      if (merged === getCurrentPhoto(id)) return true;
       photosRef.current = photosRef.current.map(merge);
       setPhotos(current => current.map(merge));
       setSelectedPhoto(current => current && merge(current));

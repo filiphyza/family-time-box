@@ -20,24 +20,25 @@ interface PersonPickerProps {
   label?: string;
   submitLabel?: string;
   autoFocus?: boolean;
-  initialName?: string; // as if it was typed already
+  offered?: { name: string }; // a new one opens the list with it; it goes when the list is closed, and a typed name comes back
   direction?: 'up' | 'down' | 'inline'; // inline: the list takes its own space and shrinks to what is left
   multiple?: boolean; // the list stays open after a choice, to pick several people in a row
   addedText?: string; // shown when the typed person is already chosen
   allAddedText?: string; // shown when nobody is left to choose
 }
 
-export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, treeOnly = false, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, initialName = '', direction = 'down', multiple = false, addedText, allAddedText }) => {
+export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, treeOnly = false, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, offered, direction = 'down', multiple = false, addedText, allAddedText }) => {
   const t = translations[language];
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const [query, setQuery] = useState(initialName);
+  const [query, setQuery] = useState('');
+  const typed = useRef<string>(); // what the offered name stands in for; undefined: the name was typed
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const people = treeOnly ? everyone.filter(person => person.personId) : everyone;
   const name = normalizePersonName(query);
   const key = personNameKey(name);
-  useUnsavedInput(Boolean(name));
+  useUnsavedInput(Boolean(typed.current ?? name));
   // A bare name shared by people in the tree is no choice: one of those people has to be picked.
   const treeNames = new Set(people.filter(person => person.personId).map(person => personNameKey(person.name)));
   const known = people.filter(person => person.personId || !treeNames.has(personNameKey(person.name)));
@@ -55,9 +56,19 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, tr
 
   useEffect(() => { if (autoFocus) { input.current?.focus(); setOpen(true); } }, [autoFocus]);
 
+  useEffect(() => {
+    if (!offered) return;
+    typed.current ??= query;
+    setQuery(offered.name); setActiveIndex(0);
+    input.current?.focus(); setOpen(true);
+  }, [offered]);
+  const takeBack = () => { if (typed.current !== undefined) setQuery(typed.current); typed.current = undefined; };
+  const close = () => { setOpen(false); takeBack(); };
+
   const choose = (person: PickedPerson) => {
     onSelect(person);
     setQuery('');
+    takeBack();
     setOpen(multiple);
     setActiveIndex(0);
   };
@@ -71,7 +82,7 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, tr
         if (name && !alreadySelected && exact.length < 2 && (exact.length || !treeOnly)) choose(exact.length ? { name: exact[0].name, personId: exact[0].personId } : { name });
         else { input.current?.focus(); setOpen(true); }
       }}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close(); }}
       onClick={event => event.stopPropagation()}
     >
       <div className="flex gap-2 min-w-0">
@@ -88,14 +99,14 @@ export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, tr
           value={query}
           placeholder={t.choosePersonPlaceholder}
           onFocus={() => setOpen(true)}
-          onChange={event => { setQuery(event.target.value); setOpen(true); setActiveIndex(0); }}
+          onChange={event => { typed.current = undefined; setQuery(event.target.value); setOpen(true); setActiveIndex(0); }}
           onKeyDown={event => {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault(); setOpen(true);
               setActiveIndex(index => Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
             } else if (event.key === 'Enter' && open && highlightedIndex >= 0) {
               event.preventDefault(); event.stopPropagation(); choose(options[highlightedIndex].person);
-            } else if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+            } else if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); }
           }}
           className="min-w-0 flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200 focus:ring-2 focus:ring-sepia-500 focus:outline-none"
         />
