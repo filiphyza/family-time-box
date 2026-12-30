@@ -335,3 +335,15 @@ test('on a phone, in Slovak, pictures and answers fit', async ({ page }) => {
     await page.screenshot({ path: `test-results/series-phone-${answers.length}-${title.length}.png` });
   }
 });
+
+test('when the rules cannot be loaded nothing breaks, and the suggestions come once they can', async ({ page }) => {
+  let offline = true, refused = 0;
+  await page.route('**/utils/seriesSuggestions.ts*', route => offline ? (refused++, route.abort('internetdisconnected')) : route.continue());
+  await seed(page, JOIN);
+  await expect.poll(() => refused).toBeGreaterThan(0);
+  await expect(page.getByRole('img', { name: 'like', exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await nothingLeft(page);
+  offline = false;
+  await expect(start(page)).toHaveText('Review(1)', { timeout: 20_000 });
+});

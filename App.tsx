@@ -9,7 +9,7 @@ import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
-import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
+import { JobsButton, type PhotoSimilarityJob } from './components/JobsButton';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
@@ -59,7 +59,7 @@ import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from '.
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
-import { DuplicatesDialog } from './components/lazyDialogs';
+import { DuplicatesDialog, JobsPopup } from './components/lazyDialogs';
 import { currentPhotoId, matchesToKeep, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
 import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
@@ -1372,7 +1372,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!archiveShown) return;
     const timer = setTimeout(() => {
-      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
+      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); JobsPopup.preload(); };
       if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
     }, 1500);
     return () => clearTimeout(timer);
