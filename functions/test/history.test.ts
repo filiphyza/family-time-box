@@ -94,6 +94,14 @@ describe('what goes into the history', () => {
     expect(historyEntries('photoFiles/p', record('x'), { ...record('y'), ...EVA })).toMatchObject([{ kind: 'file', action: 'changed', by: 'eva@example.com', changes: [{ field: 'scans.s.comment', before: 'x', after: 'y' }] }]);
   });
 
+  it('what a join keeps for itself until it is done is no file detail', () => {
+    const own = { s: { comment: 'x' } }, marked = { scans: { ...own, 's~b~s~base': { comment: 'x' } } };
+    expect(historyObjects('photoFiles/p', marked)).toEqual(historyObjects('photoFiles/p', { scans: own }));
+    expect(historyEntries('photoFiles/p', { scans: own }, { ...marked, ...EVA })).toEqual([]);
+    expect(historyEntries('photoFiles/p', marked, { scans: own, ...EVA })).toEqual([]);
+    expect(historyEntries('photoFiles/p', undefined, { scans: { 's~b~s~base': { comment: 'x' } }, ...EVA })).toEqual([]);
+  });
+
   it('suggestions of the AI for the tree, and people with access', () => {
     const suggestion = { id: 't1', kind: 'relative', personId: 'a', name: 'New Person' };
     expect(historyEntries('archive/treeSuggestions', { suggestions: [] }, { suggestions: [suggestion], ...CLAUDE })).toEqual([expect.objectContaining({ kind: 'treeSuggestion', targetId: 't1', action: 'created', label: 'New Person', targets: ['treeSuggestion:t1', 'person:a'], via: 'claude' })]);

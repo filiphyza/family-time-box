@@ -1,5 +1,6 @@
 // What the change history says about a save. The server writes it (functions/src/history.ts), the app shows it.
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
+import { isBase } from './movedDetails';
 
 export type HistoryKind = 'photo' | 'document' | 'notes' | 'file' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
 /** What editors may read about; the rules refuse them the rest. */
@@ -46,7 +47,11 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
     const about = collection === 'photoNotes' ? 'photo' : 'document';
     return [{ kind: 'notes', targetId: `${about}:${id}`, label: text(data.notes) || id, targets: [`${about}:${id}`], record: { ...record, kind: about, targetId: id } }];
   }
-  if (collection === 'photoFiles') return [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, kind: 'photo', targetId: id } }];
+  if (collection === 'photoFiles') {
+    // What a join keeps for itself until it is done is nothing that anybody did.
+    const kept = Object.entries(data.scans ?? {}).filter(([name]) => !isBase(name));
+    return !kept.length && Object.keys(data.scans ?? {}).length ? [] : [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, ...(data.scans ? { scans: Object.fromEntries(kept) } : {}), kind: 'photo', targetId: id } }];
+  }
   if (collection === 'members') return one('member', id);
   if (collection === 'suggestions') return one('suggestion', text(data.value) || id, [`${data.kind}:${data.targetId}`]);
   if (path === 'archive/settings') return one('settings', id);

@@ -634,6 +634,31 @@ test.describe('in the cloud', () => {
     expect(records.photoFiles.one.scans).toEqual({ turned: FULL });
   });
 
+  test('without a connection a text stays in its field as not saved, and does not hold up other edits', async ({ page }) => {
+    const { server, records } = await openCloudApp(page, { role: 'editor', data: data() });
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).click();
+    await page.waitForTimeout(700); // the photo was read again
+    server.online = false;
+    const failed = editor(page).getByRole('alert').filter({ hasText: 'Changes could not be saved' });
+    await box(page, 'Text on the back').fill('Pre Annu');
+    await box(page, 'Text on the back').blur();
+    await expect(failed).toBeVisible({ timeout: 30000 });
+    const description = editor(page).getByRole('textbox', { name: 'Description', exact: true });
+    await description.fill('Pri jazere');
+    await description.blur();
+    await expect(failed).toBeHidden();
+    await expect(failed).toBeVisible({ timeout: 30000 });
+    await expect(box(page, 'Text on the back')).toHaveValue('Pre Annu');
+    server.online = true;
+    await expect.poll(() => records.photos.one.description, { timeout: 60000 }).toBe('Pri jazere');
+    expect(records.photoFiles.one.scans[SCAN].back).toBe('Pre Evu');
+    await box(page, 'Path on disk').fill('c/b.tif');
+    await box(page, 'Path on disk').blur();
+    await expect.poll(() => records.photoFiles.one.scans[SCAN]).toEqual({ ...FULL, back: 'Pre Annu', path: 'c/b.tif' });
+    await expect(failed).toBeHidden();
+  });
+
   test('a relative has neither the section nor a hit', async ({ page }) => {
     await openCloudApp(page, { role: 'relative', data: data() });
     await search(page, 'clnkoch');

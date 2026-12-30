@@ -314,3 +314,57 @@ for (const kind of ['browser', 'folder']) test(`the details are in the photo and
   expect(await page.evaluate(async photo => (await import('/utils/fileDetails.ts')).detailsOfShownScan(photo), shown)).toEqual(details);
   expect(await unavailable(page)).toBe(false);
 });
+
+test('without a connection only the details are not saved; everything else waits on the device', async ({ page }) => {
+  const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
+  await read(page);
+  server.online = false;
+  const { failure, shown } = await page.evaluate(async scan => {
+    const { storageService } = await import('/services/storageService.ts'), { known } = window;
+    const typed = { ...known, description: 'Orchard', fileDetails: { [scan]: { ...known.fileDetails[scan], back: 'Unsaved' } } };
+    const failure = await storageService.savePhoto(typed, known).then(() => null, error => error);
+    // The next edit is not held up; the details are tried again with it.
+    const next = await storageService.savePhoto({ ...typed, location: 'Nitra' }, typed, failure.photo).then(() => null, error => error);
+    window.typed = { ...typed, location: 'Nitra' }; window.saved = next.photo;
+    return { failure: failure.constructor.name, shown: next.photo };
+  }, SCAN);
+  expect(failure).toBe('DetailsNotSaved');
+  expect(shown).toMatchObject({ description: 'Orchard', location: 'Nitra', fileDetails: { [SCAN]: DETAILS } });
+  // An edit of other fields alone has nothing to report: it waits, as always without a connection.
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); window.later = storageService.savePhoto({ ...window.saved, dateOfPhoto: '1975' }, window.saved).then(photo => photo.dateOfPhoto, error => error.message); });
+  server.online = true;
+  await setOnline(page, false); await setOnline(page, true); // tries at once
+  await expect.poll(() => records.photos.one).toMatchObject({ description: 'Orchard', location: 'Nitra', dateOfPhoto: '1975' });
+  expect(await page.evaluate(() => window.later)).toBe('1975');
+  expect(records.photoFiles.one.scans).toEqual({ [SCAN]: DETAILS });
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); await storageService.savePhoto(window.typed, window.typed, window.saved); });
+  expect(records.photoFiles.one.scans).toEqual({ [SCAN]: { ...DETAILS, back: 'Unsaved' } });
+});
+
+test('an edit of nothing but the details fails without a connection, and changes nothing', async ({ page }) => {
+  const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
+  await read(page);
+  server.online = false;
+  await expect(save(page, { scan: SCAN, details: { back: 'Unsaved' } })).rejects.toThrow();
+  server.online = true;
+  await save(page, { scan: SCAN, details: { path: 'c/b.tif' } });
+  expect(records.photoFiles.one.scans).toEqual({ [SCAN]: { ...DETAILS, path: 'c/b.tif' } });
+});
+
+test('the copy on this device has the details that were just saved, and those of a turned scan', async ({ page }) => {
+  const { records } = await openCloudApp(page, { role: 'editor', data: kept() });
+  await read(page);
+  const offline = async () => {
+    await page.waitForTimeout(700);
+    await setOnline(page, false);
+    const photo = await page.evaluate(async () => { const { originalRevision, fileDetails } = (await (await import('/services/storageService.ts')).storageService.loadPhotos()).find(({ id }) => id === 'one'); return { originalRevision, fileDetails }; });
+    await setOnline(page, true);
+    return photo;
+  };
+  await save(page, { scan: SCAN, details: { back: 'To Eva' } });
+  expect((await offline()).fileDetails).toEqual({ [SCAN]: { ...DETAILS, back: 'To Eva' } });
+  await read(page);
+  await page.evaluate(async () => { await (await import('/services/storageService.ts')).storageService.rotatePhoto(window.known, 1); });
+  const { originalRevision } = records.photos.one;
+  expect(await offline()).toEqual({ originalRevision, fileDetails: { [originalRevision]: { ...DETAILS, back: 'To Eva' } } });
+});

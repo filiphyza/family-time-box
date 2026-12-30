@@ -13,7 +13,7 @@ import { JobsButton, type PhotoSimilarityJob } from './components/JobsButton';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, photoChanges, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
-import { ArchiveNotOpenError, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
+import { ArchiveNotOpenError, DetailsNotSaved, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
@@ -533,6 +533,7 @@ const App: React.FC = () => {
         return true;
     } catch (e) {
         console.error("Failed to save update", e);
+        if (e instanceof DetailsNotSaved && e.photo && archiveVersion === loadVersion.current) committedPhotos.current.set(updated.id, e.photo); // the rest is saved
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           const refused = isRefused(e), stored = committedPhotos.current.get(updated.id);
           if (refused && stored) {

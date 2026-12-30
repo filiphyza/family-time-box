@@ -376,3 +376,45 @@ test('file details are compared three ways: whoever changed a field last has the
   expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1976' })).toEqual({ details: { ...all, back: '1976' }, conflict: false });
   expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1977' })).toEqual({ details: { ...all, back: '1977' }, conflict: true });
 });
+
+test('a mark of Claude that would be dropped keeps both sides, unless somebody took it away', async ({ page }) => {
+  await page.goto('/');
+  const merge = (base, source, target) => page.evaluate(async sides => (await import('/utils/movedDetails.ts')).mergeDetails(...sides.map(side => side ?? undefined)), [base, source, target]);
+  const claude = { title: 'Lake', byClaude: true };
+  expect(await merge(null, claude, { comment: 'By hand' })).toEqual({ details: { title: 'Lake', comment: 'By hand' }, conflict: true });
+  expect(await merge(null, claude, { title: 'Lake', comment: 'By hand' })).toMatchObject({ conflict: true });
+  // The kept photo's own mark stays.
+  expect(await merge(null, { title: 'Lake', comment: 'By hand' }, claude)).toEqual({ details: { ...claude, comment: 'By hand' }, conflict: false });
+  expect(await merge(claude, claude, { title: 'By hand' })).toEqual({ details: { title: 'By hand' }, conflict: false });
+  expect(await merge(null, claude, null)).toEqual({ details: claude, conflict: false });
+});
+
+test('what was copied is trusted only for the same two entries, and only while both photos know it', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { copyDetails, withEntries } = await import('/utils/movedDetails.ts');
+    const photo = (id, scans, fileDetails) => ({ id, originalRevision: `${id}-0`, otherScans: scans.map(scan => ({ id: scan })), fileDetails });
+    const b = photo('b', ['x'], { x: { back: 'Of b' } }), a = photo('a', ['x', 'x-b'], { 'x-b': { back: 'Of a' } });
+    const [kept, other] = copyDetails(a, 'x', b, 'x'), entries = ([{ fileDetails }]) => Object.fromEntries(Object.entries(fileDetails).filter(([name]) => !name.endsWith('~base')));
+    const corrected = withEntries(kept, { x: { back: 'Corrected' } });
+    return [entries(copyDetails(corrected, 'x', other, 'x')), entries(copyDetails(kept, 'x-b', other, 'x')), entries(copyDetails(corrected, 'x', b, 'x'))];
+  });
+  expect(result[0]).toEqual({ x: { back: 'Corrected' }, 'x-b': { back: 'Of a' } });
+  expect(result[1]).toEqual({ x: { back: 'Of b' }, 'x-b': { back: 'Of a' }, 'x-b~b': { back: 'Of b' } });
+  expect(result[2]).toEqual({ x: { back: 'Corrected' }, 'x-b': { back: 'Of a' }, 'x~b': { back: 'Of b' } });
+});
+
+test('what a photo said about a scan never replaces something else that it said before', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { copyAllDetails, copyDetails, isCopied, moveDetails, renameDetails } = await import('/utils/movedDetails.ts');
+    const photo = (id, scans, fileDetails) => ({ id, originalRevision: `${id}-0`, otherScans: scans.map(scan => ({ id: scan })), fileDetails });
+    const entries = ({ fileDetails }) => Object.fromEntries(Object.entries(fileDetails).filter(([name]) => !name.endsWith('~base')).map(([name, { back }]) => [name, back]));
+    const own = photo('a', ['x'], { x: { back: 'Own' }, 'x~b': { back: 'Earlier' } }), b = photo('b', ['x'], { x: { back: 'Now' } }), gone = photo('b', [], { x: { back: 'Now' } });
+    const names = new Map([['b-0', 'b-0']]), [joined, other] = copyAllDetails(own, gone, names), twice = copyAllDetails(joined, other, names)[0];
+    return { copied: entries(copyDetails(own, 'x', b, 'x')[0]), moved: entries(moveDetails(own, b, 'x')[0]), joined: entries(joined), twice: entries(twice), complete: isCopied(twice, other, names), before: isCopied(own, gone, names),
+      turned: entries(renameDetails({ ...photo('a', ['y'], { x: { back: 'Typed' }, y: { back: 'Own' }, 'x~a': { back: 'Earlier' } }) }, 'x', 'y', undefined)) };
+  });
+  const both = { x: 'Own', 'x~b': 'Earlier', 'x~b~b': 'Now' };
+  expect(result).toEqual({ copied: both, moved: both, joined: both, twice: both, complete: true, before: false, turned: { y: 'Own', 'y~a': 'Typed', 'y~a~a': 'Earlier' } });
+});
