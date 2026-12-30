@@ -75,7 +75,7 @@ export const parsePhotoCommentDate = (comment: string): string | undefined => fi
 // --- What stands beside the date. These work on small letters without accents.
 
 const listed = (words: string) => words.split(' ');
-const GUESSES = listed('cca ca circa okolo kolem asi asik nejspis patrne hadam vraj priblizne zhruba mozno zrejme pravdepodobne snad odhad odhadom odhadnute odhadnuty odhadovane around about approx approximately probably perhaps maybe');
+const GUESSES = listed('cca ca circa okolo kolem asi asik nejspis patrne hadam vraj priblizne zhruba mozno zrejme pravdepodobne snad odhad odhadom odhadnute odhadnuty odhadovane cirka tusim myslim udajne possibly likely estimated est around about approx approximately probably perhaps maybe');
 /** guess: the date is unsure. limit: so is a year after it. filler: says nothing without the date. part: the same, but about more than the date. time: worth keeping. */
 type Kind = 'guess' | 'limit' | 'filler' | 'part' | 'time';
 const kinds = new Map<string, Kind>(([
@@ -95,13 +95,16 @@ const readBefore = (text: string, end: number) => {
   let start = end, unsure = false, lead = false, needsDate = false, kept = false, onlyYear = true;
   const kindAt = (index: number): Kind | undefined => {
     const token = tokens[index]?.[0] ?? '', at = tokens[index]?.index ?? 0;
-    if (token === '~' || token === '≈' || token === '?' && /^$|[\s(]/.test(text.charAt(from + at - 1))) return 'guess';
+    if ('~≈±'.includes(token || ' ') || token === '?' && /^$|[\s(]/.test(text.charAt(from + at - 1))) return 'guess';
     return kinds.get(token) ?? kinds.get(token.replace('.', ''));
   };
   for (let index = 0; index < tokens.length; index++) {
     const [token] = tokens[index];
     if (token === '(' || token === '[') { kept = true; continue; }
-    if (/[\d.]/.test(token) && index) { kept = true; onlyYear = false; continue; } // "asi 12. 7. roku 1975"
+    if (/[,–—-]/.test(token) && kindAt(index + 1) === 'guess') continue;
+    if (/[,–—-]/.test(token) && kindAt(index + 1) === 'time') { kept = true; onlyYear = false; continue; } // "asi leto, 1975"
+    if (/^(?:rok|roky|rokov|r)\.?$/.test(token) && /\d/.test(tokens[index + 1]?.[0] ?? '')) break; // somebody's age
+    if (/^[\d.]$/.test(token) && index) { kept = true; onlyYear = false; continue; } // "asi 12. 7. roku 1975"
     if (token === ':' && ['guess', 'filler'].includes(kindAt(index + 1) ?? '')) continue;
     if (token === ')' && kindAt(index + 1) === 'guess' && tokens[index + 2]?.[0] === '(') index++;
     const kind = kindAt(index);
@@ -116,17 +119,18 @@ const readBefore = (text: string, end: number) => {
   return { start, unsure, lead, needsDate };
 };
 
-const GUESS_AFTER = `(?:${GUESSES.join('|')})(?!\\p{L})\\.?\\??`;
+const GUESS_AFTER = `(?:${GUESSES.join('|')}|(?:podla|dle) odhadu|(?:priblizn|odhadovan|neist|nejist)\\p{L}{1,2}(?: (?:datum|rok))?|uncertain)(?!\\p{L})\\.?\\??`;
+const PHRASE_ENDS = '(?=[^\\S\\n]*(?:$|[)\\],;.–—\\n]|-\\s))';
 const guessesAfter = [
-  `(?:[,–—-]\\s*)?(?:\\?+|\\(\\s*(?:${GUESS_AFTER}|\\?+)\\s*\\))`,
-  `${GUESS_AFTER}(?=[^\\S\\n]*(?:$|[)\\],;.–—\\n]))`, // "1990 asi na dvore" guesses the place,
-  `[,:–—-]\\s*${GUESS_AFTER}(?=[^\\S\\n]*(?:$|[)\\]\\n]))`, // and "1990, asi Eva" the person.
+  `(?:[,–—-]\\s*)?(?:\\?+|±(?!\\s*\\d)|[([]\\s*(?:${GUESS_AFTER}|\\?+)\\s*[)\\]])`,
+  `(?:[,:–—-]\\s*)?${GUESS_AFTER}${PHRASE_ENDS}`, // "1990 asi na dvore" guesses the place, "1990, asi Eva" the person.
 ].join('|');
 const guessAfter = new RegExp(`^\\s*(?:${guessesAfter})`, 'u'), guessAfterBracket = new RegExp(`^\\s*[)\\]]\\s*(?:${guessesAfter})`, 'u');
+const BORN = '(?:narod(?:il[aoi]?|en[yaei]?)|narozen[aiy]?|born)(?!\\p{L})';
 /** Such a year is seldom the photo's. */
-const birthOrDeathBefore = /(?:(?<!\p{L})(?:nar|narod(?!enin)\p{L}*|umr\p{L}+|zomr\p{L}+|zemr\p{L}+|born|died)\.?(?:\s+s[ae])?|[*†])[\s:]*$/u;
-/** "odhad podľa účesu", "alebo skôr", "1970-te roky": unsure, and not to be separated from the date. */
-const remarkAfter = /^(?:-?(?:te|tych|ych)(?!\p{L})|\s*[)\]]?\s*[,:–—-]?\s*\(?\s*(?:odhad|(?:(?:mozno|asi|alebo|nebo|ci|a|aj|i|or|and|maybe|perhaps)\s+){1,3}(?:skor|neskor|drive?|pozdeji|earlier|later)(?!\p{L})))/u;
+const birthOrDeathBefore = new RegExp(`(?:(?<!\\p{L})(?:nar|${BORN}|umr\\p{L}+|zomr\\p{L}+|zemr\\p{L}+|died)\\.?(?:\\s+s[ae])?|[*†])[\\s:]*$`, 'u');
+/** "odhad podľa účesu", "alebo skôr", "1970-te roky", "± 2 roky": unsure, and not to be separated from the date. */
+const remarkAfter = /^(?:-?(?:te|tych|ych)(?!\p{L})|\s*[)\]]?\s*[,:–—-]?\s*\(?\s*(?:odhad|(?:podla|dle)\s+odhad|±|(?:(?:mozno|asi|alebo|nebo|ci|a|aj|i|or|and|maybe|perhaps)\s+){1,3}(?:skor|neskor|drive?|pozdeji|earlier|later)(?!\p{L})))/u;
 
 const isUnsure = (text: string, { start, end }: Place) => {
   const before = readBefore(text, start), after = text.slice(end, end + LONGEST_PHRASE);
@@ -136,7 +140,7 @@ const isUnsure = (text: string, { start, end }: Place) => {
 
 // Words that are broken without what follows or stands before them.
 const needsDateAfter = new Set(listed('na a aj i az alebo nebo ci medzi ako este uz len nar sa si se som sme ste jsem jsme je su bol bola boli bolo byl byla byli and or to is was were since'));
-const verbBeforeDate = /^(?:narod(?!enin)|umr|zomr|zemr|zahyn|postaven|zalozen|kupen|vznik|ozen|vydal|vdal|bral[ai]?$|maturoval|skoncil|zacal|otvoren|born|died|built|married|founded)/;
+const verbBeforeDate = new RegExp(`^(?:${BORN}|umr|zomr|zemr|zahyn|postaven|zalozen|kupen|vznik|ozen|vydal|vdal|bral[ai]?$|maturoval|skoncil|zacal|otvoren|died|built|married|founded)`, 'u');
 const needsDateBefore = /^(?:a|aj|i|alebo|nebo|ci|az|do|rok|roku|roky|rokov|bol[aio]?|byl[aio]?|sme|som|ste|jsme|jsem|sa|si|se|je|su|and|or|to|was|were|is|we)(?!\p{L})/u;
 const isGap = (letter: string, more = '') => /[\s,;:–—/|-]/.test(letter) || more.includes(letter);
 const separates = (gap: string) => /\S|\n/.test(gap);
@@ -163,9 +167,10 @@ const cutDate = ({ text, raw }: Caption, { start, end }: Place): Caption | undef
   while (right < text.length && isGap(text[right], '.!…')) right++;
   const gapBefore = text.slice(left, start), gapAfter = text.slice(end, right), wordsBefore = text.slice(Math.max(0, left - LONGEST_PHRASE), left), wordsAfter = text.slice(right, right + LONGEST_PHRASE);
   const first = !left || /[([]$/.test(wordsBefore), last = right === text.length || /^[)\]]/.test(wordsAfter), sentenceEnds = /[.!?…]$/.test(wordsBefore);
+  const word = /(\p{L}+)\.?$/u.exec(wordsBefore)?.[1] ?? '';
+  if (/^\s*:?\s*$/.test(gapBefore) && verbBeforeDate.test(word)) return undefined;
   if (!first && !separates(gapBefore)) {
-    const word = /(\p{L}+)\.?$/u.exec(wordsBefore)?.[1] ?? '';
-    if (needsDateAfter.has(word) || verbBeforeDate.test(word) || /[*†+&]$/.test(wordsBefore) || lead && !sentenceEnds || !gapBefore && !bracketed) return undefined;
+    if (needsDateAfter.has(word) || /[*†+&]$/.test(wordsBefore) || lead && !sentenceEnds || !gapBefore && !bracketed) return undefined;
   }
   if (!last && (separates(gapAfter) ? /^[-/]$/.test(gapAfter) : lead || needsDateBefore.test(wordsAfter) || !gapAfter && !bracketed)) return undefined;
   if (!first && !last && !bracketed && !((separates(gapBefore) || sentenceEnds) && separates(gapAfter))) return undefined;
@@ -187,13 +192,17 @@ const FIRST_PHOTO = 1826;
 const HIDDEN = '¤', hide = (text: string) => HIDDEN.repeat(text.length);
 /** The comment as text to search, of the same length, without numbers and names that only look like dates. Undefined when it has a range of years. */
 const searchable = (raw: string, presentYear: number): string | undefined => {
-  const numbered = raw.replace(/(?<!\p{L})(?:[Čč]\.|[Čč][Íí][Ss](?:\.|[Ll]\p{L})|[Nn][or]\.|[#№])\s*(?:[dp]\.\s*)?\d+(?:[./-]\d+)*/gu, hide)
-    .replace(/(?<!\d)\d{1,6}(?=\s*(?:m|km|kg|[Kk]čs?|Sk)(?!\p{L}))/gu, hide);
-  if (/(?<!\d)\d{4}\s*[-–—/]\s*\d{4}(?!\d)/.test(numbered)) return undefined;
-  return numbered.replace(/(?<!\d)\d{4}(?!\d)/g, year => Number(year) < FIRST_PHOTO || Number(year) > presentYear ? hide(year) : year)
-    .replace(/(?<!\p{L})(?:ján(?!\p{L})|[ČC](?=\.))/giu, word => word === 'c' || word === 'č' ? word : hide(word)) // "c. 1975" is a guess, "Eva C." a name
+  const capitals = !/\p{Ll}/u.test(raw); // Otherwise "Eva Č. 1975" is a name.
+  const numbered = raw.replace(/(?<!\p{L})(?:[Čč]\.|[Čč][Íí][Ss](?:\.|[Ll]\p{L})|[Nn][OoRr]\.|[#№])\s*(?:[DdPp]\.\s*)?\d+(?:[./-]\d+)*/gu, number => number.startsWith('Č.') && !capitals ? number : hide(number))
+    .replace(/(?<!\d)\d{1,6}(?=\s*(?:m\.\s*n\.|(?:m(?!\.)|km|kg|[Kk]čs?|Sk)(?!\p{L})))/gu, hide);
+  const canBeYear = (year: string) => Number(year) >= FIRST_PHOTO && Number(year) <= presentYear;
+  for (const [, from, to] of numbered.matchAll(/(?<!\d)(\d{4})\s*[-–—/]\s*(\d{4})(?!\d)/g)) if (canBeYear(from) || canBeYear(to)) return undefined;
+  return numbered.replace(/(?<!\d)\d{4}(?!\d)/g, year => canBeYear(year) ? year : hide(year))
+    .replace(/\+\/?-/g, sign => '±'.padEnd(sign.length))
+    .replace(/(?<!\p{L})(?:ján(?!\p{L})|č(?=\.))/giu, hide)
+    .replace(/(?<=[\p{L}.][^\S\n]*)(?<!\p{L})C(?=\.)/gu, hide) // "C. 1975" is a guess, "Eva C." a name
     .replace(/[^\x00-\x7f]/gu, letter => (normalized(letter) + hide(letter)).slice(0, letter.length)).toLowerCase()
-    .replace(/(?<=(?<!\p{L})(?:r|cca|ca))\.(?=\d{4}(?!\d))/gu, ' '); // "r.1975"
+    .replace(/(?<!\p{L})c\.(?=\d{4}(?!\d))/gu, '~ ').replace(/(?<=(?<!\p{L})(?:r|cca|ca))\.(?=\d{4}(?!\d))/gu, ' '); // "r.1975"
 };
 
 /** The date with what stands beside it: whether it is a guess, and the comment without it, or all of it when it might not read well. */
