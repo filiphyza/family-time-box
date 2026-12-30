@@ -52,7 +52,7 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  * Answers reads from `data[project][collection][id]` the way Firestore streams them, and refuses everything else.
  * With `writes`, transactions, queued writes and image files work too; several contexts can share the same `data`.
  * `role` and `personId`: the member record of whoever signs in, unless `data` has one; without a `role` there is none.
- * `deniedLists`: collections nobody may list. `deniedRecords`: collections of which nobody may read a single record. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
+ * `deniedLists`: collections nobody may list. `deniedRecords`: collections of which nobody may read a single record; `cutRecords`: the same, but as if the server could not be reached. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `listed`: gets the name of a collection and the ids a list of it returns, and says whether the connection is cut instead of answering.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
@@ -60,7 +60,7 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], listed: null, links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
+  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], cutRecords: [], listed: null, links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
   server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
@@ -194,6 +194,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const records = data[database.split('/')[1]] || {};
         const collection = addTarget.query?.structuredQuery.from[0].collectionId;
         const single = addTarget.documents?.documents[0].split('/').at(-2);
+        if (server.cutRecords.includes(single)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 14, message: 'Cut' } } }); channel.wake(); continue; }
         if (server.deniedLists.includes(collection) || server.deniedRecords.includes(single)) { put({ targetChange: { targetChangeType: 'REMOVE', targetIds: [target], cause: { code: 7, message: 'Denied' } } }); channel.wake(); continue; }
         const asked = addTarget.query?.structuredQuery;
         const ids = collection && matching(asked, records[collection] || {});

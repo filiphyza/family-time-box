@@ -3,12 +3,14 @@ import { ChevronDown, FileText } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { storageService } from '../services/storageService';
 import { detailsOfShownScan, namesNotOnPhoto, shownScanId, type EditableDetail } from '../utils/fileDetails';
+import { hasScan } from '../utils/fileSource';
 import { fileDetailsTranslations, formatTaken } from '../utils/fileDetailsTranslations';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import { translations } from '../utils/translations';
 import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 
 type OnChange = (field: EditableDetail, value: string) => void;
+type Typed = Partial<Record<EditableDetail, string>>;
 
 const Row: React.FC<React.PropsWithChildren<{ label: React.ReactNode }>> = ({ label, children }) =>
   <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-3"><dt className="break-words text-ink-soft">{label}</dt><dd className="min-w-0 whitespace-pre-line text-ink [overflow-wrap:anywhere]">{children}</dd></div>;
@@ -57,12 +59,24 @@ interface Props {
 export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange, onAddPerson }) => {
   const [open, setOpen] = useState(false), panelId = useId(), toggle = useRef<HTMLButtonElement>(null);
   const f = fileDetailsTranslations[language], details = detailsOfShownScan(photo), names = details ? namesNotOnPhoto(photo, details) : [];
-  const [unsaved, setUnsaved] = useState<{ field: EditableDetail; value: string }>(), scanId = shownScanId(photo);
-  useUnsavedInput(Boolean(unsaved));
+  const [unsaved, setUnsaved] = useState<Typed>({}), scanId = shownScanId(photo), lost = Object.entries(unsaved) as [EditableDetail, string][];
+  const typed = useRef<{ scanId: string; texts: Typed }>({ scanId, texts: {} });
+  useUnsavedInput(lost.length > 0);
   const change: OnChange = (field, value) => {
-    if (!onChange(scanId, field, value)) setUnsaved({ field, value });
-    else setUnsaved(kept => kept?.field === field ? undefined : kept);
+    if (!onChange(scanId, field, value)) setUnsaved(kept => ({ ...kept, [field]: value }));
+    else {
+      if (typed.current.scanId === scanId) typed.current.texts[field] = value;
+      setUnsaved(({ [field]: _saved, ...kept }) => kept);
+    }
   };
+  // Another device turned the scan before this one noticed: what was typed about it was refused, unless it went along to the new name.
+  useEffect(() => {
+    const { scanId: before, texts } = typed.current;
+    typed.current = { scanId, texts: {} };
+    if (before === scanId || hasScan(photo, before)) return;
+    const missing = (Object.entries(texts) as [EditableDetail, string][]).filter(([field, text]) => text.trim() && text !== details?.[field]);
+    if (missing.length) setUnsaved(kept => ({ ...kept, ...Object.fromEntries(missing) }));
+  }, [scanId]);
   const { fileName = photo.fileName, printSize, printSizeCalculated, title, comment, subject, keywords, author, taken, camera, gps, byClaude } = details ?? {};
   const field = (name: EditableDetail, help?: string) => <DetailField key={`${scanId} ${name}`} field={name} label={f.fields[name]} value={details?.[name] ?? ''} help={help} onChange={change} />;
   const text = (name: keyof typeof f.fields, value?: string, claude = false) => value ? <Row label={f.fields[name]}>{value}{claude && <span className="ml-2 whitespace-nowrap rounded border border-hairline px-1 text-xs text-ink-soft">{f.byClaude}</span>}</Row> : null;
@@ -72,7 +86,7 @@ export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange,
     onAddPerson(name);
   };
   return <div className="space-y-3">
-    {unsaved && <div role="alert" className="space-y-2 rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200"><p>{translations[language].photoSaveFailed}</p><p className="whitespace-pre-line text-ink [overflow-wrap:anywhere]">{f.fields[unsaved.field]}: {unsaved.value}</p></div>}
+    {lost.length > 0 && <div role="alert" className="space-y-2 rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200"><p>{translations[language].photoSaveFailed}</p>{lost.map(([field, value]) => <p key={field} className="whitespace-pre-line text-ink [overflow-wrap:anywhere]">{f.fields[field]}: {value}</p>)}</div>}
     <button ref={toggle} type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)} className="flex min-h-[40px] w-full items-center gap-2 rounded border border-dashed border-edge px-3 text-left text-sm font-medium text-ink-soft hover:border-ink-soft hover:text-ink">
       <FileText size={16} aria-hidden="true" /><span className="flex-1">{translations[language].fileDetails}</span>
       <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`} />

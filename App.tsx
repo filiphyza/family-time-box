@@ -18,7 +18,7 @@ import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, 
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
-import { fileTexts } from './utils/fileSource';
+import { fileTexts, withoutGoneDetails } from './utils/fileSource';
 import { loadFileDetails, prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
@@ -531,6 +531,7 @@ const App: React.FC = () => {
         }
     } catch (e) {
         console.error("Failed to save update", e);
+        if (e instanceof PhotoChangedElsewhere) void refreshPhoto(updated.id);
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           const refused = isRefused(e), stored = committedPhotos.current.get(updated.id);
           if (refused && stored) {
@@ -1107,7 +1108,7 @@ const App: React.FC = () => {
       const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
       committedPhotos.current.set(id, latest);
       // Edits still waiting to be saved stay on top.
-      const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, rebasePhoto(latest, base, photo)) : photo;
+      const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, withoutGoneDetails(latest, rebasePhoto(latest, base, photo))) : photo;
       if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return true;
       photosRef.current = photosRef.current.map(merge);
       setPhotos(current => current.map(merge));

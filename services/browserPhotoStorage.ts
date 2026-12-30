@@ -1,6 +1,6 @@
 import type { Photo, FamilyTreeData, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
-import { movePhotoDetails, type CopiedDetails, type DetailsPlace } from '../utils/fileSource';
-import { applyPhotoChanges, photoChanges, type PhotoChange } from '../utils/photoChanges';
+import { detailsOfGoneScan } from '../utils/fileSource';
+import { applyPhotoChanges, PhotoChangedElsewhere, photoChanges, type PhotoChange } from '../utils/photoChanges';
 import { keepCompared, putScanIndex, withoutIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { withPeople, type PhotoPeople } from '../utils/personDirectory';
 import { BrowserFamilyTreeStorage } from './browserFamilyTreeStorage';
@@ -110,7 +110,9 @@ export class BrowserPhotoStorage {
         request.onsuccess = () => {
           try {
             if (!request.result) throw new Error('The photo is no longer in this archive.');
-            store.put(applyPhotoChanges(request.result, photoChanges(base, photo)));
+            const changes = photoChanges(base, photo);
+            if (detailsOfGoneScan(request.result, changes)) throw new PhotoChangedElsewhere();
+            store.put(applyPhotoChanges(request.result, changes));
           } catch (error) { failure = error; transaction.abort(); }
         };
       }
@@ -145,22 +147,21 @@ export class BrowserPhotoStorage {
     });
   }
 
-  async copyFileDetails(from: DetailsPlace, to: DetailsPlace | null, remove = false): Promise<CopiedDetails> {
+  async changeFileDetails(ids: string[], change: (photos: Photo[]) => Photo[]): Promise<void> {
     const db = await this.ready();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readwrite'), store = transaction.objectStore(STORE_NAME);
-      const requests = [...new Set([from.photoId, to?.photoId ?? from.photoId])].map(id => store.get(id));
-      let failure: unknown, copied: CopiedDetails;
+      const requests = ids.map(id => store.get(id));
+      let failure: unknown;
       // Requests are answered in order, so all of them are there.
       requests.at(-1)!.onsuccess = () => {
         try {
-          const moved = movePhotoDetails(requests.flatMap(({ result }) => result ?? []), from, to, remove);
-          copied = moved.copied;
-          for (const photo of moved.changed) store.put(photo);
+          const photos: Photo[] = requests.flatMap(({ result }) => result ?? []);
+          for (const photo of change(photos)) if (!photos.includes(photo)) store.put(photo);
         } catch (error) { failure = error; transaction.abort(); }
       };
-      transaction.oncomplete = () => resolve(copied);
-      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not copy the file details.'));
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Could not change the file details.'));
       transaction.onerror = () => {};
     });
   }

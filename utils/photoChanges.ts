@@ -32,6 +32,8 @@ const listChange = (path: string[], before: unknown[], after: unknown[]): PhotoC
   return { path, added, removed };
 };
 
+export class PhotoChangedElsewhere extends Error {}
+
 /** What turns `before` into `after`. */
 export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
   const changes: PhotoChange[] = [];

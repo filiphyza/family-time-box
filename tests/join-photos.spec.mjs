@@ -361,14 +361,18 @@ test('file details are no detail of the photo: they are neither asked nor missed
   expect(await page.evaluate(async ({ result, b, match }) => (await import('/utils/joinPhotos.ts')).missesDetails(result, b, match), { result, b, match: SAME })).toBe(false);
 });
 
-test('a copy of file details fills in what is missing, and says whether all of them are there', async ({ page }) => {
+test('file details are compared three ways: whoever changed a field last has the say, and only a conflict keeps both', async ({ page }) => {
   await page.goto('/');
-  const copy = (source, target) => page.evaluate(async ([source, target]) => (await import('/utils/fileSource.ts')).copyDetails(source ?? undefined, target ?? undefined), [source, target]);
-  const all = { fileName: 'b.tif', title: 'Lake', byClaude: true, printSize: '9 × 13 cm', printSizeCalculated: true, camera: { make: 'Vzor' } };
-  expect(await copy(null, null)).toEqual({ complete: true });
-  expect(await copy(null, all)).toEqual({ details: all, complete: true });
-  expect(await copy(all, null)).toEqual({ details: all, complete: true });
-  expect(await copy(all, { ...all, back: '1975' })).toEqual({ details: { ...all, back: '1975' }, complete: true });
-  // A mark is about a value, so it does not go to another one.
-  expect(await copy(all, { fileName: 'b.tif', title: 'By hand', printSize: '10 × 15 cm' })).toEqual({ details: { fileName: 'b.tif', title: 'By hand', printSize: '10 × 15 cm', camera: { make: 'Vzor' } }, complete: false });
+  const merge = (base, source, target) => page.evaluate(async sides => (await import('/utils/movedDetails.ts')).mergeDetails(...sides.map(side => side ?? undefined)), [base, source, target]);
+  const all = { fileName: 'b.tif', title: 'Lake', byClaude: true, printSize: '9 × 13 cm', printSizeCalculated: true, camera: { make: 'Vzor' }, back: '1975' };
+  expect(await merge(null, all, null)).toEqual({ details: all, conflict: false });
+  expect(await merge(null, all, { ...all, path: 'c' })).toEqual({ details: { ...all, path: 'c' }, conflict: false });
+  // Without a copy in between, nobody knows who is right. A mark is about a value, so it does not go to another one.
+  expect(await merge(null, all, { back: '1976', printSize: '10 × 15 cm' })).toEqual({ details: { ...all, back: '1976', printSize: '10 × 15 cm', printSizeCalculated: undefined }, conflict: true });
+  const { back: _back, ...cleared } = all, { printSizeCalculated: _mark, ...sized } = { ...all, printSize: '10 × 15 cm' };
+  expect(await merge(all, cleared, all)).toEqual({ details: cleared, conflict: false });
+  expect(await merge(all, all, cleared)).toEqual({ details: cleared, conflict: false });
+  expect(await merge(all, sized, { ...all, back: '1976' })).toEqual({ details: { ...sized, back: '1976' }, conflict: false });
+  expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1976' })).toEqual({ details: { ...all, back: '1976' }, conflict: false });
+  expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1977' })).toEqual({ details: { ...all, back: '1977' }, conflict: true });
 });

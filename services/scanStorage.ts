@@ -1,6 +1,7 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
-import { holdsDetails, shownScanId, type DetailsPlace } from '../utils/fileSource';
+import { shownScanId } from '../utils/fileSource';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
+import { baseName, copyAllDetails, copyDetails, isAbout, isBaseFrom, isCopied, takeDetails, withEntries, withoutEntries } from '../utils/movedDetails';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
 import { turnPositions } from '../utils/restoredFrame';
@@ -138,32 +139,26 @@ const isFileOf = (address: string | undefined, id: string) => Boolean(address?.i
 
 // --- File details
 
-type Files = NonNullable<Photo['fileDetails']>;
-const withDetails = (photo: Photo, details: Files): Photo => Object.keys(details).length ? { ...photo, fileDetails: { ...photo.fileDetails, ...details } } : photo;
-/**
- * Copies the details of the scans that `from` has or had, under their names in the photo `toId`; returns what is there now. Where both
- * say something else about a scan, `from` has its say under a second name: nobody sees it, but it is not lost with that photo.
- */
-const copyAllDetails = async (adapter: StorageAdapter, from: Photo, toId: string, names: Map<string, string>): Promise<Files> => {
-  const result: Files = {};
-  for (const scanId of new Set([...names.keys(), ...Object.keys(from.fileDetails || {})])) {
-    for (let name = names.get(scanId) ?? scanId, complete = false; !complete; name = `${name}~${from.id}`) {
-      const copied = await adapter.copyFileDetails({ photoId: from.id, scanId }, { photoId: toId, scanId: name });
-      if (copied?.details) result[name] = copied.details;
-      complete = copied?.complete ?? true;
-    }
-  }
-  return result;
+/** False: the rules refuse them. Asked before anything is changed: when they cannot be reached just now, the work stops here, as nothing would move them later. */
+const takesDetails = async (adapter: StorageAdapter, id: string): Promise<boolean> => await adapter.readsFileDetails?.(id) ?? true;
+/** The stored details after a change, by photo. */
+type StoredDetails = Map<string, Photo['fileDetails']>;
+const changeDetails = async (adapter: StorageAdapter, ids: string[], change: (photos: Map<string, Photo>) => (Photo | undefined)[]): Promise<StoredDetails> => {
+  let result: Photo[] = [];
+  await adapter.changeFileDetails(ids, photos => result = change(new Map(photos.map(photo => [photo.id, photo]))).filter(photo => photo !== undefined));
+  return new Map(result.map(({ id, fileDetails }) => [id, fileDetails]));
 };
-/** After the record: removes the details of a scan that the photo does not name any more, if they are in `to`. When that fails they stay where they are, which harms nobody. */
-const dropDetails = async ({ adapter, remember }: OpenArchive, photo: Photo, scanId: string, to: DetailsPlace | null): Promise<{ photo: Photo; moved?: FileDetails }> => {
-  let moved: FileDetails | undefined;
-  try { moved = (await adapter.copyFileDetails({ photoId: photo.id, scanId }, to, true))?.details; }
+/** The same for one photo. */
+const changeDetailsOf = (adapter: StorageAdapter, id: string, change: (photo: Photo) => Photo) => changeDetails(adapter, [id], photos => [...photos.values()].map(change));
+const withStored = (photo: Photo, stored?: StoredDetails): Photo => {
+  if (!stored?.has(photo.id)) return photo;
+  const { fileDetails: _old, ...rest } = photo, now = stored.get(photo.id);
+  return now && Object.keys(now).length ? { ...rest, fileDetails: now } : rest;
+};
+/** After the record, which does not name the old place any more. When this fails, an entry stays there that nobody sees. If its scan ever comes back, the details that come with it replace the entry. */
+const tidyDetails = async (work: () => Promise<StoredDetails | undefined>): Promise<StoredDetails | undefined> => {
+  try { return await work(); }
   catch (error) { console.warn('The file details of a scan could not be removed from their old place.', error); }
-  if (!photo.fileDetails?.[scanId]) return { photo, moved };
-  const { [scanId]: _gone, ...fileDetails } = photo.fileDetails, next = { ...photo, fileDetails };
-  remember(next);
-  return { photo: next, moved };
 };
 
 // --- Joining
@@ -175,6 +170,12 @@ const joinAnew = async (open: OpenArchive, kept: Photo, removedId: string): Prom
   throw new PhotoChangedElsewhere();
 };
 
+/** `names`: of the other photo's scans in the kept one. */
+const joinDetails = (adapter: StorageAdapter, keptId: string, otherId: string, names: Map<string, string>): Promise<StoredDetails> => changeDetails(adapter, [keptId, otherId], photos => {
+  const [kept, other] = [photos.get(keptId), photos.get(otherId)];
+  return [kept && other ? copyAllDetails(kept, other, names) : kept];
+});
+
 export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> => {
   if (kept.id === removed.id) throw new Error('A photo cannot be joined with itself.');
   const photo = await turn(async open => {
@@ -185,6 +186,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
     if (!stored || !latest || !again && !samePhoto(latest, kept)) throw new PhotoChangedElsewhere();
     if (!other && again) { remember(latest); return latest; }
     if (!other || !samePhoto(other, removed)) throw new PhotoChangedElsewhere();
+    const takes = await takesDetails(adapter, removed.id);
     // Notes that are a record of their own may just not be joined yet, which is made up for below.
     const addsNotes = adapter.notesApart && choices.fields.notes !== 'kept' && choices.fields.notes !== 'removed';
     if (again && missesDetails(addsNotes ? { ...latest, notes: joinTwoTexts(latest.notes, other.notes) } : latest, other, match)) return joinAnew(open, kept, removed.id);
@@ -211,7 +213,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
     // Copying can take long.
     const still = await loadLatest(open, removed);
     if (!still || !samePhoto(still, removed)) throw new PhotoChangedElsewhere();
-    const details = await copyAllDetails(adapter, still, kept.id, names);
+    const details = takes ? await joinDetails(adapter, kept.id, removed.id, names) : undefined;
     let notes = latest.notes;
     let result = await saveChange(open, { latest, stored }, now => {
       const marked = copied.reduce((photo, { own, theirs }) => withLatestMark(photo, own, theirs, theirs.id === shownScanId(other)), now), others = (marked.otherScans || []).filter(({ id }) => !failed.has(id));
@@ -232,13 +234,14 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
       else notes = now.notes;
       if (notes !== undefined) result = { ...result, notes };
     }
-    remember(result = withDetails(result, details));
+    remember(result = withStored(result, details));
     return result;
   });
   // Outside the queue, as it saves the family tree.
   await onKept();
   return turn(async open => {
-    const { adapter, forget, photos, remember } = open, other = await loadLatest(open, removed);
+    const { adapter, forget, photos, remember } = open, other = await loadLatest(open, removed), present = () => photos().find(({ id }) => id === kept.id) ?? photo;
+    let readsFiles = false;
     if (other) {
       if (!samePhoto(other, removed)) return joinAnew(open, photo, removed.id);
       const stored = await readStored(adapter, kept.id);
@@ -251,23 +254,24 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, ma
       }
       if ([...scansOf(stored).flatMap(scan => [scan.originalUrl, scan.restoredUrl]), stored.thumbnailUrl].some(address => isFileOf(address, removed.id))) throw new Error('The joined photo uses a file of the other one, which therefore stays.');
       // Again, as some may have been written since.
-      const details = await copyAllDetails(adapter, other, kept.id, names);
-      remember(withDetails(photos().find(({ id }) => id === kept.id) ?? photo, details));
+      readsFiles = await takesDetails(adapter, removed.id);
+      if (readsFiles) remember(withStored(present(), await joinDetails(adapter, kept.id, removed.id, names)));
       // Comparing can take long, so both are looked at once more in the very step that deletes.
       let changed = false;
       const check = (now: Photo | undefined, keptNow: Photo | undefined) => {
         changed = Boolean(now && !samePhoto(now, other));
         if (changed || !keptNow || !samePhoto(keptNow, stored)) throw new PhotoChangedElsewhere();
-        const there = Object.values(keptNow.fileDetails || {}), complete = Object.values(now?.fileDetails || {}).every(entry => there.some(own => holdsDetails(own, entry)));
-        // Written just now: joining once more copies it. Without the list of all details, nobody knows whose they are, and they stay.
-        if (!complete && !adapter.detailsUnavailable) throw new PhotoChangedElsewhere();
-        return complete;
+        // Written just now: joining once more copies it.
+        if (now && readsFiles && !isCopied(keptNow, now, names)) throw new PhotoChangedElsewhere();
       };
-      try { await adapter.deletePhoto(removed.id, { otherId: kept.id, check }); }
+      try { await adapter.deletePhoto(removed.id, { otherId: kept.id, readsFiles, check }); }
       catch (error) { if (changed) return joinAnew(open, photo, removed.id); throw error; }
     }
     forget(removed.id);
-    return photos().find(({ id }) => id === kept.id) ?? photo;
+    // Only now, as another try would need to know what was copied.
+    const tidied = await tidyDetails(async () => (other ? readsFiles : await takesDetails(adapter, kept.id)) ? changeDetailsOf(adapter, kept.id, item => withoutEntries(item, isBaseFrom(removed.id))) : undefined);
+    if (tidied) remember(withStored(present(), tidied));
+    return present();
   });
 };
 
@@ -323,6 +327,7 @@ export const rotatePhoto = (turn: ScanTurn, photo: Photo, known: Photo, turns: Q
     if (!stored || !latest || shownScanId(latest) !== shownScanId(photo) || storedAddress(latest.restoredUrl) !== storedAddress(photo.restoredUrl)) throw new PhotoChangedElsewhere();
     return { stored, latest };
   };
+  const takes = await takesDetails(adapter, photo.id);
   let shown = await read();
   const edited = applyPhotoChanges(shown.latest, photoChanges(withoutIndexes(known) as Photo, withoutIndexes(photo) as Photo).filter(({ path }) => !NOT_COMPARED.has(path[0])));
   if (photoChanges(shown.latest, edited).length) { await adapter.savePhoto(edited, false, shown.latest); shown = await read(); }
@@ -331,14 +336,19 @@ export const rotatePhoto = (turn: ScanTurn, photo: Photo, known: Photo, turns: Q
   for (const address of [copy.originalUrl, copy.restoredUrl]) if (address) pages.set(address, await adapter.scanAddress(address));
   const images: Partial<Photo> = { thumbnailUrl: await createThumbnail(restored || original!), thumbnailSource: restored ? 'restored' : 'original' };
   const originalRevision = crypto.randomUUID(); // one for this turn, however often the change is made
-  const oldId = shownScanId(shown.stored), place = { photoId: photo.id, scanId: originalRevision };
-  const copied = await adapter.copyFileDetails({ photoId: photo.id, scanId: oldId }, place);
+  const oldId = shownScanId(shown.stored);
+  let copied: FileDetails | undefined;
+  const before = takes ? await changeDetailsOf(adapter, photo.id, item => withEntries(item, { [originalRevision]: copied = item.fileDetails?.[oldId] })) : undefined;
   const turned = await saveChange(open, shown, (now, saved) => ({ ...now, ...turnPositions(now, turns), ...saved, ...copy, originalRevision, isRestoring: false }), { images, pages, newScan: true });
-  const { photo: result, moved = copied?.details } = await dropDetails(open, turned, oldId, place);
-  if (!moved) return result;
-  const complete = withDetails(result, { [originalRevision]: moved });
-  open.remember(complete);
-  return complete;
+  if (!takes) return turned;
+  const after = await tidyDetails(() => changeDetailsOf(adapter, photo.id, item => {
+    const source = item.fileDetails?.[oldId];
+    // Without one it is done already, and only the answer was lost.
+    return source ? withEntries(takeDetails(item, originalRevision, photo.id, source, copied), { [oldId]: undefined }) : item;
+  }));
+  const result = withStored(turned, after ?? before);
+  open.remember(result);
+  return result;
 });
 
 const scanIn = (photo: Photo, scanId: string): ScanRef => {
@@ -360,7 +370,11 @@ const removeScan = (open: OpenArchive, shown: { latest: Photo; stored: Photo }, 
 export const deleteScan = (turn: ScanTurn, photo: Photo, scanId: string): Promise<Photo> => turn(async open => {
   const shown = await readShown(open, photo);
   scanIn(shown.stored, scanId);
-  return (await dropDetails(open, await removeScan(open, shown, scanId), scanId, null)).photo;
+  const { adapter, remember } = open, left = await removeScan(open, shown, scanId);
+  const details = await tidyDetails(async () => await takesDetails(adapter, photo.id) ? changeDetailsOf(adapter, photo.id, item => withoutEntries(item, isAbout(scanId))) : undefined);
+  const result = withStored(left, details);
+  if (details) remember(result);
+  return result;
 });
 
 const withPageAddresses = async <T extends ScanPictures & Pick<Photo, 'thumbnailUrl'>>(adapter: StorageAdapter, photo: T): Promise<T> => {
@@ -376,6 +390,7 @@ export const separateScan = (turn: ScanTurn, photo: Photo, scanId: string, newId
     const stored = await readStored(adapter, id);
     return stored && shownScanId(stored) === scan.id && stored.separateFrom?.includes(photo.id) && await ownScan(adapter, stored, scan, shown.stored) ? stored : undefined;
   };
+  const takes = await takesDetails(adapter, photo.id), base = baseName(scanId, photo.id);
   const candidates = [newId, ...photos().filter(item => shownScanId(item) === scan.id && item.id !== photo.id).map(({ id }) => id)];
   // An earlier try may have made the photo already.
   let separate: Photo | undefined;
@@ -383,21 +398,22 @@ export const separateScan = (turn: ScanTurn, photo: Photo, scanId: string, newId
     const made = await madeOfIt(id), latest = made && await adapter.loadPhoto(made);
     if (latest) separate = await withPageAddresses(adapter, latest);
   }
-  const place = { photoId: separate?.id ?? newId, scanId };
   if (separate) {
-    const copied = await adapter.copyFileDetails({ photoId: photo.id, scanId }, place);
-    remember(separate = withDetails(separate, copied?.details ? { [scanId]: copied.details } : {}));
+    const ownId = separate.id;
+    if (takes) remember(separate = withStored(separate, await changeDetails(adapter, [ownId, photo.id], stored => {
+      const own = stored.get(ownId), from = stored.get(photo.id);
+      return [own && from ? copyDetails(own, scanId, from, scanId) : own];
+    })));
   } else {
     if (await readStored(adapter, newId)) throw new Error('There is a photo with this id already.');
     const { originalUrl, restoredUrl } = scan, copy: ScanPictures = await adapter.storeScan(newId, { originalUrl, ...(restoredUrl ? { restoredUrl } : {}) });
     const pages = await withPageAddresses(adapter, copy);
-    // In the cloud they are there before the photo, elsewhere they come with it.
-    const copied = await adapter.copyFileDetails({ photoId: photo.id, scanId }, place);
+    const copied = takes ? (await changeDetailsOf(adapter, photo.id, item => item)).get(photo.id)?.[scanId] : undefined;
     const { otherScans: _scans, mergedIds: _merged, fileDetails: _files, series, ...details } = withoutScan(withoutIndexes(shown.latest) as Photo);
     const made: Photo = {
       ...details, ...movedToScan(details as Photo, match), id: newId, ...copy, originalRevision: scan.id, fileName: scan.fileName,
       // One photo stands for a series.
-      ...(copied?.details ? { fileDetails: { [scanId]: copied.details } } : {}), ...(series ? { series: { id: series.id, name: series.name } } : {}), ...(scan.needsRescan === undefined ? {} : { needsRescan: scan.needsRescan }), ...(scan.restoredFrame ? { restoredFrame: scan.restoredFrame } : {}),
+      ...(copied ? { fileDetails: { [scanId]: copied, [base]: copied } } : {}), ...(series ? { series: { id: series.id, name: series.name } } : {}), ...(scan.needsRescan === undefined ? {} : { needsRescan: scan.needsRescan }), ...(scan.restoredFrame ? { restoredFrame: scan.restoredFrame } : {}),
       separateFrom: [...new Set([...details.separateFrom || [], photo.id])],
       thumbnailUrl: await createThumbnail(pages.restoredUrl || pages.originalUrl), thumbnailSource: copy.restoredUrl ? 'restored' : 'original',
     };
@@ -406,7 +422,15 @@ export const separateScan = (turn: ScanTurn, photo: Photo, scanId: string, newId
     remember(separate, true);
     if (!await madeOfIt(newId)) throw new Error('The scan is not complete in its own photo, so it also stays in the other one.');
   }
-  const { photo: rest, moved } = await dropDetails(open, await removeScan(open, shown, scanId), scanId, place);
-  if (moved) remember(separate = withDetails(separate, { [scanId]: moved }));
-  return { photo: rest, separate };
+  const rest = await removeScan(open, shown, scanId), ownId = separate.id;
+  if (!takes) return { photo: rest, separate };
+  const details = await tidyDetails(() => changeDetails(adapter, [photo.id, ownId], stored => {
+    const from = stored.get(photo.id), own = stored.get(ownId), source = from?.fileDetails?.[scanId];
+    if (!from || !own) return [];
+    // Without a source it is done already, and only the answer was lost.
+    return [withEntries(from, { [scanId]: undefined }), withEntries(source ? takeDetails(own, scanId, photo.id, source, own.fileDetails?.[base]) : own, { [base]: undefined })];
+  }));
+  const result = { photo: withStored(rest, details), separate: withStored(separate, details) };
+  if (details) { remember(result.photo); remember(result.separate); }
+  return result;
 });

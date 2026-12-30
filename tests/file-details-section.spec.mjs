@@ -211,7 +211,7 @@ test('search finds the texts of all scans that the photo has', async ({ page }) 
   await seed(page, { fileName: 'img100.tif' }, { otherScans: [{ id: 'scan-2', originalUrl: 'data:,', fileName: 'two.png' }] });
   await page.evaluate(async scan => {
     const { storageService } = await import('/services/storageService.ts'), known = (await storageService.loadPhotos()).find(({ id }) => id === 'one');
-    await storageService.savePhoto({ ...known, fileDetails: { [scan]: { fileName: 'img100.tif' }, 'scan-2': { back: 'Pre krstnú mamu' }, gone: { back: 'Zahodený' } } }, known);
+    await storageService.adapter.savePhoto({ ...known, fileDetails: { [scan]: { fileName: 'img100.tif' }, 'scan-2': { back: 'Pre krstnú mamu' }, gone: { back: 'Zahodený' } } });
   }, SCAN);
   await page.goto('/');
   const shown = () => page.locator('main img').evaluateAll(images => images.map(({ alt }) => alt).sort());
@@ -347,6 +347,31 @@ test.describe('in the cloud', () => {
     await box(page, 'Text on the back').blur();
     await expect(editor(page).getByRole('alert')).toContainText('You no longer have permission');
     await expect(box(page, 'Text on the back')).toHaveValue('Pre Evu');
+  });
+
+  test('texts typed before the page notices a turn on another device stay, with the error of the editor', async ({ page }) => {
+    const { records } = await openCloudApp(page, { role: 'editor', data: data() });
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).click();
+    await page.waitForTimeout(700); // the photo was read again
+    Object.assign(records.photos.one, { originalRevision: 'turned', originalUrl: `${records.photos.one.originalUrl}&turned=1` });
+    records.photoFiles.one = { scans: { turned: JSON.parse(JSON.stringify(FULL)) } };
+    await box(page, 'Text on the back').fill('Pre Annu');
+    await box(page, 'Text on the back').blur();
+    const alert = editor(page).getByRole('alert').filter({ hasText: 'Text on the back' });
+    await expect(alert).toContainText('Changes could not be saved');
+    await expect(alert).toContainText('Pre Annu');
+    expect(records.photoFiles.one.scans).toEqual({ turned: FULL });
+    // The page knows the turned picture now, so everything can be saved again.
+    await expect(box(page, 'Text on the back')).toHaveValue('Pre Evu');
+    await box(page, 'Path on disk').fill('c/b.tif');
+    await box(page, 'Path on disk').blur();
+    await expect.poll(() => records.photoFiles.one.scans).toEqual({ turned: { ...FULL, path: 'c/b.tif' } });
+    await expect(alert).toContainText('Pre Annu');
+    await box(page, 'Text on the back').fill('Pre Annu');
+    await box(page, 'Text on the back').blur();
+    await expect.poll(() => records.photoFiles.one.scans).toEqual({ turned: { ...FULL, path: 'c/b.tif', back: 'Pre Annu' } });
+    await expect(alert).toHaveCount(0);
   });
 
   test('a relative has neither the section nor a hit', async ({ page }) => {
