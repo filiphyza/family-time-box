@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Language } from '../types';
 import { loadHistory, type HistoryFilter, type StoredHistoryEntry } from '../services/history';
 import { listMembers } from '../services/memberAdmin';
-import { EDITOR_HISTORY, OWNER_HISTORY, type HistoryChange, type HistoryKind } from '../utils/history';
+import { details, EDITOR_HISTORY, OWNER_HISTORY, type HistoryChange, type HistoryKind } from '../utils/history';
 import { historyTranslations } from '../utils/historyTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { personLabel } from '../utils/people';
@@ -67,12 +67,15 @@ const Line: React.FC<{ label: string; text: string; showAll: string }> = ({ labe
 </div>;
 
 /** All details of what is gone, or of how something was at the start. */
-const Record_: React.FC<{ record: Record<string, unknown>; words: Describer }> = ({ record, words: { h, name, show } }) => {
-  const lines = Object.entries(record).flatMap(([field, value]) => {
+const Record_: React.FC<{ kind: HistoryKind; record: Record<string, unknown>; words: Describer }> = ({ kind, record, words: { h, name, show } }) => {
+  // All that a file record says is inside its scans.
+  const fields = kind !== 'file' ? Object.entries(record)
+    : Object.entries((record.scans ?? {}) as Record<string, Record<string, unknown>>).flatMap(([id, scan]) => [...details(scan)].map(([field, value]) => [`scans.${id}.${field}`, value] as const));
+  const lines = fields.flatMap(([field, value]) => {
     const found = name(field), empty = value === undefined || value === null || value === '' || typeof value === 'object' && !Object.keys(value as object).length;
-    return !found || empty || FILES.has(field) || typeof value === 'object' && !Array.isArray(value) ? [] : [{ label: found.label, text: show(found.field, value) }];
+    return !found || empty || FILES.has(field) || typeof value === 'object' && !Array.isArray(value) ? [] : [{ key: field, label: found.label, text: show(found.field, value) }];
   });
-  return lines.length ? <details><summary className="cursor-pointer text-ink-soft underline">{h.details}</summary><div className="space-y-1 pt-1">{lines.map(line => <Line key={line.label} {...line} showAll={h.showAll} />)}</div></details> : null;
+  return lines.length ? <details><summary className="cursor-pointer text-ink-soft underline">{h.details}</summary><div className="space-y-1 pt-1">{lines.map(({ key, ...line }) => <Line key={key} {...line} showAll={h.showAll} />)}</div></details> : null;
 };
 
 const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: Language; targets: SuggestionTargets; named: boolean }> = ({ entry, words, language, targets, named }) => {
@@ -87,13 +90,16 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
   };
   const title = !suggestion ? h.actions[action] : action === 'deleted' ? h.takenBack : (record.status === 'confirmed' || record.status === 'dismissed' ? h.decided[record.status] : h.suggested).replace('{by}', suggestedBy).replace('{who}', who);
   const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
-    : changes.flatMap((change, index) => { const shown = line(change); return shown && !changes.slice(0, index).some(other => { const same = line(other); return same?.label === shown.label && same.text === shown.text; }) ? [shown] : []; });
+    : changes.flatMap((change, index) => { const shown = line(change);
+      // Lines with one name are one thing, as the two of a portrait; under "scans." they may be two scans.
+      const told = () => changes.slice(0, index).some(other => { const same = line(other); return same?.label === shown!.label && (!change.field.startsWith('scans.') || same.text === shown!.text); });
+      return shown && !told() ? [shown] : []; });
   return <li className="space-y-1 py-3 text-sm text-ink">
     <p className="text-xs text-ink-soft"><time dateTime={new Date(at).toISOString()}>{time}</time>{!suggestion && <> · <span className="font-semibold text-ink">{who}</span></>}{via === 'claude' && ` · ${h.withClaude}`}{late && ` · ${h.late}`}</p>
     {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion || kind === 'notes' || kind === 'file' ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
     {(suggestion || action !== 'changed') && <p>{title}</p>}
     {lines.map(item => <Line key={item.label + item.text} {...item} showAll={h.showAll} />)}
-    {!suggestion && (action === 'deleted' || action === 'start' || action === 'created') && <Record_ record={record} words={words} />}
+    {!suggestion && (action === 'deleted' || action === 'start' || action === 'created') && <Record_ kind={kind} record={record} words={words} />}
   </li>;
 };
 

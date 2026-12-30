@@ -63,7 +63,7 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
 };
 
 /** The single details of a record, those inside others as "unconfirmed.date". Lists stay whole. */
-const details = (record: Data, prefix = ''): Map<string, unknown> => new Map(Object.entries(record).flatMap(([field, value]) =>
+export const details = (record: Data, prefix = ''): Map<string, unknown> => new Map(Object.entries(record).flatMap(([field, value]) =>
   isGroup(value) ? [...details(value, `${prefix}${field}.`)] : value === undefined ? [] : [[prefix + field, value] as const]));
 /** Without the key in the link of an image: it is renewed for all images at once (functions/src/images.ts), and the image stays the same. */
 const sameImage = (value: string) => value.startsWith('https://firebasestorage.googleapis.com/') ? value.replace(/([?&])token=[\w-]+/, '$1') : value;

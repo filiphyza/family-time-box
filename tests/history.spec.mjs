@@ -191,6 +191,22 @@ test('changed file details are listed with their photo, each scan with its own l
   await expect(items(page)).toHaveCount(1);
 });
 
+for (const action of ['created', 'deleted']) test(`the file details of a ${action} entry can be read, those of each scan`, async ({ page }) => {
+  const record = { kind: 'photo', targetId: 'one', scans: { s1: { comment: 'Lake', gps: { lat: 48.5 } }, s2: { comment: 'Hill', keywords: ['boat', 'oar'] } } };
+  await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', action, targets: ['photo:one'], record }) }), role: 'editor' });
+  await openAll(page);
+  await items(page).getByText('Details', { exact: true }).click();
+  for (const line of ['comment: Lake', 'gps.lat: 48.5', 'comment: Hill', 'keywords: boat, oar']) await expect(items(page).getByText(line, { exact: true })).toBeVisible();
+  await expect(items(page)).not.toContainText('scans.');
+});
+
+test('a portrait replaced by a cropped one is one line', async ({ page }) => {
+  const changes = [change('avatarCrop.x', undefined, 1), change('avatarCrop.y', undefined, 2), change('avatarPhotoId', 'a', 'b')];
+  await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'person', targetId: 'uncle', targets: ['person:uncle'], changes }) }) });
+  await openAll(page);
+  await expect(items(page).getByText('Portrait:')).toHaveCount(1);
+});
+
 for (const width of [1280, 375]) test(`fits ${width} px in Slovak`, async ({ page }) => {
   await page.setViewportSize({ width, height: 800 });
   await openCloudApp(page, { data: data(), language: 'sk' });
