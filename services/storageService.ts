@@ -15,14 +15,14 @@ import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFi
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, type Firestore, type Transaction,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, type Firestore, type Transaction, type WriteBatch,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 import type { SearchDataProgress } from './searchData';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
 import { decideFamilySuggestion, readFamilySuggestion, readFamilySuggestions, sendFamilySuggestion, withdrawFamilySuggestion, type FamilySuggestionStore } from './familySuggestionStorage';
 import { permissionsOf, type Member } from '../utils/roles';
-import { PHOTO_NOTES, withNotes } from '../utils/privateNotes';
+import { PHOTO_FILES, PHOTO_NOTES, withFiles, withNotes } from '../utils/privateNotes';
 import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, applyStoredChanges, indexesOf, keepCompared, putScanIndex, withIndexes, withoutIndexes, type PhotoIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
@@ -94,8 +94,10 @@ export interface StorageAdapter {
   storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
   /** An address the page can show, for a stored one. */
   scanAddress(stored: string): Promise<string>;
-  /** The internal notes are a record of their own, so `saveResult` cannot change them. */
+  /** The internal notes and the file details are records of their own, so `saveResult` cannot change them. */
   readonly notesApart?: boolean;
+  /** The file details could not be read when the photos were loaded: there are none, and none are saved over them. */
+  readonly detailsUnavailable?: boolean;
   /** Left out where changeTree takes care of the photos. */
   /** Changes who is on these photos as they are stored now; those that were deleted are left out. */
   savePhotoPeople?(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void>;
@@ -701,6 +703,50 @@ class CloudStorageAdapter implements StorageAdapter {
     const member = this.opener === undefined ? await this.loadMember() : this.opener;
     return Boolean(member && permissionsOf(member.role).edit);
   }
+  detailsUnavailable = false;
+  private warnings = new Set<string>();
+  private warnOnce(message: string, ...reason: unknown[]) {
+    if (!this.warnings.has(message)) console.warn(message, ...reason);
+    this.warnings.add(message);
+  }
+  /** The file details of all photos. Without them, for example while the rules do not know them yet, the photos are still there. */
+  private async loadFileDetails(): Promise<Map<string, { scans?: unknown }>> {
+    if (!await this.readsNotes()) return new Map();
+    try {
+      const { docs, empty, metadata } = await getDocs(collection(this.db, PHOTO_FILES));
+      // Offline, nothing on this device does not mean that there are none.
+      if (empty && metadata.fromCache) throw new Error('They could not be read from the server.');
+      this.detailsUnavailable = false;
+      return new Map(docs.map(snapshot => [snapshot.id, snapshot.data()]));
+    } catch (error) {
+      this.detailsUnavailable = true;
+      this.warnOnce('The file details could not be read.', error);
+      return new Map();
+    }
+  }
+  /** Those of one photo as they are now, or the known ones when they cannot be read. */
+  private async refreshFileDetails({ id, fileDetails }: Photo): Promise<{ scans?: unknown } | undefined> {
+    if (this.detailsUnavailable || !await this.readsNotes()) return undefined;
+    try { return (await getDocFromServer(doc(this.db, PHOTO_FILES, id))).data(); }
+    catch (error) {
+      this.warnOnce('The file details of a photo could not be read again.', error);
+      return { scans: fileDetails };
+    }
+  }
+  /** Adds only the fields that changed to the batch, so what others wrote stays. Returns whether there are any. */
+  private writeFileDetails(batch: WriteBatch, id: string, changes: PhotoChange[]): boolean {
+    const details = changes.flatMap(change => 'value' in change && change.path[0] === 'fileDetails' ? [{ path: change.path.slice(1), value: change.value }] : []);
+    if (!details.length) return false;
+    if (this.detailsUnavailable) { this.warnOnce('A photo was saved without its file details, as those in the archive could not be read.'); return false; }
+    const scans: Record<string, any> = {}, signed = signature();
+    for (const { path: [scan, field], value } of details) {
+      // Firestore refuses undefined, also inside a value.
+      const stored = value === undefined ? deleteField() : JSON.parse(JSON.stringify(value));
+      if (field === undefined) scans[scan] = stored; else (scans[scan] ??= {})[field] = stored;
+    }
+    batch.set(doc(this.db, PHOTO_FILES, id), { scans, ...signed }, { mergeFields: [...details.map(({ path }) => new FieldPath('scans', ...path)), ...Object.keys(signed)] });
+    return true;
+  }
   listMembers(): Promise<Member[]> { return readMembers(this.db); }
   familySuggestions: FamilySuggestionStore = {
     read: by => readFamilySuggestions(this.db, by), get: id => readFamilySuggestion(this.db, id), send: suggestion => sendFamilySuggestion(this.db, suggestion),
@@ -730,13 +776,13 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) return [];
     try {
       // Photo records are small (the search data lives in photoIndexes) and always come from the server.
-      const [querySnapshot, notes] = await Promise.all([getDocs(collection(this.db, 'photos')), this.readsNotes().then(yes => yes ? getDocs(collection(this.db, PHOTO_NOTES)) : null)]);
+      const [querySnapshot, notes, files] = await Promise.all([getDocs(collection(this.db, 'photos')), this.readsNotes().then(yes => yes ? getDocs(collection(this.db, PHOTO_NOTES)) : null), this.loadFileDetails()]);
       const notesById = new Map(notes?.docs.map(snapshot => [snapshot.id, snapshot.data()]));
       // Offline, nothing on this device does not mean that the archive is empty.
       if (querySnapshot.empty && querySnapshot.metadata.fromCache) throw new Error('The photos could not be read from the server.');
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
-        photos.push(withNotes(unsigned(doc.data()) as Photo, notesById.get(doc.id)));
+        photos.push(withFiles(withNotes(unsigned(doc.data()) as Photo, notesById.get(doc.id)), files.get(doc.id)));
       });
       // Sort by date desc
       return photos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
@@ -756,9 +802,9 @@ class CloudStorageAdapter implements StorageAdapter {
   async loadPhoto(known: Photo): Promise<Photo | null> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     // Never from the device's cache: the point is to see what others saved.
-    const [snapshot, notes] = await Promise.all([getDocFromServer(doc(this.db, 'photos', known.id)), this.readsNotes().then(yes => yes ? getDocFromServer(doc(this.db, PHOTO_NOTES, known.id)) : null)]);
+    const [snapshot, notes, files] = await Promise.all([getDocFromServer(doc(this.db, 'photos', known.id)), this.readsNotes().then(yes => yes ? getDocFromServer(doc(this.db, PHOTO_NOTES, known.id)) : null), this.refreshFileDetails(known)]);
     if (!snapshot.exists()) return null;
-    const record = withNotes(unsigned(snapshot.data()) as Photo, notes?.data());
+    const record = withFiles(withNotes(unsigned(snapshot.data()) as Photo, notes?.data()), files);
     // Search data belongs to one original; it only needs reading again when that was replaced.
     if (record.originalUrl === known.originalUrl) return withIndexes(record, indexesOf(known));
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
@@ -768,7 +814,7 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) return;
     if (base) return this.updatePhoto(base, photo);
 
-    const { notes, ...photoToSave } = withoutIndexes(photo) as Photo;
+    const { notes, fileDetails, ...photoToSave } = withoutIndexes(photo) as Photo;
 
     try {
       // 1. Handle Original URL (if it's base64)
@@ -798,6 +844,7 @@ class CloudStorageAdapter implements StorageAdapter {
       const batch = writeBatch(this.db);
       batch.set(doc(this.db, "photos", photo.id), { ...photoToSave, ...signature() });
       if (notes) batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes, ...signature() });
+      this.writeFileDetails(batch, photo.id, photoChanges({} as Photo, { fileDetails } as Photo));
       if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
       await batch.commit();
 
@@ -818,7 +865,10 @@ class CloudStorageAdapter implements StorageAdapter {
       // Each part is signed, as the rules look at them one by one.
       const signed = Object.entries(signature()).flat();
       const update = (path: string[], value: unknown) => batch.update(reference, new FieldPath(...path), value, ...signed);
+      // Changing the photo as well makes this fail when it was deleted elsewhere.
+      if (this.writeFileDetails(batch, photo.id, changes)) update(['fileDetails'], deleteField());
       for (const change of changes) {
+        if (change.path[0] === 'fileDetails') continue;
         if ('value' in change && change.path[0] === 'notes') { // to their own record, and out of the photo if it still carries some
           batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes: change.value ?? '', ...signature() });
           update(change.path, deleteField());
@@ -878,7 +928,7 @@ class CloudStorageAdapter implements StorageAdapter {
           const files = sent.changes.filter(change => 'value' in change && uploadedAddresses.includes(change.value));
           if (sameValue(applyPhotoChanges(before, files.length ? files : sent.changes), before)) return photoChanges(sent.before, before);
         }
-        const decided = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
+        const { fileDetails: _apart, ...decided } = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
         for (const change of changes) {
           // A list was read in this transaction, so it can be written whole.
           const value = 'added' in change ? after[change.path[0] as keyof Photo] : change.value;
@@ -955,10 +1005,11 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) { if (condition) throw new Error('Cloud storage is not initialized'); return; }
     try {
         const record = doc(this.db, "photos", id);
-        /** Changes the record only if it, its notes and the other photo are as they have to be; otherwise the server refuses. */
+        const notes = doc(this.db, PHOTO_NOTES, id), files = doc(this.db, PHOTO_FILES, id);
+        /** Changes the record only if it, its notes, its file details and the other photo are as they have to be; otherwise the server refuses. */
         const checked = (change: (transaction: Transaction) => void) => runTransaction(this.db, async transaction => {
-          const [photo, notes, other] = (await Promise.all([record, doc(this.db, PHOTO_NOTES, id), doc(this.db, 'photos', condition!.otherId)].map(item => transaction.get(item)))).map(item => item.data());
-          condition!.check(photo && withNotes(unsigned(photo) as Photo, notes), unsigned(other) as Photo | undefined);
+          const [photo, other, itsNotes, itsFiles] = (await Promise.all([record, doc(this.db, 'photos', condition!.otherId), notes, ...(this.detailsUnavailable ? [] : [files])].map(item => transaction.get(item)))).map(item => item.data());
+          condition!.check(photo && withFiles(withNotes(unsigned(photo) as Photo, itsNotes), itsFiles), unsigned(other) as Photo | undefined);
           if (photo) change(transaction);
         });
         // The mark is a change of its own, so there is a moment between the two. That is why both check.
@@ -967,9 +1018,10 @@ class CloudStorageAdapter implements StorageAdapter {
         // Its search data goes too; a leftover record would only cost downloads.
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
-        const notes = doc(this.db, PHOTO_NOTES, id);
-        try { await deleteSigned(fields => updateDoc(notes, fields), () => deleteDoc(notes)); }
-        catch (cleanupError) { console.warn('Could not remove the notes of a deleted photo.', cleanupError); }
+        for (const [part, name] of [[notes, 'notes'], [files, 'file details']] as const) {
+          try { await deleteSigned(fields => updateDoc(part, fields), () => deleteDoc(part)); }
+          catch (cleanupError) { console.warn(`Could not remove the ${name} of a deleted photo.`, cleanupError); }
+        }
         // Remove the image files too; leftover files would keep using storage quota.
         try {
           const files = await listAll(ref(this.storage, `photos/${id}`));
@@ -1304,6 +1356,8 @@ class StorageService {
   }
   /** What relatives suggested; null outside the cloud, where there are none. */
   public familySuggestions(): FamilySuggestionStore | null { return this.adapter.familySuggestions ?? null; }
+  /** Whether the file details could not be read, so there are none to show or change. */
+  public fileDetailsUnavailable(): boolean { return Boolean(this.adapter.detailsUnavailable); }
   /** Everyone who may open the archive; nobody but the owner outside the cloud. */
   public async listMembers(): Promise<Member[]> { return await this.adapter.listMembers?.() ?? []; }
 
@@ -1601,6 +1655,7 @@ class StorageService {
       if (!cached) this.indexesTouched.add(photo.id);
       const prepared = await this.prepareThumbnail(current, adapter);
       await adapter.savePhoto(prepared, !cached, cached);
+      if (adapter.detailsUnavailable) delete prepared.fileDetails; // not saved, so the page must not show them
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;
     });
