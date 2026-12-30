@@ -54,6 +54,26 @@ for (const [comment, date, unsure, rest] of [
   ['Možno Eva na dvore, 1975', '1975', false, 'Možno Eva na dvore'], ['asi E. Vzorová, 1975', '1975', false, 'asi E. Vzorová'], ['asi 20 detí, 1975', '1975', false, 'asi 20 detí'],
   // The guess of an earlier sentence is about that one.
   ['Asi v lete. Vzorov 1975', '1975', false, 'Asi v lete. Vzorov'], ['Asi v škôlke. Rok 1975', '1975', false, 'Asi v škôlke.'], ['Asi v škôlke\nVzorov 1975', '1975', false, 'Asi v škôlke\nVzorov'], ['Asi u Dr. Vzora 1975', '1975', true, 'Asi u Dr. Vzora'], ['Okolo jazera. V roku 1975', '1975', false, 'Okolo jazera.'],
+  // Feasts, holidays and days are time words.
+  ...['okolo Veľkej noci', 'Eva, okolo Veľkej noci', 'okolo prázdnin', 'kolem prázdnin', 'asi Štedrý deň', 'asi Štedrý večer', 'asi Vianočné sviatky', 'asi Veľkonočný pondelok', 'asi Letné prázdniny', 'asi Sobota', 'okolo sviatkov',
+    'okolo Mikuláša', 'okolo Dušičiek', 'okolo fašiangov', 'okolo sv. Mikuláša'].map(guess => [`${guess} 1975`, '1975', true, guess]),
+  ...['asi Nový rok 1975', 'okolo Nového roku 1975', 'okolo polovice roku 1975'].map(comment => [comment, '1975', true, comment]),
+  ['asi Prvý máj 1975', '1975-05', true, 'asi Prvý'], ['okolo soboty 12.7.1975', '1975-07-12', true, 'okolo soboty'], ['Okolo jazera 1975', '1975', false, 'Okolo jazera'], ['asi Eva 1975', '1975', false, 'asi Eva'],
+  ['1975 (okolo jazera)', '1975', false, 'okolo jazera'], ['1975 (okolo domu)', '1975', false, 'okolo domu'], ['1975 (okolo Vianoc)', '1975', true, 'okolo Vianoc'],
+  ...['okolo letných prázdnin', 'okolo Evinej svadby', 'okolo mojich narodenín', 'okolo Všetkých svätých', 'okolo Troch kráľov', 'okolo stredy', 'okolo víkendu', 'kolem svátků', 'kolem pololetí', 'kolem pátku', 'around the holidays', 'around my birthday',
+    'around Thanksgiving', 'asi Deň matiek', 'asi Prvé sväté prijímanie', 'asi Svadba', 'asi Štědrý den', 'asi Neděle', 'možno Hody', 'podľa mňa', 'nie som si istá,', 'neviem presne,', 'plus mínus', 'viac-menej', 'give or take']
+    .map(guess => [`${guess} 1975`, '1975', true, guess.replace(',', '')]),
+  ...['okolo školského roka 1975', 'kolem půlky roku 1975', 'okolo Štedrého dňa 1975', 'asi 70-te roky 1975', '1975-ish'].map(comment => [comment, '1975', true, comment]),
+  ...['1975 alebo tak', '1975 or so', '1975 plus mínus', '1975 tak nejak', '1975, presne neviem', '1975 – nie som si istá', '1975, ale nie som si istý', '1975, nevím přesně', '1975, neviem', '1975 (neviem presne)', '1975 tak približne', '1975 tak okolo',
+    'roughly in 1975', '1975 roughly', '1975 či tak', 'Okolo. 1975'].map(comment => [comment, '1975', true, '']),
+  ['okolo pondelka 14.7.1975', '1975-07-14', true, 'okolo pondelka'], ['asi 60-tych rokoch 1965', '1965', true, 'asi 60-tych rokoch'], ['okolo 70-tych rokov, 1975', '1975', true, 'okolo 70-tych rokov'], ['1975 (asi Sobota)', '1975', true, 'asi Sobota'],
+  // "okolo" of a place, and ages.
+  ['Všetci okolo. 1975', '1975', false, 'Všetci okolo.'], ['Deti okolo. Rok 1975', '1975', false, 'Deti okolo.'], ['1975 (okolo nás deti)', '1975', false, 'okolo nás deti'], ['1975, neviem kto to je', '1975', false, 'neviem kto to je'],
+  ['asi 3 týždne stará Eva 1975', '1975', false, 'asi 3 týždne stará Eva'], ['Eva asi 3 mesiace 1975', '1975', false, 'Eva asi 3 mesiace'], ['Babka asi 70 rokov, 1975', '1975', false, 'Babka asi 70 rokov'],
+  // Only a real abbreviation keeps a sentence open.
+  ['S tetou Pr. 1975', '1975', false, 'S tetou Pr.'], ['Tu som ja. Rok 1975', '1975', false, 'Tu som ja.'],
+  ['Otec, mama a ja. v roku 1975', '1975', false, 'Otec, mama a ja.'], ['Eva a Pr. 1975', '1975', false, 'Eva a Pr.'],
+  ['asi 60-te roky, 1965', '1965', true, 'asi 60-te roky'], ['asi 70 roky 1975', '1975', true, 'asi 70 roky'], ['1975 tak asi', '1975', true, ''], ['1975, neviem presne', '1975', true, ''],
   // Labels go with the date.
   ['Dátum: 1975', '1975', false, ''], ['Rok: 1975', '1975', false, ''], ['Dátum: 1975, Miesto: Vzorov', '1975', false, 'Miesto: Vzorov'], ['❤️ 1975 Eva', '1975', false, '❤️ 1975 Eva'], ['Eva ❤️, 1975', '1975', false, 'Eva ❤️'],
 ]) test(`comment with a date: ${JSON.stringify(comment)}`, () => {
@@ -69,7 +89,7 @@ for (const [comment, date, unsure, rest] of [
   ['Možno Ján, 1975', '1975', false, 'Možno Ján'], ['Kriváň 1975 m.', '1975', false, 'Kriváň 1975 m.'], ['ASI V LETE 1975', '1975', true, 'ASI V LETE'],
   ['Dvor, cca r.1975', '1975', true, 'Dvor'], ['ca.1975', '1975', true, ''],
   ['Kriváň (2494 m), júl 1975', '1975-07', false, 'Kriváň (2494 m)'], ['Dvor 2000', '2000', false, 'Dvor'], ['Eva C. 1975', '1975', false, 'Eva C.'], ['Vzorov 1826', '1826', false, 'Vzorov'],
-  ...['Vzorov 1234', 'Škoda 1203', '2494 m', 'Na Kriváni (2494 m)', 'tel. 0905 123 456', 'Dom č. 1234, Vzorov', 'Vzorov č. 1234', 'Dom č. 1975', 'Dom číslo 1975', 'auto za 2000 Kčs', 'zľava 1980 Sk', '1900 kg zemiakov', 'Vzorov 1825', 'Vzorov 2001', 'DOM Č. 1975', 'Foto Č. 1950', 'Č. 1950 – Eva', 'Album Č. 12/1975', 'Dom Č. 1950', 'Kriváň (1975 m.)', 'Dom ČÍS. 1975', 'Chata 1975 m n. m.', 'Chata 1975 m.n.m.', 'Eva 1700 – 1975'].map(comment => [comment]),
+  ...['Vzorov 1234', 'Škoda 1203', '2494 m', 'Na Kriváni (2494 m)', 'tel. 0905 123 456', 'Dom č. 1234, Vzorov', 'Vzorov č. 1234', 'Dom č. 1975', 'Dom číslo 1975', 'auto za 2000 Kčs', 'zľava 1980 Sk', '1900 kg zemiakov', 'Vzorov 1825', 'Vzorov 2001', 'DOM Č. 1975', 'Foto Č. 1950', 'Č. 1950 – Eva', 'Album Č. 12/1975', 'Fotka Č. 1950', 'Snímka Č. 1950', 'Obrázok Č. 1950', 'Negatív Č. 1950', 'Chata Č. 1950', 'Dom Č. 1950', 'Kriváň (1975 m.)', 'Dom ČÍS. 1975', 'Chata 1975 m n. m.', 'Chata 1975 m.n.m.', 'Eva 1700 – 1975'].map(comment => [comment]),
 ]) test(`what can be the year of a photo in 2000: ${comment}`, () => {
   expect(parseCommentDate(comment, 2000)).toEqual(date && { date, unsure, rest });
 });
@@ -86,7 +106,7 @@ test('ordinary captions with a plain date are sure', () => {
 test('a comment without a clear date gives none, and long ones take no time', () => {
   for (const comment of ['', 'Na dvore', 'cca 1968–1970', '1968 alebo 1969']) expect(parseCommentDate(comment)).toBeUndefined();
   const start = Date.now();
-  for (const filling of [' ', '\0', '-', '(', '1990 ', 'asi ', 'ASI ', 'v ', '1', '?', '.', 'asi 1990, ', '± ', 'C. ', 'asi, ', 'asi. A ', '1234-']) for (const [first, last] of [['1990', '1990'], ['asi C', 'C. 1990']]) {
+  for (const filling of [' ', '\0', '-', '(', '1990 ', 'asi ', 'ASI ', 'v ', '1', '?', '.', 'asi 1990, ', '± ', 'C. ', 'asi, ', 'asi. A ', '1234-', 'okolo. ', 'Deti okolo Evinej ', 'nie som si ista ']) for (const [first, last] of [['1990', '1990'], ['asi C', 'C. 1990']]) {
     parseCommentDate(first + filling.repeat(65_000 / filling.length) + last);
   }
   parseCommentDate(' '.repeat(10_000_000));

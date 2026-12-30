@@ -89,27 +89,40 @@ const kinds = new Map<string, Kind>(([
   ['time', [...months.keys(), ...listed('na cez on at during vianoce vianoc vanoce vanoc christmas easter velka velku velkonocna velikonoce velikonoc turice dusicky fasiangy advent mikulas silvester silvestra silvestr new prazdniny skolsky monday tuesday wednesday thursday friday saturday sunday'),
     ...listed('jar jari jarou jaro jare jara leto lete leta letom jesen jesene jeseni jesenou zima zime zimy zimou podzim podzimu spring summer autumn fall winter')]],
 ] as Array<[Kind, string[]]>).flatMap(([kind, words]) => words.map(word => [word, kind] as const)));
-const kindOf = (word: string, shortened: boolean): Kind | undefined => kinds.get(word) ?? (shortened && word.length > 1 ? [...kinds].find(([whole]) => whole.startsWith(word))?.[1] : undefined);
+/** Two letters before a full stop are more often the end of a sentence ("a ja.") than a shortened word. */
+const shortest = new Map<string, Kind>([['sk', 'time']]); // "šk. r."
+const kindOf = (word: string, shortened: boolean): Kind | undefined => kinds.get(word) ?? (!shortened ? undefined : word.length > 2 ? [...kinds].find(([whole]) => whole.startsWith(word))?.[1] : shortest.get(word));
+/** Feasts, holidays, days and family events in all their cases. Apart from `kinds`: these only say what a guess is about, and cut nothing from the rest. */
+const timeStem = new RegExp(`^(?:${[
+  'vianoc|vanoc|velk(?:a|u|ej|e|y|ou)$|velkono|velikono|stedr|mikulas|silvest|dusic|turic|letnic|fasiang|masopust|advent|hromnic|vsetkych$|vsech$|troch$|tri$|sviat|svat(?:ek|k)|christmas|xmas|easter|whitsun|thanksgiving|hallowe|boxing',
+  'prazdnin|dovolenk|nov(?:y|eho|om|em|ym)$|letn|zimn|jarn|jesenn|podzimn|polov|polnoc|pulk|pol$|pul$|polrok|pololet|midsummer|midwinter|skolsk|vikend|tyzd|tyden|tydn|mesiac|mesic|holiday|vacation|weekend|week|month|year',
+  'prv(?:y|a|e|eho|ej|om|ym|ni|niho)$|pondel|utor|uter|stred(?:a|u|y|e)$|stvrt|ctvrt|piat|patek|patk|sobot|nedel|(?:mon|tues|wednes|thurs|fri|satur|sun)days?$|den$|dna$|dni$|dne$|day$|vecer|rano$|rana$|noc(?:i|ou)?$|night|evening|morning',
+  'narodenin|narozenin|menin|svadb|svatb|krstin|krtin|pohreb|pohrb|promoc|maturit|stuzk|vyroci|dozink|zatv|zni$|hod(?:y|ov|och)$|birthday|wedding|funeral|christening|graduation|anniversar|harvest',
+].join('|')})`, 'u');
+const isTime = (word: string, shortened: boolean) => kindOf(word, shortened) !== undefined || timeStem.test(word);
 const isShortened = (word: string) => !kinds.has(word) && kindOf(word, true) !== undefined;
 const LONGEST_PHRASE = 80; // Enough for what is looked at around one place; whole texts would make long ones slow.
 
-const GUESS = '(?:cca|ca|cirka|circa|asik?|nejspis|patrne|hadam|vraj|pribl|priblizn\\p{L}*|zhruba|mozno|zrejme|pravdepodobne|snad|odh|odhad\\p{L}*|tusim|myslim|udajne|neist\\p{L}{1,3}|nejist\\p{L}{1,3}|possibly|likely|estimated|est|approx\\p{L}*|probably|perhaps|maybe|uncertain)(?!\\p{L})';
+const GUESS = '(?:cca|ca|cirka|circa|asik?|nejspis|patrne|hadam|vraj|pribl|priblizn\\p{L}*|zhruba|mozno|zrejme|pravdepodobne|snad|odh|odhad\\p{L}*|tusim|myslim|udajne|neist\\p{L}{1,3}|nejist\\p{L}{1,3}|possibly|likely|estimated|est|approx\\p{L}*|probably|perhaps|maybe|uncertain|roughly|plus minus|viac[- ]menej|vice[- ]mene|give or take|not (?:sure|certain)|nie som si ist\\p{L}|nejsem si jist\\p{L}|presne nevi(?:em|m)|nevi(?:em|m) presne|podla mna|podle me)(?!\\p{L})';
 /** These are about places, too. */
 const AROUND = '(?:(?:okolo|kolem|around|about)(?!\\p{L})|c(?=\\.))';
-const guessWord = new RegExp(`^${GUESS}`, 'u'), aroundWord = new RegExp(`^${AROUND}`, 'u'), anyGuess = new RegExp(`^(?:${GUESS}|${AROUND})`, 'u');
+const guessWord = new RegExp(`^${GUESS}`, 'u'), aroundWord = new RegExp(`^${AROUND}`, 'u'), endsWithAround = new RegExp(`${AROUND}$`, 'u'), anyGuess = new RegExp(`^(?:${GUESS}|${AROUND})`, 'u');
 
 /** Whether the guess word that ends at `at` may be about the date. In doubt it is. */
 const canMeanDate = ({ raw, capitals }: Caption, at: number, around: boolean, dates?: Set<number>): boolean => {
   const next = raw.slice(at, at + LONGEST_PHRASE);
-  const [, noun = '', nounDot] = /^\.?\s*\d+(?:[,–-]\d+)?[\s-]*(\p{L}+)(\.?)/u.exec(next) ?? [];
+  if (around && next[0] === '.' && !/c/i.test(raw[at - 1]) && /\p{L}\s+\p{L}+$/u.test(raw.slice(Math.max(0, at - LONGEST_PHRASE), at))) return false; // "Deti okolo."
+  const [, count = '', noun = '', nounDot] = /^\.?\s*(\d+(?:[,–-]\d+)?)[\s-]*(\p{L}+)(\.?)/u.exec(next) ?? [];
   if (noun.length > 1 && !dates?.has(at + next.search(/\d/)) && (capitals || !/^\p{Lu}/u.test(noun))) {
-    if (/^rok(?:y|ov|a)?$/.test(normalized(noun)) || !kindOf(normalized(noun), Boolean(nounDot))) return false; // "asi 2 roky"
+    const name = normalized(noun), decade = /^(?:te|tych|ych)$/.test(name) || /^\d0$/.test(count) && /^(?:roky|rokoch|leta|letech)$/.test(name); // "asi 60-te roky", not "asi 2 roky"
+    if (!decade && (/^rok(?:y|ov|a)?$/.test(name) || !kindOf(name, Boolean(nounDot)))) return false;
   }
-  const [, word, dot = '', following = ''] = (around ? /^\.?\s+(?:the\s+)?(\p{L}+)(\.?)\s*(.?)/u : /^\.?\s+(\p{L}+)(\.?)\s*(.?)/u).exec(next) ?? [];
-  if (around) return /^\.?\s*[\d(]/.test(next) || Boolean(word) && (/^r/.test(normalized(word)) || !/^\p{L}{1,2}$/u.test(word)) && kindOf(normalized(word), Boolean(dot)) !== undefined;
+  const [, word, dot = '', following = '', second = ''] = (around ? /^\.?\s+(?:the\s+|sv\.\s*)?(\p{L}+)(\.?)\s*(.?)(\p{L}*)/u : /^\.?\s+(\p{L}+)(\.?)\s*(.?)/u).exec(next) ?? [];
+  // "okolo jazera" is a place; "okolo Evinej svadby" is not.
+  if (around) return /^\.?\s*[\d(]/.test(next) || Boolean(word) && ((/^r/.test(normalized(word)) || !/^\p{L}{1,2}$/u.test(word)) && isTime(normalized(word), Boolean(dot)) || !dot && timeStem.test(normalized(following + second)));
   if (!word || capitals || !/^\p{Lu}/u.test(word)) return true;
   if (word.length === 1 && dot) return !/\p{Lu}/u.test(following); // "asi E. Vzorová"
-  return !/^ján$/i.test(word) && kindOf(normalized(word), Boolean(dot)) !== undefined;
+  return !/^ján$/i.test(word) && isTime(normalized(word), Boolean(dot));
 };
 
 const titles = new Set(listed('sv ul str nam tzv napr ml st ing mudr judr dr mr mrs'));
@@ -144,7 +157,7 @@ const readBefore = (text: string, end: number) => {
     if (token === ':' && (guessWord.test(next) || kindAt(index + 1) === 'filler')) continue;
     if (token === ')' && (next === '?' || anyGuess.test(next)) && wordAt(index + 2) === '(') { index += 2; if (!needsDate) start = from + tokens[index].index; continue; }
     if (/^rok/.test(token) && /(?<![\d.])\d+\s*$/.test(text.slice(from, at))) break; // somebody's age
-    const kind = kindAt(index), guess = anyGuess.test(token) || /^[~≈±]$/.test(token) || token === '?' && /^$|[\s(]/.test(text.charAt(at - 1));
+    const kind = kindAt(index), guess = anyGuess.test(token) && !(token.length > 2 && token.endsWith('.') && aroundWord.test(token) && /^\p{L}/u.test(next)) /* "Deti okolo." */ || /^[~≈±]$/.test(token) || token === '?' && /^$|[\s(]/.test(text.charAt(at - 1));
     if (!guess && (!kind || kind === 'time')) break;
     needsDate ||= kind === 'limit' || kind === 'part'; limit ||= kind === 'limit';
     if (!needsDate) { start = at; lead ||= kind === 'filler'; }
@@ -152,7 +165,7 @@ const readBefore = (text: string, end: number) => {
   return { start, lead, needsDate, limit };
 };
 
-const GUESS_AFTER = `(?:(?:datum|rok|date|year) (?:je )?)?(?:(?:podla|dle) odhadu|nie (?:je )?ist[eya]|neni jist[eya]|not (?:sure|certain)|(?:${GUESS}|${AROUND})(?: (?:datum|rok|date|year))?)(?!\\p{L})\\.?\\??`;
+const GUESS_AFTER = `(?:(?:datum|rok|date|year) (?:je )?)?(?:(?:podla|dle) odhadu|nie (?:je )?ist[eya]|neni jist[eya]|nevi(?:em|m)|tak nejak|(?:alebo|nebo|ci|or) (?:tak|so)|(?:tak |ale )?(?:${GUESS}|${AROUND})(?: (?:datum|rok|date|year))?)(?!\\p{L})\\.?\\??`;
 const guessesAfter = [
   `(?:[,–—-]\\s*)?(?:\\?+|±(?!\\s*\\d)|[([]\\s*(?:${GUESS_AFTER}|\\?+)\\s*[)\\]])`,
   `(?:[,:–—-]\\s*)?${GUESS_AFTER}(?=[^\\S\\n]*(?:$|[)\\],;.–—\\n]|-\\s))`, // "1990 asi na dvore" guesses the place, "1990, asi Eva" the person.
@@ -163,13 +176,13 @@ const BORN = '(?:narod(?:il[aoi]?|en[yaei]?)|narozen[aiy]?|born)(?!\\p{L})';
 /** Such a year is seldom the photo's. */
 const birthOrDeathBefore = new RegExp(`(?:(?<!\\p{L})(?:nar|${BORN}|umr\\p{L}+|zomr\\p{L}+|zemr\\p{L}+|died)\\.?(?:\\s+s[ae])?|[*†])[\\s:]*$`, 'u');
 /** "odhad podľa účesu", "alebo skôr", "1970-te roky", "± 2 roky": unsure, and not to be separated from the date. */
-const remarkAfter = /^(?:-?(?:te|tych|ych)(?!\p{L})|\s*[)\]]?\s*[,:–—-]?\s*\(?\s*(?:odhad|(?:podla|dle)\s+odhad|±|(?:(?:mozno|asi|alebo|nebo|ci|a|aj|i|or|and|maybe|perhaps)\s+){1,3}(?:skor|neskor|drive?|pozdeji|earlier|later)(?!\p{L})))/u;
+const remarkAfter = /^(?:-?(?:te|tych|ych|ish)(?!\p{L})|\s*[)\]]?\s*[,:–—-]?\s*\(?\s*(?:odhad|(?:podla|dle)\s+odhad|±|(?:(?:mozno|asi|alebo|nebo|ci|a|aj|i|or|and|maybe|perhaps)\s+){1,3}(?:skor|neskor|drive?|pozdeji|earlier|later)(?!\p{L})))/u;
 
 /** What stands right beside the date; guesses farther before it are found by `guessedBefore`. */
 const isUnsure = (caption: Caption, { start, end }: Place): boolean => {
   const { text } = caption, before = readBefore(text, start), after = text.slice(end, end + LONGEST_PHRASE), inBrackets = guessInBrackets.exec(after)?.[0];
   return before.limit || birthOrDeathBefore.test(text.slice(Math.max(0, before.start - LONGEST_PHRASE), before.start)) || guessAfter.test(after) || guessAfterBracket.test(after) || remarkAfter.test(after)
-    || inBrackets !== undefined && canMeanDate(caption, end + inBrackets.length, false)
+    || inBrackets !== undefined && canMeanDate(caption, end + inBrackets.length, endsWithAround.test(inBrackets))
     || /^jan\s+\d+$/.test(text.slice(start, end)); // or a man's name without its accent
 };
 
@@ -229,7 +242,7 @@ const HIDDEN = '¤', hide = (text: string) => HIDDEN.repeat(text.length);
 const searchable = (raw: string, capitals: boolean, presentYear: number): string | undefined => {
   // "Eva Č. 1975" is a name, "Foto Č. 1975" a number.
   const numbered = raw.replace(/(?<!\p{L})(?:[Čč]\.|[Čč][Íí][Ss](?:\.|[Ll]\p{L})|[Nn][OoRr]\.|[#№])\s*(?:[DdPp]\.\s*)?\d+(?:[./-]\d+)*/gu, (number: string, at: number) =>
-    number.startsWith('Č.') && !capitals && !/(?:^|(?<!\p{L})(?:foto|album|dom|neg|obr)\.?)\s*$/iu.test(raw.slice(Math.max(0, at - 20), at)) ? number : hide(number))
+    number.startsWith('Č.') && !capitals && !/(?:^|(?<!\p{L})(?:fot\p{L}*|album\p{L}*|dom[euy]?|neg\p{L}*|obr\p{L}*|sn[ií]m\p{L}*|chat[aeuy])\.?)\s*$/iu.test(raw.slice(Math.max(0, at - 20), at)) ? number : hide(number))
     .replace(/(?<!\d)\d{1,6}(?=\s*(?:m\.\s*n\.|m\.\s?[)\]]|(?:m(?!\.)|km|kg|[Kk]čs?|Sk)(?!\p{L})))/gu, hide);
   const canBeYear = (year: string) => Number(year) >= FIRST_PHOTO && Number(year) <= presentYear;
   for (const [, from, to] of numbered.matchAll(/(?<!\d)(\d{4})\s*[-–—/]\s*(\d{4})(?!\d)/g)) if (canBeYear(from) || canBeYear(to)) return undefined;
