@@ -1,15 +1,14 @@
 import type { FileDetails, Photo } from '../types';
 import type { FileMetadata } from './fileMetadata';
+import { FROM_FILE, shownScanId } from './fileSource';
 import { normalizePersonName, personNameKey } from './people';
 import { parseCommentDate } from './photoCommentDates';
 import { foldText } from './textSearch';
 
-export const FROM_FILE = 'file'; // AiMetadataValue.suggestedBy
+export { FROM_FILE, shownScanId };
 /** What people can change; the file's own texts stay as they were. */
 export const EDITABLE = ['path', 'originalScan', 'printSize', 'back'] as const;
 
-/** The name of the shown scan. It keeps it when another one is shown, so one scan is never taken for two. */
-export const shownScanId = ({ id, originalRevision }: Pick<Photo, 'id' | 'originalRevision'>) => !originalRevision || originalRevision === 'legacy-v1' ? `${id}-legacy-v1` : originalRevision;
 export const detailsOfShownScan = (photo: Photo): FileDetails | undefined => photo.fileDetails?.[shownScanId(photo)];
 
 const printSizeOf = (one: number, other: number) => `${[one, other].sort((a, b) => a - b).map(side => String(side).replace('.', ',')).join(' × ')} cm`;
@@ -92,8 +91,14 @@ export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPh
   };
 };
 
+/** What a new photo gets from its file. The one name in it waits until the faces are known. */
+export const newPhotoFrom = (id: string, details: FileDetails, automatic: boolean): Partial<Photo> => ({
+  ...suggestionsFromFile(details), fileDetails: { [shownScanId({ id })]: details },
+  ...(keywordParts(details.keywords).people.length === 1 ? { autoSuggestions: { faces: automatic, metadata: automatic, file: true } } : {}),
+});
+
 /** Names may have years typed after them on the photo: "Ján Vzor (1920)". */
-const nameKey = (name: string) => personNameKey(name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, ''));
+export const nameKey = (name: string) => personNameKey(name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, ''));
 /** The people the file names who are not on the photo, not even as a suggestion. */
 export const namesNotOnPhoto = (photo: Photo, details: FileDetails): string[] => {
   const present = new Set([...photo.people || [], ...(photo.faceTags || []).map(({ name }) => name)].map(nameKey));

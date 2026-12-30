@@ -1,5 +1,5 @@
-import type { Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
-import { shownScanId } from '../utils/fileDetails';
+import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
+import { shownScanId } from '../utils/fileSource';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
@@ -10,7 +10,7 @@ import { PhotoChangedElsewhere, PictureLost, readPicture, rotatePicture, ScanUnr
 // Several scans in one photo. The pictures are copied first, then a record names them, and only then something is
 // removed: whatever fails, or if the page closes, a scan is in two places for a while, but never in none.
 
-export interface NewScan { dataUrl: string; fileName: string; brokenOff?: boolean }
+export interface NewScan { dataUrl: string; fileName: string; brokenOff?: boolean; details?: FileDetails }
 /** `keepUnreadable`: goes on when the scan that is shown now is lost, not when it cannot be read for the moment. It stays with the others, with its address. */
 export interface ShowOptions { keepUnreadable?: boolean }
 /** The open archive during one turn of the write queue. */
@@ -244,11 +244,27 @@ const show = async (open: OpenArchive, shown: { latest: Photo; stored: Photo }, 
   }), { images, pages, newScan: true });
 };
 
-export const addScan = (turn: ScanTurn, photo: Photo, { dataUrl, fileName, brokenOff }: NewScan, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> => turn(async open => {
+/** In the cloud they are a record of their own, so they come after the scan. That one is stored: failing now would only add it twice. */
+const addDetails = async ({ adapter, remember }: OpenArchive, photo: Photo, details: FileDetails): Promise<Photo> => {
+  try {
+    const now = await adapter.loadPhoto(photo); // as it is stored after the step before
+    if (!now) return photo;
+    const fileDetails = { ...now.fileDetails, [shownScanId(photo)]: details }, next = { ...photo, fileDetails };
+    await adapter.savePhoto({ ...now, fileDetails }, false, now);
+    remember(next);
+    return next;
+  } catch (error) {
+    console.warn('A scan was added without its file details.', error);
+    return photo;
+  }
+};
+
+export const addScan = (turn: ScanTurn, photo: Photo, { dataUrl, fileName, brokenOff, details }: NewScan, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> => turn(async open => {
   const shown = await readShown(open, photo);
   await sizeOf(await readPicture(dataUrl)); // before anything is stored
   const { originalUrl } = await open.adapter.storeScan(photo.id, { originalUrl: dataUrl });
-  return show(open, shown, { id: crypto.randomUUID(), originalUrl, fileName, ...(brokenOff ? { needsRescan: true } : {}) }, match, options);
+  const added = await show(open, shown, { id: crypto.randomUUID(), originalUrl, fileName, ...(brokenOff ? { needsRescan: true } : {}) }, match, options);
+  return details ? addDetails(open, added, details) : added;
 });
 
 /** Turns the scan that is shown, its enhanced version and every position on them. `known`: `photo` as it was last stored; what was typed since is saved too. */

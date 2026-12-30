@@ -67,7 +67,7 @@ test('TIFF conversion and upload retain the Windows comment date', async ({ page
   expect(date).toBe('1994-06');
   await page.getByRole('button', { name: 'Upload Photos', exact: true }).click();
   await page.locator('input[type=file]').setInputFiles({ name: 'comment.tif', mimeType: 'image/tiff', buffer: bytes });
-  await expect(page.locator('img[alt="Family Photo"]')).toBeVisible();
+  await expect(page.getByRole('img', { name: 'škôlka Senica', exact: true })).toBeVisible(); // what the comment says besides the date
   const photos = await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.loadPhotos());
   expect(photos).toHaveLength(1);
   expect(photos[0].dateOfPhoto).toBe('1994-06');

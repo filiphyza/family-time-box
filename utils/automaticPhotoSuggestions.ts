@@ -4,10 +4,13 @@ import { hasFaceTag } from '../services/faceDetection';
 import { matchIndexedPhotoScenes, validSimilarityIndex } from '../services/sceneEmbedding';
 import { buildFaceReferences, suggestFace, validFaceIndex } from './faceMatching';
 import { buildMetadataSuggestions, type MetadataSuggestion } from './photoSuggestions';
-import { personNameKey } from './people';
-import { mayBePerson, peopleById } from './recognizedFaces';
+import { detailsOfShownScan, FROM_FILE, keywordParts, nameKey } from './fileDetails';
+import { isSamePerson, personNameKey } from './people';
+import { isRejectedFace, mayBePerson, peopleById } from './recognizedFaces';
 
-export interface SuggestionDomains { faces: boolean; metadata: boolean }
+/** `file`: the name that the photo's file gives, in manual mode too. */
+export interface SuggestionDomains { faces: boolean; metadata: boolean; file?: boolean }
+type IndexedFace = NonNullable<Photo['faceRecognition']>['faces'][number];
 
 /** Tentative metadata cannot become evidence for another tentative assignment. */
 export const confirmedMetadataReferences = (photos: Photo[]): Photo[] => photos.map(photo => {
@@ -23,29 +26,43 @@ const unambiguous = (suggestions: MetadataSuggestion[], dates: boolean) => {
   return first;
 };
 
+/** Who is on the only face, when the file has one name and one person in the tree has it. */
+export const fileFace = (photo: Photo, familyPeople: FamilyTreePerson[]): { name: string; personId: string; face: IndexedFace } | null => {
+  const faces = validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID) ? photo.faceRecognition.faces : [], names = keywordParts(detailsOfShownScan(photo)?.keywords).people;
+  if (faces.length !== 1 || names.length !== 1) return null;
+  const [face] = faces, [person, ...namesakes] = familyPeople.filter(({ name }) => nameKey(name) === nameKey(names[0])), tags = photo.faceTags || [];
+  if (!person || namesakes.length) return null;
+  const found = { name: person.name, personId: person.id };
+  return hasFaceTag(face, tags) || tags.some(tag => isSamePerson(tag, found)) || isRejectedFace(photo, face, found) ? null : { ...found, face };
+};
+
 /** Pure transformation; callers decide when the archive's indexing is ready. */
 export function applyAutomaticPhotoSuggestions(photo: Photo, archivePhotos: Photo[], familyPeople: FamilyTreePerson[], domains: SuggestionDomains): Photo {
   const faces = Boolean(domains.faces && photo.autoSuggestions?.faces && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID));
   const metadata = Boolean(domains.metadata && photo.autoSuggestions?.metadata && validSimilarityIndex(photo));
-  if (!faces && !metadata) return photo;
+  const file = Boolean(domains.file && photo.autoSuggestions?.file && validFaceIndex(photo.faceRecognition, SFACE_MODEL_ID));
+  if (!faces && !metadata && !file) return photo;
   const next: Photo = { ...photo, autoSuggestions: { ...photo.autoSuggestions!,
-    ...(faces ? { faces: false } : {}), ...(metadata ? { metadata: false } : {}) } };
+    ...(faces ? { faces: false } : {}), ...(metadata ? { metadata: false } : {}), ...(file ? { file: false } : {}) } };
+  const suggestPerson = (face: IndexedFace, { name, personId }: { name: string; personId?: string }, suggestedBy?: string) => {
+    const addedPerson = !(next.people || []).some(other => personNameKey(other) === personNameKey(name));
+    next.faceTags = [...(next.faceTags || []), { id: crypto.randomUUID(), name, ...(personId ? { personId } : {}),
+      x: face.x + face.width / 2, y: face.y + face.height / 2, aiSuggested: true, ...(addedPerson ? { aiAddedPerson: true } : {}), ...(suggestedBy ? { suggestedBy } : {}) }];
+    if (addedPerson) next.people = [...(next.people || []), name];
+  };
+  // First, as what the file says counts for more than a likeness.
+  const named = file && fileFace(photo, familyPeople);
+  if (named) suggestPerson(named.face, named, FROM_FILE);
   if (faces) {
     const references = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
     const tree = peopleById(familyPeople);
-    const tags = [...(photo.faceTags || [])];
-    const people = [...(photo.people || [])];
     for (const face of photo.faceRecognition!.faces) {
+      const tags = next.faceTags || [];
       if (hasFaceTag(face, tags)) continue;
       const match = suggestFace(face, references.filter(reference => mayBePerson(photo, face, reference, tree)));
       if (!match || tags.some(tag => match.personId && tag.personId ? tag.personId === match.personId : personNameKey(tag.name) === personNameKey(match.name))) continue;
-      const addedPerson = !people.some(name => personNameKey(name) === personNameKey(match.name));
-      tags.push({ id: crypto.randomUUID(), name: match.name, ...(match.personId ? { personId: match.personId } : {}),
-        x: face.x + face.width / 2, y: face.y + face.height / 2, aiSuggested: true, ...(addedPerson ? { aiAddedPerson: true } : {}) });
-      if (addedPerson) people.push(match.name);
+      suggestPerson(face, match);
     }
-    next.faceTags = tags;
-    next.people = people;
   }
   if (metadata) {
     const references = confirmedMetadataReferences(archivePhotos);

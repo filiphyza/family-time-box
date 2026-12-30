@@ -18,7 +18,7 @@ import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, 
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
-import { prepareImageUpload } from './utils/imageUpload';
+import { loadFileDetails, prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
@@ -49,7 +49,7 @@ import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilari
 import { useDuplicateCheck } from './hooks/useDuplicateCheck';
 import { useRetry } from './hooks/useRetry';
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
-import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
+import type { SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { turn } from './utils/restoredFrame';
 import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
@@ -65,7 +65,7 @@ import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './com
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
-import { AppPartError } from './utils/lazyLoad';
+import { AppPartError, loadOnDemand } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
 import { leaveArchive, reloadApp } from './utils/lazyLoad';
 import { AiResultUnused, archiveLoaded } from './services/aiRequests';
@@ -79,6 +79,7 @@ const VIEW_OF_PAGE = { photos: 'gallery', documents: 'documents', tree: 'tree', 
 const NO_DOCUMENT: DocumentPlace = { id: null, pageId: '', adding: false };
 
 class PhotoGone extends Error {}
+const loadAutomaticSuggestions = loadOnDemand(() => import('./utils/automaticPhotoSuggestions'));
 interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
 
 const App: React.FC = () => {
@@ -444,6 +445,7 @@ const App: React.FC = () => {
             id, originalUrl: prepared.dataUrl, fileName: prepared.fileName,
             uploadDate, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
             ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}),
+            ...(prepared.details ? (await loadFileDetails()).newPhotoFrom(id, prepared.details, automatic) : {}),
             ...(prepared.brokenOff ? { needsRescan: true } : {}),
           });
           imported++;
@@ -1220,6 +1222,7 @@ const App: React.FC = () => {
   const handleAutomaticSuggestions = async (source: Photo, domains: SuggestionDomains, isCurrent: () => boolean) => {
     const archiveVersion = loadVersion.current;
     const valid = () => archiveVersion === loadVersion.current && isCurrent();
+    const { applyAutomaticPhotoSuggestions } = await loadAutomaticSuggestions(); // tried again when it cannot be loaded; nothing is unsaved then
     try {
       const result = await storageService.saveAutomaticSuggestions(source, current => applyAutomaticPhotoSuggestions(
         current, photosRef.current, familyTreeRef.current?.people || [], domains,
@@ -1244,6 +1247,7 @@ const App: React.FC = () => {
         if (photo.autoSuggestions && result.photo.autoSuggestions) next.autoSuggestions = {
           faces: photo.autoSuggestions.faces && result.photo.autoSuggestions.faces,
           metadata: photo.autoSuggestions.metadata && result.photo.autoSuggestions.metadata,
+          ...('file' in photo.autoSuggestions ? { file: photo.autoSuggestions.file && result.photo.autoSuggestions.file } : {}),
         };
         return next;
       };
@@ -1258,7 +1262,8 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: can.edit && storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    automatic: storageService.getSettings().suggestionMode === 'automatic',
+    enabled: can.edit && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });

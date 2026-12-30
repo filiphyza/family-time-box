@@ -385,6 +385,25 @@ for (const kind of KINDS) {
     expect(await look(page)).toEqual({ a });
   });
 
+  test(`the details of an added scan are kept under its name, and a failure there does not undo the scan (${kind})`, async ({ page }) => {
+    const old = { 'a-legacy-v1': { fileName: 'a.tif', back: 'To Eva' } };
+    const { records } = await open(page, kind, { a: { ...pair().a, ...(kind === 'cloud' ? {} : { fileDetails: old }) } });
+    const add = name => page.evaluate(async ({ name, match }) => {
+      const photo = await storage.addScan(archiveKey, shown('a'), { dataUrl: picture(name), fileName: `${name}.jpg`, details: { fileName: `${name}.tif`, title: 'Lake' } }, match);
+      return { revision: photo.originalRevision, details: photo.fileDetails, same: JSON.stringify(photo) === JSON.stringify(shown('a')) };
+    }, { name, match: SAME });
+    const first = await add('better'), details = { ...(kind === 'cloud' ? {} : old), [first.revision]: { fileName: 'better.tif', title: 'Lake' } };
+    expect(first).toEqual({ revision: first.revision, details, same: true });
+    expect((await look(page)).a).toMatchObject({ fileName: 'better.jpg', description: 'Garden', people: ['Anna'], fileDetails: details });
+    if (records) { expect(records.photoFiles.a.scans).toEqual(details); expect(records.photos.a).not.toHaveProperty('fileDetails'); }
+
+    await page.evaluate(() => failOnce('savePhoto', 'before'));
+    expect((await add('third')).details).toEqual(details);
+    const { a } = await look(page);
+    expect(a).toMatchObject({ fileName: 'third.jpg', fileDetails: details });
+    expect(a.otherScans).toHaveLength(2);
+  });
+
   test(`add, show, separate, delete (${kind})`, async ({ page }) => {
     const index = { faceRecognition: { modelId: 'test', faces: [] } };
     const { server, pictures } = await open(page, kind, pair('', { enhanced: true, needsRescan: false, notes: 'Album 3', location: 'Nitra' }));

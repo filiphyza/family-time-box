@@ -305,6 +305,7 @@ test('a photo that gets another scan loses its old signatures, and the new scan 
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'better-original.png', mimeType: 'image/png', buffer: Buffer.from(source.split(',')[1], 'base64') });
   // Comparing the two scans waits for the photo that is being read, and the next one is read while the owner thinks.
+  await expect(editor.getByText('Comparing the two scans…', { exact: true })).toBeVisible();
   await release(page, 1);
   await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
   await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
@@ -398,7 +399,8 @@ test('a better scan that cannot be saved keeps the signatures, and recognition g
   });
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'failed-replacement.png', mimeType: 'image/png', buffer: Buffer.from(replacement.split(',')[1], 'base64') });
-  await release(page, 1); // comparing the two scans waits for it
+  await expect(editor.getByText('Comparing the two scans…', { exact: true })).toBeVisible();
+  await release(page, 1); // comparing waits for it
   await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
   await expect(editor.getByRole('alert')).toContainText('Nothing was lost');
   expect((await stored(page)).find(photo => photo.id === 'background-0').originalUrl).toBe(original);

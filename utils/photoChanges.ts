@@ -89,7 +89,7 @@ export function asManualEdit(before: Photo, after: Photo): Photo {
   const metadataChanged = before.dateOfPhoto !== after.dateOfPhoto || before.location !== after.location;
   const facesChanged = JSON.stringify(before.faceTags) !== JSON.stringify(after.faceTags) || JSON.stringify(before.people) !== JSON.stringify(after.people) || JSON.stringify(before.personIds) !== JSON.stringify(after.personIds);
   if (next.autoSuggestions && (metadataChanged || facesChanged)) next.autoSuggestions = { ...next.autoSuggestions,
-    ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false } : {}) };
+    ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false, ...(next.autoSuggestions.file ? { file: false } : {}) } : {}) };
   for (const field of AI_FIELDS) if (before[field] !== after[field] && next.aiMetadata?.[field]) {
     next.aiMetadata = { ...next.aiMetadata };
     delete next.aiMetadata[field];

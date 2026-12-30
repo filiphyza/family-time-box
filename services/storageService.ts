@@ -1,5 +1,6 @@
 
 import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, ScanMatch, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
+import { shownScanId } from '../utils/fileSource';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
@@ -1665,6 +1666,9 @@ class StorageService {
         else delete current.duplicateCheck;
       } else {
         current.originalRevision = crypto.randomUUID();
+        // The details of the scan go along to its new name.
+        const { [shownScanId(photo)]: details, ...others } = photo.fileDetails ?? {};
+        if (details) current.fileDetails = { ...others, [current.originalRevision]: details };
         delete current.similarityIndex;
         delete current.duplicateCheck;
       }

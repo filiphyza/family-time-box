@@ -65,13 +65,18 @@ test('changes are compared by scan and field, lists and groups as one', async ({
 
 test('a new photo and its details are saved in one step, in two records', async ({ page }) => {
   const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
-  const scans = { 'new-legacy-v1': { ...DETAILS, camera: { make: 'Vzor' } } };
-  const saved = await add(page, photo('new', { notes: 'Attic', fileDetails: { 'new-legacy-v1': { ...DETAILS, title: undefined, camera: { make: 'Vzor', model: undefined } } } }));
+  const saved = await add(page, photo('new', { notes: 'Attic', fileDetails: { other: { fileName: 'other.tif' }, 'new-legacy-v1': { ...DETAILS, title: undefined, camera: { make: 'Vzor', model: undefined } } } }));
+  // Under the name that the scan got while it was saved; those of another scan stay where they are.
+  const scans = { other: { fileName: 'other.tif' }, [saved.originalRevision]: { ...DETAILS, camera: { make: 'Vzor' } } };
+  expect(saved.originalRevision).not.toBe('legacy-v1');
   expect(saved.fileDetails).toEqual(scans);
   expect(records.photoFiles.new).toEqual({ scans, ...by });
   expect(records.photos.new).toMatchObject({ id: 'new', ...by });
   expect(records.photos.new).not.toHaveProperty('fileDetails');
   expect(server.sent.filter(body => body.includes('/photoFiles/new"') && body.includes('/photos/new"') && body.includes('/photoNotes/new"'))).toHaveLength(1);
+  await page.reload();
+  await page.locator('.rk-gallery img').first().waitFor();
+  expect(await page.evaluate(async photo => (await import('/utils/fileDetails.ts')).detailsOfShownScan(photo), await read(page, 'new'))).toEqual(scans[saved.originalRevision]);
   await add(page, photo('plain'));
   expect(records.photoFiles.plain).toBeUndefined(); // nothing to keep
 });
@@ -168,19 +173,19 @@ test('when the details are refused, the photos are there and new ones are saved 
 test('a new photo keeps its details when only the list of them could not be read', async ({ page }) => {
   const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
   await reopenWithout(page, server, { records: false });
-  const fileDetails = { 'new-legacy-v1': DETAILS };
-  expect((await add(page, photo('new', { fileDetails }))).fileDetails).toEqual(fileDetails);
-  expect(records.photoFiles.new).toEqual({ scans: fileDetails, ...by });
+  const added = await add(page, photo('new', { fileDetails: { 'new-legacy-v1': DETAILS } })), scans = { [added.originalRevision]: DETAILS };
+  expect(added.fileDetails).toEqual(scans);
+  expect(records.photoFiles.new).toEqual({ scans, ...by });
   expect(await unavailable(page)).toBe(true); // those of the other photos are still missing
   // Of a later edit, the details are left out, and the page keeps those that are stored.
   const edited = await page.evaluate(async added => {
     const { storageService } = await import('/services/storageService.ts');
     const known = await storageService.savePhoto(added);
-    return storageService.savePhoto({ ...known, description: 'Orchard', fileDetails: { 'last-legacy-v1': { ...known.fileDetails['last-legacy-v1'], back: 'Unsaved' } } }, known);
+    return storageService.savePhoto({ ...known, description: 'Orchard', fileDetails: { [known.originalRevision]: { ...known.fileDetails[known.originalRevision], back: 'Unsaved' } } }, known);
   }, photo('last', { fileDetails: { 'last-legacy-v1': DETAILS } }));
-  expect(edited).toMatchObject({ description: 'Orchard', fileDetails: { 'last-legacy-v1': DETAILS } });
-  expect(edited.fileDetails['last-legacy-v1']).not.toHaveProperty('back');
-  expect(records.photoFiles.last.scans).toEqual({ 'last-legacy-v1': DETAILS });
+  expect(edited.description).toBe('Orchard');
+  expect(edited.fileDetails).toEqual({ [edited.originalRevision]: DETAILS });
+  expect(records.photoFiles.last.scans).toEqual({ [edited.originalRevision]: DETAILS });
 });
 
 test('without a connection, no details on this device do not mean that there are none', async ({ page }) => {
@@ -195,8 +200,9 @@ test('without a connection, no details on this device do not mean that there are
   // Back again: what is uploaded now has its details.
   records.photoFiles = photoFiles;
   await setOnline(page, true);
-  expect((await add(page, photo('new', { fileDetails: { 'new-legacy-v1': DETAILS } }))).fileDetails).toEqual({ 'new-legacy-v1': DETAILS });
-  expect(records.photoFiles.new.scans).toEqual({ 'new-legacy-v1': DETAILS });
+  const added = await add(page, photo('new', { fileDetails: { 'new-legacy-v1': DETAILS } }));
+  expect(added.fileDetails).toEqual({ [added.originalRevision]: DETAILS });
+  expect(records.photoFiles.new.scans).toEqual(added.fileDetails);
   expect(await load()).toBe(3);
   expect(await unavailable(page)).toBe(false);
 });
@@ -294,11 +300,13 @@ for (const kind of ['browser', 'folder']) test(`the details are in the photo and
     storageService.saveSettings({ language: 'en', storageType: 'filesystem' });
     if (!await storageService.connectFileSystem()) throw new Error('No folder');
   });
-  await add(page, photo('one', { fileDetails: { [SCAN]: DETAILS } }));
+  const { originalRevision: scan } = await add(page, photo('one', { fileDetails: { [SCAN]: DETAILS } }));
   await read(page);
-  await save(page, { scan: SCAN, details: { back: 'To Eva' } });
+  await save(page, { scan, details: { back: 'To Eva' } });
   await page.reload();
   await expect(page.locator('.rk-gallery img')).toHaveCount(1);
-  expect((await read(page)).fileDetails).toEqual({ [SCAN]: { ...DETAILS, back: 'To Eva' } });
+  const shown = await read(page), details = { ...DETAILS, back: 'To Eva' };
+  expect(shown.fileDetails).toEqual({ [scan]: details });
+  expect(await page.evaluate(async photo => (await import('/utils/fileDetails.ts')).detailsOfShownScan(photo), shown)).toEqual(details);
   expect(await unavailable(page)).toBe(false);
 });
