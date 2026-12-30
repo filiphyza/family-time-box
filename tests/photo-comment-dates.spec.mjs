@@ -33,6 +33,7 @@ test('Windows XPComment decodes UTF-16LE and takes precedence over scanner descr
   expect(tiffCommentDate({ t40092: new Uint8Array(Buffer.from('dedo Palo 10 mesiacov\0', 'utf16le')), t270: ['2026'] })).toBeUndefined();
   expect(tiffCommentDate({ t306: ['2026:11:27 12:00:00'], exifIFD: { t36867: ['2026:11:27 12:00:00'] } })).toBeUndefined();
   expect(tiffCommentDate({ t270: ['Scanner software 2026'] })).toBeUndefined();
+  expect(tiffCommentDate({ t270: ['cca 1990'] })).toBeUndefined(); // it could not say that this is a guess
   expect(tiffCommentDate({ t270: ['jún 1994'] })).toBe('1994-06');
   expect(tiffCommentDate({ exifIFD: { t37510: new Uint8Array(Buffer.concat([Buffer.from('ASCII\0\0\0'), Buffer.from('jul 1968')])) } })).toBe('1968-07');
 });

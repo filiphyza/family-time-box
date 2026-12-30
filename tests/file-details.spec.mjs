@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { loadSource } from './metadata-files.mjs';
+import { ascii, loadSource, tiff, windowsText } from './metadata-files.mjs';
 
 const { parseCommentDate, parsePhotoCommentDate } = await loadSource('utils/photoCommentDates.ts');
 const { detailsOfShownScan, keywordParts, namesNotOnPhoto, shownScanId, suggestionsFromFile, toFileDetails } = await loadSource('utils/fileDetails.ts');
+
+const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
 
 const details = (metadata = {}) => toFileDetails({ keywords: [], ...metadata }, 'scan-1.tif');
 const suggested = metadata => suggestionsFromFile(details(metadata));
@@ -100,6 +102,26 @@ for (const [name, texts, description] of [
 
 test('a year in a scanner\'s own text is not the photo\'s', () => {
   expect(suggested({ comment: 'Epson Perfection 2020' })).toStrictEqual({ dateOfPhoto: '', description: '' });
+});
+
+for (const [text, date, unsure, description] of [
+  ['Scanner software 2026', '', false, 'Scanner software 2026'], ['cca 1990 Na dvore', '', false, 'cca 1990 Na dvore'], ['Epson Perfection 2020', '', false, ''],
+  ['12.7.1968', '1968-07-12', false, ''], ['jun 1994', '1994-06', false, ''], ['cca 1990', '1990', true, ''], ['(1990?)', '1990', true, ''],
+]) test(`image description, where scanners write, too: ${text}`, () => {
+  const file = toFileDetails(readFileMetadata(tiff({ main: { 0x010e: ascii(text) } })), 'scan-1.tif');
+  expect(file).toStrictEqual({ fileName: 'scan-1.tif', comment: text, commentSource: 'ImageDescription' });
+  expect(suggestionsFromFile(file)).toStrictEqual({ dateOfPhoto: date, description,
+    ...(unsure ? { unconfirmed: { date: true } } : {}), ...(description ? { aiMetadata: { description: fromFile(description) } } : {}) });
+});
+
+test('the same text as a Windows comment is somebody\'s own', () => {
+  const file = toFileDetails(readFileMetadata(tiff({ main: { 0x9c9c: windowsText('Scanner software 2026'), 0x010e: ascii('Skener') } })), 'scan-1.tif');
+  expect(file).toStrictEqual({ fileName: 'scan-1.tif', comment: 'Scanner software 2026' });
+  expect(suggestionsFromFile(file)).toStrictEqual({ dateOfPhoto: '2026', description: 'Scanner software', aiMetadata: { description: fromFile('Scanner software') } });
+});
+
+test('an image description without a clear date leaves the date to the camera', () => {
+  expect(suggested({ comment: 'Model 2026', commentSource: 'ImageDescription', taken: '2001-05-06T07:08:09' })).toMatchObject({ dateOfPhoto: '2001-05-06', aiMetadata: { dateOfPhoto: fromFile('2001-05-06') } });
 });
 
 test('details belong to the scan that is shown', () => {

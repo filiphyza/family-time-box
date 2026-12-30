@@ -135,6 +135,12 @@ export const parseCommentDate = (comment: string): { date: string; unsure: boole
   return { date: found.date, unsure, rest: withoutDates(raw, text, found.places) };
 };
 
+/** Whether a text is nothing but a date. `guess`: words for an unsure one may stand with it. */
+export const isOnlyDate = (text: string, guess = false): boolean => {
+  const plain = normalized(text), words = guess ? plain.replace(new RegExp(`${WORD}${GUESS_WORD}(?![\\p{L}\\p{N}])|[~≈?()]`, 'gu'), '') : plain;
+  return !words.replace(new RegExp(`\\b(?:${monthPattern})\\b`, 'gu'), '').replace(/[\d\s.,/-]/g, '');
+};
+
 const tagBytes = (tag: unknown): Uint8Array | undefined => {
   if (tag instanceof Uint8Array) return tag;
   if (Array.isArray(tag) && tag.every(value => typeof value === 'number' && value >= 0 && value <= 255)) return new Uint8Array(tag);
@@ -156,8 +162,7 @@ export const tiffCommentDate = (page: Record<string, unknown>): string | undefin
   const description = Array.isArray(page.t270) && typeof page.t270[0] === 'string' ? page.t270[0].replace(/\0+$/g, '').trim() : '';
   // Some TIFF writers put a date in ImageDescription instead of XPComment.
   // Only accept a standalone date here; scanner descriptions are often dated.
-  const remainder = normalized(description).replace(new RegExp(`\\b(?:${monthPattern})\\b`, 'gu'), '').replace(/[\d\s.,/-]/g, '');
-  return description && !remainder ? parsePhotoCommentDate(description) : undefined;
+  return description && isOnlyDate(description) ? parsePhotoCommentDate(description) : undefined;
 };
 
 

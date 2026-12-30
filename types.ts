@@ -100,6 +100,7 @@ export interface FileDetails {
   back?: string; // Text on the back of the print.
   title?: string;
   comment?: string;
+  commentSource?: 'ImageDescription'; // Where scanners write their own text, too; missing for every other source.
   subject?: string;
   author?: string;
   keywords?: string[];

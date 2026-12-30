@@ -1,7 +1,7 @@
 import type { FileDetails, Photo } from '../types';
 import type { FileMetadata } from './fileMetadata';
 import { normalizePersonName, personNameKey } from './people';
-import { parseCommentDate } from './photoCommentDates';
+import { isOnlyDate, parseCommentDate } from './photoCommentDates';
 import { foldText } from './textSearch';
 
 export const FROM_FILE = 'file'; // AiMetadataValue.suggestedBy
@@ -64,11 +64,11 @@ export const keywordParts = (keywords: string[] = []): { place?: string; people:
 const withoutEmpty = <T extends object>(fields: T): T => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')) as T;
 
 export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDetails => {
-  const { title, comment, subject, author, keywords, taken, camera, gps, software = '' } = metadata, { originalScan, printSize } = keywordParts(keywords);
+  const { title, comment, commentSource, subject, author, keywords, taken, camera, gps, software = '' } = metadata, { originalScan, printSize } = keywordParts(keywords);
   const calculated = printSize ? undefined : calculatedPrintSize(metadata);
   return withoutEmpty<FileDetails>({
     fileName, originalScan, printSize: printSize ?? calculated, printSizeCalculated: calculated ? true : undefined,
-    title, comment, subject, author, keywords: keywords.length ? keywords : undefined, taken, camera, gps, byClaude: /metadata by claude/i.test(software) || undefined,
+    title, comment, commentSource, subject, author, keywords: keywords.length ? keywords : undefined, taken, camera, gps, byClaude: /metadata by claude/i.test(software) || undefined,
   });
 };
 
@@ -79,7 +79,8 @@ const isDeviceText = (text: string) => /^(?:epson.*|creator: ?gd-jpeg.*|sony dsc
 export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
   const { place = '', estimated } = keywordParts(details.keywords);
   const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
-  const dated = parseCommentDate(comment), cameraDate = dated ? undefined : details.taken?.slice(0, 10);
+  // A scanner's own text may hold a year that is not the photo's.
+  const dated = details.commentSource !== 'ImageDescription' || isOnlyDate(comment, true) ? parseCommentDate(comment) : undefined, cameraDate = dated ? undefined : details.taken?.slice(0, 10);
   const titleSays = title && parseCommentDate(title)?.rest !== '' ? title : '';
   const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);
   const unconfirmed = { ...(dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };

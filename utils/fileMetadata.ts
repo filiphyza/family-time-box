@@ -6,7 +6,10 @@ import { readXmp } from './xmp';
  * and in scripts. Goes from part to part by their lengths and never through the pixels.
  */
 export interface FileMetadata {
-  title?: string; comment?: string; subject?: string; author?: string; keywords: string[]; software?: string;
+  title?: string; comment?: string;
+  /** Set only for this source, where scanners write their own text, too. */
+  commentSource?: 'ImageDescription';
+  subject?: string; author?: string; keywords: string[]; software?: string;
   /** 'YYYY-MM-DDTHH:mm:ss'. Like the position only with a camera maker: a scanner's date is not the photo's. */
   taken?: string;
   camera?: { make: string; model?: string };
@@ -189,9 +192,9 @@ const describe = ({ exif, xmp, iptc, pixels, dpi }: Parts): FileMetadata => {
 
   const title = windows(0x9c9b) ?? listed('dc:title') ?? record(TITLE);
   const description = plain(0x010e);
-  const comment = windows(0x9c9c) ?? listed('exif:UserComment') ?? listed('dc:description') ?? record(CAPTION)
-    ?? text(exif?.exif?.get(0x9286), bytes => userCommentText(bytes))
-    ?? (description === title ? undefined : description); // Windows writes the title there, too
+  const ownComment = windows(0x9c9c) ?? listed('exif:UserComment') ?? listed('dc:description') ?? record(CAPTION)
+    ?? text(exif?.exif?.get(0x9286), bytes => userCommentText(bytes));
+  const comment = ownComment ?? (description === title ? undefined : description); // Windows writes the title there, too
   const keywords = [...whole(exif?.main.get(0x9c9e), utf16)?.split(';') ?? [], ...xmp?.get('dc:subject') ?? [], ...iptc?.get(KEYWORD) ?? []];
 
   const make = plain(0x010f), model = plain(0x0110);
@@ -206,7 +209,7 @@ const describe = ({ exif, xmp, iptc, pixels, dpi }: Parts): FileMetadata => {
   const unit = number(0x0128) ?? 2;
 
   const found: Omit<FileMetadata, 'keywords'> = {
-    title, comment, subject: windows(0x9c9f), author: windows(0x9c9d) ?? listed('dc:creator') ?? record(AUTHOR) ?? plain(0x013b),
+    title, comment, commentSource: comment && !ownComment ? 'ImageDescription' : undefined, subject: windows(0x9c9f), author: windows(0x9c9d) ?? listed('dc:creator') ?? record(AUTHOR) ?? plain(0x013b),
     software: plain(0x0131) ?? listed('xmp:CreatorTool'),
     taken: make ? takenAt(plain(0x9003, exif?.exif)) : undefined,
     camera: make ? model ? { make, model } : { make } : undefined,
