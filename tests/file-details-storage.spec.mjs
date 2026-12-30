@@ -201,6 +201,29 @@ test('without a connection, no details on this device do not mean that there are
   expect(await unavailable(page)).toBe(false);
 });
 
+test('an edit of nothing but the details is not taken for a saved one on an old photo without a revision', async ({ page }) => {
+  const data = kept();
+  delete data['demo-roles'].photos.one.originalRevision;
+  const { server, records } = await openCloudApp(page, { role: 'editor', data });
+  await reopenWithout(page, server);
+  await read(page);
+  await expect(save(page, { scan: SCAN, details: { back: 'Unseen' } })).rejects.toThrow('could not be read');
+  expect(writesTo(server, 'photos')).toEqual([]);
+  await save(page, { description: 'Orchard' });
+  expect(records.photos.one.description).toBe('Orchard');
+});
+
+for (const refused of [false, true]) test(`a photo deleted by hand takes its unread details along${refused ? ', and goes also when they cannot be deleted' : ''}`, async ({ page }) => {
+  const { server, records } = await openCloudApp(page, { data: kept() });
+  await reopenWithout(page, server);
+  if (refused) server.refuse = body => body.includes('/photoFiles/');
+  await page.evaluate(async () => { await (await import('/services/storageService.ts')).storageService.deletePhoto('one'); });
+  expect(records.photos.one).toBeUndefined();
+  expect(records.photoNotes.one).toBeUndefined();
+  if (refused) expect(records.photoFiles.one).toEqual({ scans: { [SCAN]: DETAILS } });
+  else expect(records.photoFiles.one).toBeUndefined();
+});
+
 for (const records of [true, false]) test(`a join does not delete details that nobody saw: ${records ? 'all of them refused' : 'only the list refused'}`, async ({ page }) => {
   const { server, records: stored } = await openCloudApp(page, { data: kept() });
   await reopenWithout(page, server, { records });

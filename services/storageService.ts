@@ -868,8 +868,8 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!changes.length) return;
     const details = changes.some(inDetails), complete = !details || !this.detailsUnavailable;
     if (!complete) {
-      // A preview made on the way is no edit.
-      if (changes.every(change => inDetails(change) || change.path[0].startsWith('thumbnail'))) throw new Error('The file details cannot be changed, as they could not be read.');
+      // A preview made on the way is no edit, nor is the name that an old photo's scan has anyway.
+      if (changes.every(change => inDetails(change) || change.path[0].startsWith('thumbnail') || change.path[0] === 'originalRevision' && !base.originalRevision && photo.originalRevision === 'legacy-v1')) throw new Error('The file details cannot be changed, as they could not be read.');
       this.warnOnce(WITHOUT_DETAILS);
     }
     try {
@@ -1034,7 +1034,7 @@ class CloudStorageAdapter implements StorageAdapter {
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
         for (const [part, name] of [[notes, 'notes'], [files, 'file details']] as const) {
-          if (part === files && this.detailsUnavailable) continue; // nobody saw them, so they stay
+          if (part === files && condition && this.detailsUnavailable) continue; // joined, but nobody saw them, so they stay
           try { await deleteSigned(fields => updateDoc(part, fields), () => deleteDoc(part)); }
           catch (cleanupError) { console.warn(`Could not remove the ${name} of a deleted photo.`, cleanupError); }
         }
