@@ -124,9 +124,11 @@ const canMeanDate = ({ raw, capitals }: Caption, at: number, around: boolean, da
     if (!word) return false;
     const first = normalized(word), second = normalized(following + rest), kind = kindOf(second, Boolean(secondDot));
     if ((dot || /^r/.test(first) || first.length > 2) && isTime(first, Boolean(dot))) return true;
-    // The second word only after one that describes it: "okolo neskorej jesene", not "Okolo domu večer".
-    return (dot ? first.length < 3 /* "pr. pol." */ : /(?:ej|eho|ych|ich)$|^(?:toho|te|tom|that|this|my|his|her|our|their)$/.test(first))
-      && (timeStem.test(second) || /^rok/.test(second) || (kind === 'time' || kind === 'part') && !/^(?:na|cez|on|at|during)$/.test(second));
+    if (dot && first.length > 2) return false; // a sentence that ends, not "pr. pol."
+    if (timeStem.test(second)) return true;
+    // A month or "rok" may already be the date itself: "Okolo jazera júl 1975", but "okolo teplého júla".
+    if (months.has(second) || /^rok/.test(second)) return Boolean(dot) || /(?:ej|eho|ych|ich)$|^(?:toho|te|tom|that|this|my|his|her|our|their)$/.test(first);
+    return (kind === 'time' || kind === 'part') && !/^(?:na|cez|on|at|during)$/.test(second);
   }
   if (!word || capitals || !/^\p{Lu}/u.test(word)) return true;
   if (word.length === 1 && dot) return !/\p{Lu}/u.test(following); // "asi E. Vzorová"

@@ -69,9 +69,10 @@ for (const [comment, date, unsure, rest] of [
   ['okolo pondelka 14.7.1975', '1975-07-14', true, 'okolo pondelka'], ['asi 60-tych rokoch 1965', '1965', true, 'asi 60-tych rokoch'], ['okolo 70-tych rokov, 1975', '1975', true, 'okolo 70-tych rokov'], ['1975 (asi Sobota)', '1975', true, 'asi Sobota'],
   ...['okolo narodenia Evy', 'okolo neskorej jesene', 'okolo toho roku', 'okolo birmovky', 'okolo šk. r.', 'around that time'].map(guess => [`1975 (${guess})`, '1975', true, guess]),
   ...['okolo neskorej jesene', 'okolo minulého leta', 'okolo narodenia Evy', 'okolo birmovky', 'okolo tej doby', 'kolem té doby'].map(guess => [`${guess} 1975`, '1975', true, guess]),
+  ...['okolo dedkovho pohrebu', 'okolo Petrovho pohrebu', 'okolo Evinho pohrebu', 'kolem naší svatby', 'kolem Eviny svatby', 'okolo Evinho leta'].map(guess => [`${guess} 1975`, '1975', true, guess]),
   ...['okolo šk. r. 1975', 'okolo pr. pol. 1975', 'okolo toho roku 1975'].map(comment => [comment, '1975', true, comment]), ['asi 60-ty rok 1960', '1960', true, 'asi 60-ty rok 1960'],
-  // "okolo" of a place, and ages.
-  ['Okolo jazera dňa 12.7.1975', '1975-07-12', false, 'Okolo jazera dňa 12.7.1975'], ['Okolo domu večer 1975', '1975', false, 'Okolo domu večer'], ['Okolo ul. Dlhej 1975', '1975', false, 'Okolo ul. Dlhej'],
+  // "okolo" of a place, unless a time follows, and ages.
+  ['Okolo jazera dňa 12.7.1975', '1975-07-12', true, 'Okolo jazera dňa 12.7.1975'], ['Okolo domu večer 1975', '1975', true, 'Okolo domu večer'], ['Okolo jazera júl 1975', '1975-07', false, 'Okolo jazera'], ['Okolo jazera, rok 1975', '1975', false, 'Okolo jazera'], ['Okolo ul. Dlhej 1975', '1975', false, 'Okolo ul. Dlhej'],
   ['Všetci okolo. 1975', '1975', false, 'Všetci okolo.'], ['Deti okolo. Rok 1975', '1975', false, 'Deti okolo.'], ['1975 (okolo nás deti)', '1975', false, 'okolo nás deti'], ['1975, neviem kto to je', '1975', false, 'neviem kto to je'],
   ['asi 3 týždne stará Eva 1975', '1975', false, 'asi 3 týždne stará Eva'], ['Eva asi 3 mesiace 1975', '1975', false, 'Eva asi 3 mesiace'], ['Babka asi 70 rokov, 1975', '1975', false, 'Babka asi 70 rokov'],
   // Only a real abbreviation keeps a sentence open.
