@@ -27,8 +27,9 @@ const validDate = (year: number, month?: number, day?: number) => {
   return month !== undefined && day >= 1 && day <= days[month - 1];
 };
 
-export const parsePhotoCommentDate = (comment: string): string | undefined => {
-  const text = normalized(comment.replace(/\0/g, ' '));
+interface Place { start: number; end: number }
+/** The date of a normalized text and where it is written, in order. */
+const findDate = (text: string): { date: string; places: Place[] } | undefined => {
   if (!text.trim() || text.length > 65536) return undefined;
   // An abbreviated range must not become a single year. Hyphenated ISO months
   // are handled below; en/em dashes denote ranges in handwritten captions.
@@ -65,7 +66,73 @@ export const parsePhotoCommentDate = (comment: string): string | undefined => {
   if (invalid || !found.length) return undefined;
   const values = [...new Set(found.map(item => item.value))].sort((a, b) => b.length - a.length);
   const mostPrecise = values[0];
-  return values.every(value => value === mostPrecise || mostPrecise.startsWith(`${value}-`)) ? mostPrecise : undefined;
+  if (!values.every(value => value === mostPrecise || mostPrecise.startsWith(`${value}-`))) return undefined;
+  return { date: mostPrecise, places: found.sort((a, b) => a.start - b.start) };
+};
+const withoutZeros = (comment: string) => comment.replace(/\0/g, ' ');
+export const parsePhotoCommentDate = (comment: string): string | undefined => findDate(normalized(withoutZeros(comment)))?.date;
+
+// All patterns below are for normalized text: small letters without accents.
+const WORD = '(?<![\\p{L}\\p{N}])', GUESS_WORD = '(?:cca|ca|circa|okolo|asi|priblizne)\\.?';
+const GUESS = `(?:${WORD}${GUESS_WORD}|[~≈]|(?<![^\\s(])\\?)`;
+// "v roku" before a year: it goes together with the date, or not at all.
+const LEAD = `(?:${WORD}(?:(?:v|vo|z|zo|dna|in|from)\\s+(?:(?:roku|rok|r\\.)\\s*)?|(?:roku|rok|r\\.)\\s*))`;
+const guessBefore = new RegExp(`${GUESS}\\)?\\s*\\(?${LEAD}?(?:(?:jar|jari|leto|lete|leta|jesen|jeseni|zima|zime|zimy)\\s+)?$`, 'u');
+// "1990 asi na dvore" guesses the place.
+const GUESS_AFTER = `${GUESS_WORD}(?=[^\\S\\n]*(?:$|[)\\],;.–—\\n]))`;
+const guessAfter = new RegExp(`^\\s*[)\\]]?\\s*(?:[–—-]\\s*)?\\(?(?:\\?|${GUESS_AFTER})`, 'u');
+const datePrefix = new RegExp(`(${LEAD})?(?:(?:\\(${GUESS}\\)|${GUESS})\\s*)?(${LEAD})?$`, 'u');
+const dateSuffix = new RegExp(`^\\s*(?:\\((?:\\?+|${GUESS_WORD})\\)|\\?+|${GUESS_AFTER})`, 'u');
+// Words that need the date beside them.
+const needsDateAfter = new RegExp(`(?:${WORD}(?:od|do|po|pred|na|a|az|alebo|medzi|nar|narodeny|narodena|of|since|until|before|after|and|or|to)\\.?|[*†+&])$`, 'u');
+const needsDateBefore = /^(?:a|aj|alebo|ci|az|do|rok|roku|bol[aio]?|sme|som|ste|sa|si|je|su|and|or|to|was|were|is|we)(?![\p{L}\p{N}])/u;
+const isGap = (letter: string, more = '') => /[\s,;:–—/|-]/.test(letter) || letter !== '' && more.includes(letter);
+const LONGEST_PHRASE = 60; // Enough for all of the above; whole texts would make long ones slow.
+
+/** The text without the date at `place`, or undefined when it would not read well. `text` and `raw` have the same length. */
+const cutDate = ({ text, raw }: { text: string; raw: string }, place: Place): { text: string; raw: string } | undefined => {
+  let { start, end } = place, hasLead = false, bracketed = false;
+  const takeGuessAndLead = () => {
+    const before = datePrefix.exec(text.slice(Math.max(0, start - LONGEST_PHRASE), start))!;
+    hasLead ||= Boolean(before[1] || before[2]);
+    start -= before[0].length;
+    end += dateSuffix.exec(text.slice(end, end + LONGEST_PHRASE))?.[0].length ?? 0;
+  };
+  takeGuessAndLead();
+  const closing = /^\s*[)\]]/.exec(text.slice(end, end + LONGEST_PHRASE));
+  if (closing && '(['.includes(text[start - 1] ?? ' ')) {
+    bracketed = true; start--; end += closing[0].length;
+    takeGuessAndLead();
+  }
+  let left = start, right = end;
+  while (left && isGap(text[left - 1])) left--;
+  while (right < text.length && isGap(text[right], '.!…')) right++;
+  const gapBefore = text.slice(left, start), gapAfter = text.slice(end, right), wordsBefore = text.slice(Math.max(0, left - LONGEST_PHRASE), left);
+  const first = !left || /[([]$/.test(wordsBefore), last = right === text.length || /[)\]]/.test(text[right]), sentenceEnds = /[.!?…]$/.test(wordsBefore);
+  const separates = (gap: string) => /[^\s]|\n/.test(gap);
+  if (!first && !separates(gapBefore) && (needsDateAfter.test(wordsBefore) || !sentenceEnds && hasLead || !gapBefore && !bracketed)) return undefined;
+  if (!last && (separates(gapAfter) ? /^[-/]$/.test(gapAfter) : hasLead || needsDateBefore.test(text.slice(right, right + LONGEST_PHRASE)) || !gapAfter && !bracketed)) return undefined;
+  if (!first && !last && !bracketed && !((separates(gapBefore) || sentenceEnds) && separates(gapAfter))) return undefined;
+  const between = first || last ? '' : gapAfter.includes('\n') ? '\n' : sentenceEnds ? gapBefore || ' ' : /[.!…]/.test(gapAfter) || !separates(gapBefore) ? gapAfter || ' ' : gapBefore;
+  const cut = (value: string) => value.slice(0, left) + between + value.slice(right);
+  return { text: cut(text), raw: cut(raw) };
+};
+
+const withoutDates = (raw: string, text: string, places: Place[]): string => {
+  if (text.length !== raw.length) return raw.trim(); // Rare letters; the places are not those of the raw text.
+  let left: ReturnType<typeof cutDate> = { text, raw };
+  for (const place of [...places].reverse()) if (!(left = cutDate(left, place))) return raw.trim();
+  const rest = left.raw.trim().replace(/^\(([^()]*)\)$/, '$1');
+  if (!/[\p{L}\p{N}]/u.test(rest)) return '';
+  return /[([]\s*(?:$|[)\]])|^[)\]]/.test(rest) ? raw.trim() : rest; // brackets that were not a pair around the date
+};
+
+/** The date with what stands beside it: whether it is a guess, and the comment without it, or all of it when it would not read well. */
+export const parseCommentDate = (comment: string): { date: string; unsure: boolean; rest: string } | undefined => {
+  const raw = withoutZeros(comment).normalize('NFC'), text = normalized(raw), found = findDate(text);
+  if (!found) return undefined;
+  const unsure = found.places.some(({ start, end }) => guessBefore.test(text.slice(Math.max(0, start - LONGEST_PHRASE), start)) || guessAfter.test(text.slice(end, end + LONGEST_PHRASE)));
+  return { date: found.date, unsure, rest: withoutDates(raw, text, found.places) };
 };
 
 const tagBytes = (tag: unknown): Uint8Array | undefined => {

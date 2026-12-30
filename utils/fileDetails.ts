@@ -1,0 +1,100 @@
+import type { FileDetails, Photo } from '../types';
+import type { FileMetadata } from './fileMetadata';
+import { normalizePersonName, personNameKey } from './people';
+import { parseCommentDate } from './photoCommentDates';
+import { foldText } from './textSearch';
+
+export const FROM_FILE = 'file'; // AiMetadataValue.suggestedBy
+/** What people can change; the file's own texts stay as they were. */
+export const EDITABLE = ['path', 'originalScan', 'printSize', 'back'] as const;
+
+/** The name of the shown scan. It keeps it when another one is shown, so one scan is never taken for two. */
+export const shownScanId = ({ id, originalRevision }: Pick<Photo, 'id' | 'originalRevision'>) => !originalRevision || originalRevision === 'legacy-v1' ? `${id}-legacy-v1` : originalRevision;
+export const detailsOfShownScan = (photo: Photo): FileDetails | undefined => photo.fileDetails?.[shownScanId(photo)];
+
+const printSizeOf = (one: number, other: number) => `${[one, other].sort((a, b) => a - b).map(side => String(side).replace('.', ',')).join(' × ')} cm`;
+/** "9x13 cm (podľa skenu)" as "9 × 13 cm"; without a unit it is in centimetres. */
+const writtenPrintSize = (text: string) => {
+  const [, one, ownUnit, other, unit = ownUnit] = /(?<![\d.,])(\d{1,4}(?:[.,]\d+)?)\s*(cm|mm)?\s*[x×*]\s*(\d{1,4}(?:[.,]\d+)?)(?![\d.,]*\d)\s*(cm|mm|in(?:ch\w*)?\b|["″]|px|pix)?/i.exec(text) ?? [];
+  if (!one || /^p/i.test(unit ?? '')) return undefined;
+  const centimetres = (side: string) => {
+    const value = Number(side.replace(',', '.'));
+    return !unit || /^cm/i.test(unit) ? value : /^mm/i.test(unit) ? value / 10 : Math.round(value * 2.54);
+  };
+  const sides = [centimetres(one), centimetres(other)] as const;
+  return sides.every(side => side > 0) ? printSizeOf(...sides) : undefined;
+};
+const calculatedPrintSize = ({ pixels, dpi }: FileMetadata) => {
+  if (!pixels || !dpi || Math.min(dpi.x, dpi.y) < 150) return undefined; // 72 and 96 are only what programs write by default
+  const sides = [pixels.width / dpi.x, pixels.height / dpi.y].map(inches => Math.round(inches * 2.54));
+  return sides.every(side => side > 0) ? printSizeOf(sides[0], sides[1]) : undefined;
+};
+
+const isUnsure = (value: string) => /\?$/.test(value);
+const withoutMark = (value: string) => value.replace(/[\s?]+$/, '');
+
+/** What the keywords of the scans mean. A place keeps the "?" of an unsure one; with two different places there is none. */
+export const keywordParts = (keywords: string[] = []): { place?: string; people: string[]; series?: string; printSize?: string; originalScan?: string; estimated: boolean; photoId?: string; other: string[] } => {
+  const places = new Map<string, string>(), people = new Map<string, string>(), found: { series?: string; printSize?: string; originalScan?: string; photoId?: string } = {}, other: string[] = [];
+  let estimated = false;
+  for (const keyword of keywords) {
+    const colon = keyword.indexOf(':'), label = foldText(colon < 0 ? keyword : keyword.slice(0, colon)), value = colon < 0 ? '' : keyword.slice(colon + 1).trim();
+    if (colon < 0 && label === 'datum odhadnuty') estimated = true;
+    else if (colon < 0) other.push(keyword);
+    else if (label === 'miesto') {
+      const key = foldText(withoutMark(value));
+      if (key && (!places.has(key) || isUnsure(value))) places.set(key, value);
+    } else if (label === 'osoba') {
+      const name = normalizePersonName(withoutMark(value)), key = personNameKey(name);
+      if (name && !people.has(key)) people.set(key, name);
+    } else if (label === 'seria') found.series ??= value || undefined;
+    else if (label === 'povodny sken') found.originalScan ??= value || undefined;
+    else if (label === 'family time box foto') found.photoId ??= value || undefined;
+    else {
+      const size = label === 'format' ? writtenPrintSize(value) : undefined;
+      if (size) found.printSize ??= size;
+      else other.push(keyword);
+    }
+  }
+  const [place] = places.size === 1 ? places.values() : [];
+  return { ...withoutEmpty({ place, ...found }), people: [...people.values()], estimated, other };
+};
+
+/** Without empty fields, which the cloud database refuses. */
+const withoutEmpty = <T extends object>(fields: T): T => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')) as T;
+
+export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDetails => {
+  const { title, comment, subject, author, keywords, taken, camera, gps, software = '' } = metadata, { originalScan, printSize } = keywordParts(keywords);
+  const calculated = printSize ? undefined : calculatedPrintSize(metadata);
+  return withoutEmpty<FileDetails>({
+    fileName, originalScan, printSize: printSize ?? calculated, printSizeCalculated: calculated ? true : undefined,
+    title, comment, subject, author, keywords: keywords.length ? keywords : undefined, taken, camera, gps, byClaude: /metadata by claude/i.test(software) || undefined,
+  });
+};
+
+/** What cameras and scanners write where people would describe the photo. */
+const isDeviceText = (text: string) => /^(?:epson.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+
+/** Only the comment's date is taken as said; the rest waits for somebody to confirm it. */
+export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
+  const { place = '', estimated } = keywordParts(details.keywords);
+  const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
+  const dated = parseCommentDate(comment), cameraDate = dated ? undefined : details.taken?.slice(0, 10);
+  const titleSays = title && parseCommentDate(title)?.rest !== '' ? title : '';
+  const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);
+  const unconfirmed = { ...(dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };
+  const suggestion = (value: string) => ({ value, sourcePhotoIds: [], suggestedBy: FROM_FILE });
+  const aiMetadata = { ...(cameraDate ? { dateOfPhoto: suggestion(cameraDate) } : {}), ...(location ? { location: suggestion(location) } : {}), ...(description ? { description: suggestion(description) } : {}) };
+  return {
+    dateOfPhoto: dated?.date ?? cameraDate ?? '', description, ...(location ? { location } : {}),
+    ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}), ...(Object.keys(aiMetadata).length ? { aiMetadata } : {}),
+  };
+};
+
+/** Names may have years typed after them on the photo: "Ján Vzor (1920)". */
+const nameKey = (name: string) => personNameKey(name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, ''));
+/** The people the file names who are not on the photo, not even as a suggestion. */
+export const namesNotOnPhoto = (photo: Photo, details: FileDetails): string[] => {
+  const present = new Set([...photo.people || [], ...(photo.faceTags || []).map(({ name }) => name)].map(nameKey));
+  return keywordParts(details.keywords).people.filter(name => !present.has(nameKey(name)));
+};

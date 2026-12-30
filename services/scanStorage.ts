@@ -1,4 +1,5 @@
 import type { Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
+import { shownScanId } from '../utils/fileDetails';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
@@ -26,8 +27,6 @@ export type ScanTurn = <T>(work: (open: OpenArchive) => Promise<T>) => Promise<T
 
 /** Computed, or handled with the pictures below. */
 const NOT_COMPARED = new Set(['originalUrl', 'originalRevision', 'restoredUrl', 'thumbnailUrl', 'thumbnailSource', 'isRestoring', 'serverAnalysis']);
-/** The name of the shown scan. It keeps it when another one is shown, so one scan is never taken for two. */
-const shownScanId = ({ id, originalRevision }: Photo) => !originalRevision || originalRevision === 'legacy-v1' ? `${id}-legacy-v1` : originalRevision;
 const samePhoto = (one: Photo, other: Photo): boolean => {
   const [a, b] = [one, other].map(photo => withoutIndexes(photo) as Record<string, unknown>);
   return shownScanId(one) === shownScanId(other) && (['originalUrl', 'restoredUrl'] as const).every(field => storedAddress(one[field]) === storedAddress(other[field]))
