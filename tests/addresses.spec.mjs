@@ -49,7 +49,7 @@ test('addresses are read and written the same way', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { parseRoute, formatRoute, routeLevels } = await import('/utils/route.ts');
     const same = ['?page=photos', '?page=photos&edit', '?page=documents&add', '?page=tree&chart=fan', '?page=upload', '?page=photos&uploaded=a1-b2', '?photo=a', '?photo=a&edit', '?photo=a&play', '?photo=a&review',
-      '?series=s&photo=a&edit', '?document=d&p=3&edit', '?person=x&edit&chart=tree', '?page=photos&q=a+%26+b%2B&people=x,~1,@all.me&places=z&from=1950&to=1960&settings=people', '?page=photos&edit&rescan', '?photo=a&rescan', '?page=photos&duplicates', '?series=s&edit&duplicates'];
+      '?series=s&photo=a&edit', '?document=d&p=3&edit', '?person=x&edit&chart=tree', '?page=photos&q=a+%26+b%2B&people=x,~1,@all.me&places=z&from=1950&to=1960&settings=people', '?page=photos&edit&rescan', '?photo=a&rescan', '?page=photos&missing=date,person&rescan', '?photo=a&missing=place', '?page=photos&duplicates', '?series=s&edit&duplicates'];
     return {
       changed: same.filter(address => formatRoute(parseRoute(address)) !== address),
       nothing: ['', '?apiKey=x&mode=signIn&oobCode=1&lang=en', '?page=else', '?from=19', '?utm=1'].filter(address => parseRoute(address) !== null),
