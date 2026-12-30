@@ -95,9 +95,9 @@ const kindOf = (word: string, shortened: boolean): Kind | undefined => kinds.get
 /** Feasts, holidays, days and family events in all their cases. Apart from `kinds`: these only say what a guess is about, and cut nothing from the rest. */
 const timeStem = new RegExp(`^(?:${[
   'vianoc|vanoc|velk(?:a|u|ej|e|y|ou)$|velkono|velikono|stedr|mikulas|silvest|dusic|turic|letnic|fasiang|masopust|advent|hromnic|vsetkych$|vsech$|troch$|tri$|sviat|svat(?:ek|k)|christmas|xmas|easter|whitsun|thanksgiving|hallowe|boxing',
-  'prazdnin|dovolenk|nov(?:y|eho|om|em|ym)$|letn|zimn|jarn|jesenn|podzimn|polov|polnoc|pulk|pol$|pul$|polrok|pololet|midsummer|midwinter|skolsk|vikend|tyzd|tyden|tydn|mesiac|mesic|holiday|vacation|weekend|week|month|year',
+  'prazdnin|dovolenk|nov(?:y|eho|om|em|ym)$|letn|zimn|jarn|jesenn|podzimn|polov|polnoc|pulk|pol$|pul$|polrok|pololet|midsummer|midwinter|skolsk|vikend|tyzd|tyden|tydn|mesiac|mesic|holiday|vacation|weekend|week|month|year|dob(?:y|a|e)$|cas(?:u|y)?$|time$',
   'prv(?:y|a|e|eho|ej|om|ym|ni|niho)$|pondel|utor|uter|stred(?:a|u|y|e)$|stvrt|ctvrt|piat|patek|patk|sobot|nedel|(?:mon|tues|wednes|thurs|fri|satur|sun)days?$|den$|dna$|dni$|dne$|day$|vecer|rano$|rana$|noc(?:i|ou)?$|night|evening|morning',
-  'narodenin|narozenin|menin|svadb|svatb|krstin|krtin|pohreb|pohrb|promoc|maturit|stuzk|vyroci|dozink|zatv|zni$|hod(?:y|ov|och)$|birthday|wedding|funeral|christening|graduation|anniversar|harvest',
+  'naroden|narozen|birmov|menin|svadb|svatb|krstin|krtin|pohreb|pohrb|promoc|maturit|stuzk|vyroci|dozink|zatv|zni$|hod(?:y|ov|och)$|birthday|wedding|funeral|christening|graduation|anniversar|harvest',
 ].join('|')})`, 'u');
 const isTime = (word: string, shortened: boolean) => kindOf(word, shortened) !== undefined || timeStem.test(word);
 const isShortened = (word: string) => !kinds.has(word) && kindOf(word, true) !== undefined;
@@ -114,12 +114,20 @@ const canMeanDate = ({ raw, capitals }: Caption, at: number, around: boolean, da
   if (around && next[0] === '.' && !/c/i.test(raw[at - 1]) && /\p{L}\s+\p{L}+$/u.test(raw.slice(Math.max(0, at - LONGEST_PHRASE), at))) return false; // "Deti okolo."
   const [, count = '', noun = '', nounDot] = /^\.?\s*(\d+(?:[,–-]\d+)?)[\s-]*(\p{L}+)(\.?)/u.exec(next) ?? [];
   if (noun.length > 1 && !dates?.has(at + next.search(/\d/)) && (capitals || !/^\p{Lu}/u.test(noun))) {
-    const name = normalized(noun), decade = /^(?:te|tych|ych)$/.test(name) || /^\d0$/.test(count) && /^(?:roky|rokoch|leta|letech)$/.test(name); // "asi 60-te roky", not "asi 2 roky"
+    const name = normalized(noun), decade = /^(?:t[aey]|tych|ych|tom|tym)$/.test(name) || /^\d0$/.test(count) && /^(?:roky|rokoch|leta|letech)$/.test(name); // "asi 60-te roky", not "asi 2 roky"
     if (!decade && (/^rok(?:y|ov|a)?$/.test(name) || !kindOf(name, Boolean(nounDot)))) return false;
   }
-  const [, word, dot = '', following = '', second = ''] = (around ? /^\.?\s+(?:the\s+|sv\.\s*)?(\p{L}+)(\.?)\s*(.?)(\p{L}*)/u : /^\.?\s+(\p{L}+)(\.?)\s*(.?)/u).exec(next) ?? [];
+  const [, word, dot = '', following = '', rest = '', secondDot] = (around ? /^\.?\s+(?:the\s+|sv\.\s*)?(\p{L}+)(\.?)\s*(.?)(\p{L}*)(\.?)/u : /^\.?\s+(\p{L}+)(\.?)\s*(.?)/u).exec(next) ?? [];
   // "okolo jazera" is a place; "okolo Evinej svadby" is not.
-  if (around) return /^\.?\s*[\d(]/.test(next) || Boolean(word) && ((/^r/.test(normalized(word)) || !/^\p{L}{1,2}$/u.test(word)) && isTime(normalized(word), Boolean(dot)) || !dot && timeStem.test(normalized(following + second)));
+  if (around) {
+    if (/^\.?\s*[\d(]/.test(next)) return true;
+    if (!word) return false;
+    const first = normalized(word), second = normalized(following + rest), kind = kindOf(second, Boolean(secondDot));
+    if ((dot || /^r/.test(first) || first.length > 2) && isTime(first, Boolean(dot))) return true;
+    // The second word only after one that describes it: "okolo neskorej jesene", not "Okolo domu večer".
+    return (dot ? first.length < 3 /* "pr. pol." */ : /(?:ej|eho|ych|ich)$|^(?:toho|te|tom|that|this|my|his|her|our|their)$/.test(first))
+      && (timeStem.test(second) || /^rok/.test(second) || (kind === 'time' || kind === 'part') && !/^(?:na|cez|on|at|during)$/.test(second));
+  }
   if (!word || capitals || !/^\p{Lu}/u.test(word)) return true;
   if (word.length === 1 && dot) return !/\p{Lu}/u.test(following); // "asi E. Vzorová"
   return !/^ján$/i.test(word) && isTime(normalized(word), Boolean(dot));
@@ -242,7 +250,7 @@ const HIDDEN = '¤', hide = (text: string) => HIDDEN.repeat(text.length);
 const searchable = (raw: string, capitals: boolean, presentYear: number): string | undefined => {
   // "Eva Č. 1975" is a name, "Foto Č. 1975" a number.
   const numbered = raw.replace(/(?<!\p{L})(?:[Čč]\.|[Čč][Íí][Ss](?:\.|[Ll]\p{L})|[Nn][OoRr]\.|[#№])\s*(?:[DdPp]\.\s*)?\d+(?:[./-]\d+)*/gu, (number: string, at: number) =>
-    number.startsWith('Č.') && !capitals && !/(?:^|(?<!\p{L})(?:fot\p{L}*|album\p{L}*|dom[euy]?|neg\p{L}*|obr\p{L}*|sn[ií]m\p{L}*|chat[aeuy])\.?)\s*$/iu.test(raw.slice(Math.max(0, at - 20), at)) ? number : hide(number))
+    number.startsWith('Č.') && !capitals && !/(?:^|(?<!\p{L})(?:fot(?:o|k[aeuy]|kou|ografi[aeiu])|album\p{L}*|dom[euy]?|neg\p{L}*|obr|obraz[eu]?|obr[aá]z[eo]k|obr[aá]zk[auy]|sn[ií]m\p{L}*|chat[aeuy])\.?)\s*$/iu.test(raw.slice(Math.max(0, at - 20), at)) ? number : hide(number))
     .replace(/(?<!\d)\d{1,6}(?=\s*(?:m\.\s*n\.|m\.\s?[)\]]|(?:m(?!\.)|km|kg|[Kk]čs?|Sk)(?!\p{L})))/gu, hide);
   const canBeYear = (year: string) => Number(year) >= FIRST_PHOTO && Number(year) <= presentYear;
   for (const [, from, to] of numbered.matchAll(/(?<!\d)(\d{4})\s*[-–—/]\s*(\d{4})(?!\d)/g)) if (canBeYear(from) || canBeYear(to)) return undefined;

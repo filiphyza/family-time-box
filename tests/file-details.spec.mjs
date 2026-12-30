@@ -67,7 +67,11 @@ for (const [comment, date, unsure, rest] of [
   ...['1975 alebo tak', '1975 or so', '1975 plus mínus', '1975 tak nejak', '1975, presne neviem', '1975 – nie som si istá', '1975, ale nie som si istý', '1975, nevím přesně', '1975, neviem', '1975 (neviem presne)', '1975 tak približne', '1975 tak okolo',
     'roughly in 1975', '1975 roughly', '1975 či tak', 'Okolo. 1975'].map(comment => [comment, '1975', true, '']),
   ['okolo pondelka 14.7.1975', '1975-07-14', true, 'okolo pondelka'], ['asi 60-tych rokoch 1965', '1965', true, 'asi 60-tych rokoch'], ['okolo 70-tych rokov, 1975', '1975', true, 'okolo 70-tych rokov'], ['1975 (asi Sobota)', '1975', true, 'asi Sobota'],
+  ...['okolo narodenia Evy', 'okolo neskorej jesene', 'okolo toho roku', 'okolo birmovky', 'okolo šk. r.', 'around that time'].map(guess => [`1975 (${guess})`, '1975', true, guess]),
+  ...['okolo neskorej jesene', 'okolo minulého leta', 'okolo narodenia Evy', 'okolo birmovky', 'okolo tej doby', 'kolem té doby'].map(guess => [`${guess} 1975`, '1975', true, guess]),
+  ...['okolo šk. r. 1975', 'okolo pr. pol. 1975', 'okolo toho roku 1975'].map(comment => [comment, '1975', true, comment]), ['asi 60-ty rok 1960', '1960', true, 'asi 60-ty rok 1960'],
   // "okolo" of a place, and ages.
+  ['Okolo jazera dňa 12.7.1975', '1975-07-12', false, 'Okolo jazera dňa 12.7.1975'], ['Okolo domu večer 1975', '1975', false, 'Okolo domu večer'], ['Okolo ul. Dlhej 1975', '1975', false, 'Okolo ul. Dlhej'],
   ['Všetci okolo. 1975', '1975', false, 'Všetci okolo.'], ['Deti okolo. Rok 1975', '1975', false, 'Deti okolo.'], ['1975 (okolo nás deti)', '1975', false, 'okolo nás deti'], ['1975, neviem kto to je', '1975', false, 'neviem kto to je'],
   ['asi 3 týždne stará Eva 1975', '1975', false, 'asi 3 týždne stará Eva'], ['Eva asi 3 mesiace 1975', '1975', false, 'Eva asi 3 mesiace'], ['Babka asi 70 rokov, 1975', '1975', false, 'Babka asi 70 rokov'],
   // Only a real abbreviation keeps a sentence open.
@@ -83,13 +87,13 @@ for (const [comment, date, unsure, rest] of [
 
 for (const [comment, date, unsure, rest] of [
   ['Eva a Ján 1975', '1975', false, 'Eva a Ján'], ['Jan 1975', '1975-01', true, ''], ['12. jan 1975', '1975-01-12', false, ''], ['Vzorov 1234, 1975', '1975', false, 'Vzorov 1234'], ['Dom č. 1234 – 1975', '1975', false, 'Dom č. 1234'],
-  ['Eva Č. 1975', '1975', false, 'Eva Č.'], ['Rodina Č. 1975', '1975', false, 'Rodina Č.'], ['Foto 1234-5678, 1975', '1975', false, 'Foto 1234-5678'], ['Skupina 1234/5678 v lete 1975', '1975', false, 'Skupina 1234/5678 v lete'],
+  ['Eva Č. 1975', '1975', false, 'Eva Č.'], ['Fotil Č. 1975', '1975', false, 'Fotil Č.'], ['Fotograf Č. 1975', '1975', false, 'Fotograf Č.'], ['Svadba Obrová Č. 1975', '1975', false, 'Svadba Obrová Č.'], ['Rodina Č. 1975', '1975', false, 'Rodina Č.'], ['Foto 1234-5678, 1975', '1975', false, 'Foto 1234-5678'], ['Skupina 1234/5678 v lete 1975', '1975', false, 'Skupina 1234/5678 v lete'],
   ['1975 m. Eva', '1975', false, 'm. Eva'], ['Vzorov 1975 m.', '1975', false, 'Vzorov 1975 m.'],
   ['c.1975', '1975', true, ''], ['+-1975', '1975', true, ''], ['+/-1975', '1975', true, ''],
   ['Možno Ján, 1975', '1975', false, 'Možno Ján'], ['Kriváň 1975 m.', '1975', false, 'Kriváň 1975 m.'], ['ASI V LETE 1975', '1975', true, 'ASI V LETE'],
   ['Dvor, cca r.1975', '1975', true, 'Dvor'], ['ca.1975', '1975', true, ''],
   ['Kriváň (2494 m), júl 1975', '1975-07', false, 'Kriváň (2494 m)'], ['Dvor 2000', '2000', false, 'Dvor'], ['Eva C. 1975', '1975', false, 'Eva C.'], ['Vzorov 1826', '1826', false, 'Vzorov'],
-  ...['Vzorov 1234', 'Škoda 1203', '2494 m', 'Na Kriváni (2494 m)', 'tel. 0905 123 456', 'Dom č. 1234, Vzorov', 'Vzorov č. 1234', 'Dom č. 1975', 'Dom číslo 1975', 'auto za 2000 Kčs', 'zľava 1980 Sk', '1900 kg zemiakov', 'Vzorov 1825', 'Vzorov 2001', 'DOM Č. 1975', 'Foto Č. 1950', 'Č. 1950 – Eva', 'Album Č. 12/1975', 'Fotka Č. 1950', 'Snímka Č. 1950', 'Obrázok Č. 1950', 'Negatív Č. 1950', 'Chata Č. 1950', 'Dom Č. 1950', 'Kriváň (1975 m.)', 'Dom ČÍS. 1975', 'Chata 1975 m n. m.', 'Chata 1975 m.n.m.', 'Eva 1700 – 1975'].map(comment => [comment]),
+  ...['Vzorov 1234', 'Škoda 1203', '2494 m', 'Na Kriváni (2494 m)', 'tel. 0905 123 456', 'Dom č. 1234, Vzorov', 'Vzorov č. 1234', 'Dom č. 1975', 'Dom číslo 1975', 'auto za 2000 Kčs', 'zľava 1980 Sk', '1900 kg zemiakov', 'Vzorov 1825', 'Vzorov 2001', 'DOM Č. 1975', 'Foto Č. 1950', 'Č. 1950 – Eva', 'Album Č. 12/1975', 'Fotka Č. 1950', 'Fotografia Č. 1950', 'Obr. Č. 1950', 'Obraz Č. 1950', 'Snímka Č. 1950', 'Obrázok Č. 1950', 'Negatív Č. 1950', 'Chata Č. 1950', 'Dom Č. 1950', 'Kriváň (1975 m.)', 'Dom ČÍS. 1975', 'Chata 1975 m n. m.', 'Chata 1975 m.n.m.', 'Eva 1700 – 1975'].map(comment => [comment]),
 ]) test(`what can be the year of a photo in 2000: ${comment}`, () => {
   expect(parseCommentDate(comment, 2000)).toEqual(date && { date, unsure, rest });
 });
