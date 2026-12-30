@@ -173,7 +173,10 @@ export interface FilterState {
   startDate: string; // From year (YYYY), inclusive; empty for no lower bound.
   endDate: string; // To year (YYYY), inclusive; empty for no upper bound.
   rescan?: boolean; // only photos whose scan is to be made again
+  missing?: MissingDetail[]; // only photos without any of these (empty: all photos)
 }
+
+export type MissingDetail = 'date' | 'place' | 'person';
 
 export type ViewMode = 'gallery' | 'upload' | 'view' | 'tree' | 'documents';
 

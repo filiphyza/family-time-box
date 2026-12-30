@@ -1527,7 +1527,7 @@ const App: React.FC = () => {
             </div>
 
             <ArchiveToolbar filters={filters} onFiltersChange={handleFiltersChange} directory={directory} familyGroups={familyGroups} locations={photoLocations} language={language}
-              isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload} rescanFilter={can.edit}
+              isEditing={isEditing} onEditingChange={can.edit ? changeEditing : undefined} searchPlaceholder={t.searchPlaceholder} addLabel={t.uploadBtn} onAdd={upload} missingFilter rescanFilter={can.edit}
               sortControl={<PhotoSortControl sort={photoSort} onChange={handleSortChange} language={language} />} action={<>{selectButton}{duplicatesButton && <div className="sm:hidden">{duplicatesButton}</div>}</>} />
 
             <div className="pt-6 sm:pt-8">
