@@ -92,7 +92,7 @@ export interface SeriesRef {
 
 /** What the file of one scan says, in its own words, and what is known about that file and its print. */
 export interface FileDetails {
-  fileName: string;
+  fileName?: string; // At upload; missing when somebody entered the first detail by hand.
   path?: string;
   originalScan?: string;
   printSize?: string; // "9 × 13 cm"

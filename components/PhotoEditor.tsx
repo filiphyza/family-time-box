@@ -25,8 +25,8 @@ import { JobsButton, type PhotoSimilarityJob } from './JobsButton';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
 import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoFaceTag, removePhotoPerson, resolveFaceTag, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
-import { withDetail, type EditableDetail } from '../utils/fileDetails';
-import { FROM_FILE } from '../utils/fileSource';
+import { nameKey as fileNameKey, withDetail, withoutYears, type EditableDetail } from '../utils/fileDetails';
+import { FROM_FILE, hasScan } from '../utils/fileSource';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { PhotoAnalysis } from '../services/captionPrompt';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
@@ -354,6 +354,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
+  const [choosing, setChoosing] = useState<{ name: string; time: number }>(); // a name from the file that several people have
+  const addNamed = (written: string) => {
+    const name = withoutYears(written), [person, ...namesakes] = familyPeople.filter(({ name }) => fileNameKey(name) === fileNameKey(written));
+    if (namesakes.length) setChoosing({ name, time: Date.now() });
+    else addPerson(person ? { name: person.name, personId: person.id } : { name });
+  };
+
   const removePerson = (person: PhotoPerson) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
@@ -374,9 +381,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     onUpdate(updated, typing);
   };
 
-  const updateDetail = (field: EditableDetail, value: string) => {
+  /** Another scan may be shown by now, so this looks for the one that the text is about. */
+  const updateDetail = (scanId: string, field: EditableDetail, value: string): boolean => {
     const current = getCurrentPhoto(photo.id);
-    if (current && current.originalUrl === photo.originalUrl) onUpdate(withDetail(current, field, value));
+    if (!current || !hasScan(current, scanId)) return false;
+    onUpdate(withDetail(current, scanId, field, value));
+    return true;
   };
 
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
@@ -666,7 +676,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                         </span>
                     ); })}
                 </div>
-                <PersonPicker people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
+                <PersonPicker key={choosing?.time} initialName={choosing?.name} autoFocus={Boolean(choosing)} people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
                 <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
             </div>
             </EditorSection>
@@ -710,7 +720,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>
             </div>
 
-            <FileDetailsSection photo={photo} language={language} onChange={updateDetail} onAddPerson={name => addPerson({ name })} />
+            <FileDetailsSection photo={photo} language={language} onChange={updateDetail} onAddPerson={addNamed} />
             </EditorSection>
 
             {/* Recognition runs by itself; its details stay out of the way until asked for. */}

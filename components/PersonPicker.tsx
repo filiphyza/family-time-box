@@ -20,17 +20,18 @@ interface PersonPickerProps {
   label?: string;
   submitLabel?: string;
   autoFocus?: boolean;
+  initialName?: string; // as if it was typed already
   direction?: 'up' | 'down' | 'inline'; // inline: the list takes its own space and shrinks to what is left
   multiple?: boolean; // the list stays open after a choice, to pick several people in a row
   addedText?: string; // shown when the typed person is already chosen
   allAddedText?: string; // shown when nobody is left to choose
 }
 
-export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, treeOnly = false, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, direction = 'down', multiple = false, addedText, allAddedText }) => {
+export const PersonPicker: React.FC<PersonPickerProps> = ({ people: everyone, treeOnly = false, excludedKeys = [], allowNamesake = false, language, onSelect, label, submitLabel, autoFocus = false, initialName = '', direction = 'down', multiple = false, addedText, allAddedText }) => {
   const t = translations[language];
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialName);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const people = treeOnly ? everyone.filter(person => person.personId) : everyone;

@@ -7,9 +7,9 @@ const FULL = {
   fileName: 'img100.tif', path: 'Archív\\1975\\img100.tif', originalScan: 'img100', printSize: '9 × 13 cm', printSizeCalculated: true, title: 'Pri jazere', comment: 'Na člnkoch 1975', commentSource: 'ImageDescription', subject: 'Leto',
   keywords: ['leto', 'Osoba: Eva Vzorová', 'Osoba: Ján Vzor'], author: 'Oskar Vzor', taken: '1975-07-12T14:05:09', camera: { make: 'Vzor', model: 'V1' }, gps: { latitude: 48.123456, longitude: 17.5 }, byClaude: true, back: 'Pre Evu',
 };
-const seed = async (page, details, { language = 'en', ...fields } = {}) => {
+const seed = async (page, details, { language = 'en', people = [{ id: 'eva', name: 'Eva Vzorová' }, { id: 'anna', name: 'Anna Vzorová' }], ...fields } = {}) => {
   await page.goto('/');
-  await page.evaluate(async ({ details, scan, language, fields }) => {
+  await page.evaluate(async ({ details, scan, language, people, fields }) => {
     const { storageService } = await import('/services/storageService.ts');
     storageService.saveSettings({ language, storageType: 'local' });
     const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 300 });
@@ -17,8 +17,8 @@ const seed = async (page, details, { language = 'en', ...fields } = {}) => {
     const add = (id, more) => storageService.savePhoto({ id, fileName: `${id}.png`, originalUrl: canvas.toDataURL(), uploadDate: 1, description: id, dateOfPhoto: '', people: [], tags: [], faceTags: [], isRestoring: false, ...more });
     await add('one', { ...(details ? { fileDetails: { [scan]: details } } : {}), ...fields });
     await add('two');
-    await storageService.saveFamilyTree({ rootId: 'eva', families: [], people: [{ id: 'eva', name: 'Eva Vzorová' }, { id: 'anna', name: 'Anna Vzorová' }] });
-  }, { details, scan: SCAN, language, fields });
+    await storageService.saveFamilyTree({ rootId: people[0].id, families: [], people });
+  }, { details, scan: SCAN, language, people, fields });
   await page.goto('/?photo=one&edit');
   await fold(page).waitFor();
 };
@@ -30,7 +30,7 @@ const row = (page, name) => panel(page).locator('dl > div').filter({ has: page.l
 const labels = page => panel(page).locator('dt').allTextContents();
 const stored = page => page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadPhotos()).find(({ id }) => id === 'one'));
 const details = async page => Object.values((await stored(page)).fileDetails ?? {})[0];
-const EMPTY = ['Path on disk', 'Original scan', 'Print size', 'Text on the back'];
+const EMPTY = ['File', 'Path on disk', 'Original scan', 'Print size', 'Text on the back'];
 
 test('closed at first, and opened and closed with Enter', async ({ page }) => {
   await seed(page, FULL);
@@ -71,9 +71,10 @@ test('a photo without details offers the fields that can be entered', async ({ p
   await seed(page);
   await fold(page).click();
   expect(await labels(page)).toEqual(EMPTY);
+  await expect(row(page, 'File')).toHaveText('one.png'); // only shown, not stored
   await box(page, 'Text on the back').fill('Pre Evu');
   await box(page, 'Original scan').focus();
-  await expect.poll(() => details(page)).toEqual({ fileName: 'one.png', back: 'Pre Evu' });
+  await expect.poll(() => details(page)).toEqual({ back: 'Pre Evu' });
 });
 
 test('a text is saved when its field is left, and Escape undoes it', async ({ page }) => {
@@ -167,6 +168,104 @@ test('names that are not on the photo can be added, by keyboard one after the ot
   await expect.poll(async () => (await stored(page)).people).toEqual(['Eva Vzorová', 'Ján Vzor']);
 });
 
+const peopleOf = async page => { const { people, personIds = [] } = await stored(page); return { people, personIds }; };
+const nameList = page => panel(page).getByRole('list', { name: 'Names in the file that are not on the photo', exact: true });
+const listed = page => editor(page).getByRole('listbox', { name: 'People in this archive', exact: true });
+const addEva = page => nameList(page).getByRole('button', { name: /^Add to photo: Eva Vzorová/ }).click();
+for (const keyword of ['Osoba: Eva Vzorová', 'Osoba: eva vzorová (1950)']) test(`${keyword}: the only one of that name in the tree is added`, async ({ page }) => {
+  await seed(page, { keywords: [keyword] }, { people: [{ id: 'eva', name: 'Eva Vzorová', birthDate: '1950' }] });
+  await fold(page).click();
+  await nameList(page).getByRole('button').click();
+  await expect.poll(() => peopleOf(page)).toEqual({ people: ['Eva Vzorová'], personIds: ['eva'] });
+  await expect(nameList(page)).toHaveCount(0);
+});
+
+test('a name that several people in the tree have is chosen in the person picker', async ({ page }) => {
+  await seed(page, { keywords: ['Osoba: Eva Vzorová (1950)'] }, { people: [{ id: 'eva', name: 'Eva Vzorová', birthDate: '1920' }, { id: 'eva-2', name: 'Eva Vzorová', birthDate: '1950' }, { id: 'anna', name: 'Anna Vzorová' }] });
+  await fold(page).click();
+  await addEva(page);
+  const picker = editor(page).getByRole('combobox', { name: 'Person name', exact: true });
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue('Eva Vzorová');
+  await expect(listed(page).getByRole('option')).toHaveCount(2);
+  expect(await peopleOf(page)).toEqual({ people: [], personIds: [] });
+  await expect(nameList(page).getByRole('listitem')).toHaveCount(1);
+  // Closed and asked for once more, it opens again.
+  await page.keyboard.press('Escape');
+  await expect(listed(page).getByRole('option')).toHaveCount(0);
+  await addEva(page);
+  await listed(page).getByRole('option', { name: /1950/ }).click();
+  await expect.poll(() => peopleOf(page)).toEqual({ people: ['Eva Vzorová'], personIds: ['eva-2'] });
+  await expect(nameList(page)).toHaveCount(0);
+});
+
+test('a name that nobody in the tree has is added without its years', async ({ page }) => {
+  await seed(page, { keywords: ['Osoba: Eva Vzorová (1950)'] }, { people: [{ id: 'anna', name: 'Anna Vzorová' }] });
+  await fold(page).click();
+  await addEva(page);
+  await expect.poll(() => peopleOf(page)).toEqual({ people: ['Eva Vzorová'], personIds: [] });
+  await expect(nameList(page)).toHaveCount(0);
+});
+
+test('search finds the texts of all scans that the photo has', async ({ page }) => {
+  await seed(page, { fileName: 'img100.tif' }, { otherScans: [{ id: 'scan-2', originalUrl: 'data:,', fileName: 'two.png' }] });
+  await page.evaluate(async scan => {
+    const { storageService } = await import('/services/storageService.ts'), known = (await storageService.loadPhotos()).find(({ id }) => id === 'one');
+    await storageService.savePhoto({ ...known, fileDetails: { [scan]: { fileName: 'img100.tif' }, 'scan-2': { back: 'Pre krstnú mamu' }, gone: { back: 'Zahodený' } } }, known);
+  }, SCAN);
+  await page.goto('/');
+  const shown = () => page.locator('main img').evaluateAll(images => images.map(({ alt }) => alt).sort());
+  await expect.poll(shown).toEqual(['one', 'two']);
+  await page.getByPlaceholder('Search memories').fill('krstnu mamu');
+  await expect.poll(shown).toEqual(['one']);
+  await page.getByPlaceholder('Search memories').fill('zahodeny'); // of no scan any more
+  await expect.poll(shown).toEqual([]);
+});
+
+/** Opens a photo with two scans, types a text for its back, and lets the page find out what `change` did to the photo meanwhile. */
+const typeDuring = async (page, change) => {
+  await page.goto('/');
+  const [whole, part] = [await paintPhoto(page, { seed: 5 }), await paintPhoto(page, { seed: 5, size: 700, part: PART })];
+  await savePainted(page, [{ id: 'one', fileName: 'one.png', originalUrl: whole.url, uploadDate: 1, description: 'one', otherScans: [{ id: 'scan-2', originalUrl: part.url, fileName: 'two.png', width: 700, height: 415 }] }], {});
+  await page.goto('/?page=photos&edit');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), refresh = storageService.refreshPhoto;
+    const wait = new Promise(resolve => { window.answer = resolve; });
+    storageService.refreshPhoto = async id => { await wait; return refresh.call(storageService, id); };
+  });
+  await page.getByRole('img', { name: 'one', exact: true }).first().click();
+  const { originalRevision } = await stored(page);
+  await fold(page).click();
+  await box(page, 'Text on the back').pressSequentially('Pre Evu');
+  await page.evaluate(async change => {
+    const { storageService } = await import('/services/storageService.ts'), photo = (await storageService.loadPhotos()).find(({ id }) => id === 'one');
+    if (change === 'turn') await storageService.rotatePhoto(photo, 1);
+    else await storageService.showScan(storageService.archiveKey(), photo, 'scan-2', { similarity: 0.9, outer: 'first', frame: { x: 0, y: 0, width: 100, height: 100 } });
+    window.answer();
+  }, change);
+  await expect.poll(async () => (await stored(page)).originalRevision).not.toBe(originalRevision);
+  return originalRevision;
+};
+test('a text typed while another scan comes to be shown is saved for its own scan', async ({ page }) => {
+  const typedFor = await typeDuring(page, 'show');
+  await expect.poll(async () => (await stored(page)).fileDetails).toEqual({ [typedFor]: { back: 'Pre Evu' } });
+  await expect(row(page, 'File')).toHaveText('two.png');
+  await expect(box(page, 'Text on the back')).toHaveValue('');
+  await expect(editor(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('a text typed for a picture that was turned meanwhile stays, with the error of the editor', async ({ page }) => {
+  await typeDuring(page, 'turn');
+  const alert = editor(page).getByRole('alert').filter({ hasText: 'Changes could not be saved' });
+  await expect(alert).toContainText('Text on the back');
+  await expect(alert).toContainText('Pre Evu');
+  expect((await stored(page)).fileDetails).toBeUndefined();
+  await box(page, 'Text on the back').fill('Pre Evu');
+  await box(page, 'Text on the back').blur();
+  await expect.poll(async () => Object.values((await stored(page)).fileDetails ?? {})).toEqual([{ back: 'Pre Evu' }]);
+  await expect(alert).toHaveCount(0);
+});
+
 test('search finds what only the file says', async ({ page }) => {
   await seed(page, FULL);
   await page.goto('/');
@@ -223,6 +322,31 @@ test.describe('in the cloud', () => {
     await box(page, 'Text on the back').fill('Pre Annu');
     await box(page, 'Text on the back').blur();
     await expect.poll(() => records.photoFiles.one.scans[SCAN]).toEqual({ ...FULL, back: 'Pre Annu' });
+  });
+
+  test('an entry that somebody made meanwhile keeps what it says', async ({ page }) => {
+    const start = data();
+    delete Object.values(start)[0].photoFiles.one;
+    const { records } = await openCloudApp(page, { role: 'editor', data: start });
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).click();
+    await page.waitForTimeout(700); // the photo was read again
+    const { back, ...others } = FULL;
+    records.photoFiles.one = { scans: { [SCAN]: JSON.parse(JSON.stringify(others)) } };
+    await box(page, 'Text on the back').fill('Pre Annu');
+    await box(page, 'Text on the back').blur();
+    await expect.poll(() => records.photoFiles.one.scans[SCAN]).toEqual({ ...others, back: 'Pre Annu' });
+  });
+
+  test('a save that the rules refuse takes the text back and says so, as for every field', async ({ page }) => {
+    const { server } = await openCloudApp(page, { role: 'editor', data: data() });
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).click();
+    server.denied = true;
+    await box(page, 'Text on the back').fill('Pre Annu');
+    await box(page, 'Text on the back').blur();
+    await expect(editor(page).getByRole('alert')).toContainText('You no longer have permission');
+    await expect(box(page, 'Text on the back')).toHaveValue('Pre Evu');
   });
 
   test('a relative has neither the section nor a hit', async ({ page }) => {

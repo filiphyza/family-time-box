@@ -1,11 +1,12 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, FileText } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { storageService } from '../services/storageService';
 import { detailsOfShownScan, namesNotOnPhoto, shownScanId, type EditableDetail } from '../utils/fileDetails';
 import { fileDetailsTranslations, formatTaken } from '../utils/fileDetailsTranslations';
+import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import { translations } from '../utils/translations';
-import { saveWhenLeft } from '../utils/typedText';
+import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 
 type OnChange = (field: EditableDetail, value: string) => void;
 
@@ -18,6 +19,7 @@ const DetailField: React.FC<{ field: EditableDetail; label: string; value: strin
   const latest = useRef(value), before = useRef<string>(); // before: only when a long text was saved while it was still typed
   latest.current = value;
   const text = draft ?? value;
+  useEffect(() => () => { if (isTyping(id)) saveTyped(); }, []); // another scan is shown now
   const write = (next: string) => {
     setDraft(next);
     saveWhenLeft(id, () => {
@@ -44,12 +46,25 @@ const DetailField: React.FC<{ field: EditableDetail; label: string; value: strin
   </Row>;
 };
 
+interface Props {
+  photo: Photo;
+  language: Language;
+  /** False when the photo does not have that scan any more. */
+  onChange: (scanId: string, field: EditableDetail, value: string) => boolean;
+  onAddPerson: (name: string) => void;
+}
 /** What the file of the shown scan says. The file's own texts stay as they are. */
-export const FileDetailsSection: React.FC<{ photo: Photo; language: Language; onChange: OnChange; onAddPerson: (name: string) => void }> = ({ photo, language, onChange, onAddPerson }) => {
+export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange, onAddPerson }) => {
   const [open, setOpen] = useState(false), panelId = useId(), toggle = useRef<HTMLButtonElement>(null);
   const f = fileDetailsTranslations[language], details = detailsOfShownScan(photo), names = details ? namesNotOnPhoto(photo, details) : [];
-  const { fileName, printSize, printSizeCalculated, title, comment, subject, keywords, author, taken, camera, gps, byClaude } = details ?? {};
-  const field = (name: EditableDetail, help?: string) => <DetailField key={`${shownScanId(photo)} ${name}`} field={name} label={f.fields[name]} value={details?.[name] ?? ''} help={help} onChange={onChange} />;
+  const [unsaved, setUnsaved] = useState<{ field: EditableDetail; value: string }>(), scanId = shownScanId(photo);
+  useUnsavedInput(Boolean(unsaved));
+  const change: OnChange = (field, value) => {
+    if (!onChange(scanId, field, value)) setUnsaved({ field, value });
+    else setUnsaved(kept => kept?.field === field ? undefined : kept);
+  };
+  const { fileName = photo.fileName, printSize, printSizeCalculated, title, comment, subject, keywords, author, taken, camera, gps, byClaude } = details ?? {};
+  const field = (name: EditableDetail, help?: string) => <DetailField key={`${scanId} ${name}`} field={name} label={f.fields[name]} value={details?.[name] ?? ''} help={help} onChange={change} />;
   const text = (name: keyof typeof f.fields, value?: string, claude = false) => value ? <Row label={f.fields[name]}>{value}{claude && <span className="ml-2 whitespace-nowrap rounded border border-hairline px-1 text-xs text-ink-soft">{f.byClaude}</span>}</Row> : null;
   const add = (event: React.MouseEvent<HTMLButtonElement>, name: string) => {
     const item = event.currentTarget.closest('li');
@@ -57,6 +72,7 @@ export const FileDetailsSection: React.FC<{ photo: Photo; language: Language; on
     onAddPerson(name);
   };
   return <div className="space-y-3">
+    {unsaved && <div role="alert" className="space-y-2 rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm text-red-200"><p>{translations[language].photoSaveFailed}</p><p className="whitespace-pre-line text-ink [overflow-wrap:anywhere]">{f.fields[unsaved.field]}: {unsaved.value}</p></div>}
     <button ref={toggle} type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)} className="flex min-h-[40px] w-full items-center gap-2 rounded border border-dashed border-edge px-3 text-left text-sm font-medium text-ink-soft hover:border-ink-soft hover:text-ink">
       <FileText size={16} aria-hidden="true" /><span className="flex-1">{translations[language].fileDetails}</span>
       <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`} />

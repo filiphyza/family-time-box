@@ -5,6 +5,7 @@ import { listMembers } from '../services/memberAdmin';
 import { details, EDITOR_HISTORY, OWNER_HISTORY, type HistoryChange, type HistoryKind } from '../utils/history';
 import { fileDetailsTranslations, formatTaken } from '../utils/fileDetailsTranslations';
 import { historyTranslations } from '../utils/historyTranslations';
+import { shownScanId } from '../utils/fileSource';
 import { formatPartialDate } from '../utils/partialDates';
 import { personLabel } from '../utils/people';
 import type { PeopleDirectory } from '../utils/personDirectory';
@@ -68,12 +69,17 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
     if (parts[0] === 'avatarCrop') return { field: 'avatarCrop', label: h.fields.avatarCrop };
     return { field: last, label: h.fields[last] ?? path };
   };
+  /** By the photo as it is now, for a scan whose entry does not say it. */
+  const scanFile = (photoId: unknown, scanId: string) => {
+    const photo = photos?.find(({ id }) => id === photoId);
+    return photo && (shownScanId(photo) === scanId ? photo : photo.otherScans?.find(({ id }) => id === scanId))?.fileName;
+  };
   const line = ({ field: path, before, after }: HistoryChange) => {
     const found = name(path);
     if (!found) return null;
     return { label: found.label, text: found.field === 'key' || FILES.has(found.field) ? before === undefined || after === undefined ? `${before === undefined ? h.actions.created : h.actions.deleted}`.toLowerCase() : h.changed : `${show(found.field, before)} → ${show(found.field, after)}` };
   };
-  return { h, person, show, name, line };
+  return { h, person, show, name, line, scanFile };
 };
 type Describer = ReturnType<typeof describer>;
 
@@ -83,11 +89,11 @@ const Line: React.FC<{ label: string; text: string; showAll: string }> = ({ labe
 </div>;
 
 /** All details of what is gone, or of how something was at the start. */
-const Record_: React.FC<{ kind: HistoryKind; record: Record<string, unknown>; words: Describer }> = ({ kind, record, words: { h, name, show } }) => {
+const Record_: React.FC<{ kind: HistoryKind; record: Record<string, unknown>; words: Describer }> = ({ kind, record, words: { h, name, show, scanFile } }) => {
   // All that a file record says is inside its scans.
   const fields: (readonly [string, unknown])[] = kind !== 'file' ? Object.entries(record)
     : Object.entries((record.scans ?? {}) as Scans).flatMap(([id, scan]) => [...details(scan ?? {})].map(([field, value]) => [`scans.${id}.${field}`, value] as const));
-  const withScan = scanNamer(fields.map(([field]) => field), scan => (record.scans as Scans)[scan]?.fileName);
+  const withScan = scanNamer(fields.map(([field]) => field), scan => (record.scans as Scans)[scan]?.fileName ?? scanFile(record.targetId, scan));
   const lines = fields.flatMap(([field, value]) => {
     const found = name(field), empty = value === undefined || value === null || value === '' || typeof value === 'object' && !Object.keys(value as object).length;
     return !found || empty || FILES.has(field) || typeof value === 'object' && !Array.isArray(value) ? [] : [{ key: field, label: withScan(field, found.label), text: show(found.field, value) }];
@@ -96,7 +102,7 @@ const Record_: React.FC<{ kind: HistoryKind; record: Record<string, unknown>; wo
 };
 
 const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: Language; targets: SuggestionTargets; named: boolean }> = ({ entry, words, language, targets, named }) => {
-  const { h, person, line } = words, { kind, action, by, byPersonId, via, at, changes, record, late } = entry;
+  const { h, person, line, scanFile } = words, { kind, action, by, byPersonId, via, at, changes, record, late } = entry;
   const who = person(byPersonId) ?? by ?? (via === 'server' ? h.automatic : via === 'script' ? h.script : h.unknown);
   const time = new Intl.DateTimeFormat(language === 'sk' ? 'sk-SK' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
   const suggestion = kind === 'suggestion';
@@ -107,7 +113,7 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
   };
   const title = !suggestion ? h.actions[action] : action === 'deleted' ? h.takenBack : (record.status === 'confirmed' || record.status === 'dismissed' ? h.decided[record.status] : h.suggested).replace('{by}', suggestedBy).replace('{who}', who);
   // A scan that is gone has its name only among the changes.
-  const withScan = scanNamer(changes.map(({ field }) => field), scan => { const named = changes.find(({ field }) => field === `scans.${scan}.fileName`); return (record.scans as Scans)?.[scan]?.fileName ?? named?.after ?? named?.before; });
+  const withScan = scanNamer(changes.map(({ field }) => field), scan => { const named = changes.find(({ field }) => field === `scans.${scan}.fileName`); return (record.scans as Scans)?.[scan]?.fileName ?? named?.after ?? named?.before ?? scanFile(record.targetId, scan); });
   const shownLine = (change: HistoryChange) => { const found = line(change); return found && { ...found, label: withScan(change.field, found.label) }; };
   const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
     : changes.flatMap((change, index) => { const shown = shownLine(change);

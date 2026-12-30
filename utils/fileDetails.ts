@@ -11,12 +11,12 @@ export const EDITABLE = ['path', 'originalScan', 'printSize', 'back'] as const;
 export type EditableDetail = typeof EDITABLE[number];
 
 export const detailsOfShownScan = (photo: Photo): FileDetails | undefined => photo.fileDetails?.[shownScanId(photo)];
-/** The photo with what somebody entered for the scan that is shown. An empty text removes the field. */
-export const withDetail = (photo: Photo, field: EditableDetail, value: string): Photo => {
-  const details: FileDetails = { fileName: photo.fileName, ...detailsOfShownScan(photo), [field]: value };
+/** The photo with what somebody entered for one of its scans. An empty text removes the field. */
+export const withDetail = (photo: Photo, scanId: string, field: EditableDetail, value: string): Photo => {
+  const details: FileDetails = { ...photo.fileDetails?.[scanId], [field]: value };
   if (!value.trim()) delete details[field];
   if (field === 'printSize') delete details.printSizeCalculated;
-  return { ...photo, fileDetails: { ...photo.fileDetails, [shownScanId(photo)]: details } };
+  return { ...photo, fileDetails: { ...photo.fileDetails, [scanId]: details } };
 };
 
 const printSizeOf = (one: number, other: number) => `${[one, other].sort((a, b) => a - b).map(side => String(side).replace('.', ',')).join(' × ')} cm`;
@@ -107,7 +107,8 @@ export const newPhotoFrom = (id: string, details: FileDetails, automatic: boolea
 });
 
 /** Names may have years typed after them on the photo: "Ján Vzor (1920)". */
-export const nameKey = (name: string) => personNameKey(name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, ''));
+export const withoutYears = (name: string) => name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, '');
+export const nameKey = (name: string) => personNameKey(withoutYears(name));
 /** The people the file names who are not on the photo, not even as a suggestion. */
 export const namesNotOnPhoto = (photo: Photo, details: FileDetails): string[] => {
   const present = new Set([...photo.people || [], ...(photo.faceTags || []).map(({ name }) => name)].map(nameKey));

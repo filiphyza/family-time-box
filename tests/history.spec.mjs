@@ -212,6 +212,14 @@ test('file details are named as in the photo editor, in Slovak too, and one scan
   await expect(shown).not.toContainText(/printSize|lake\.tif/);
 });
 
+test('a scan whose entry has no file name is named as in its photo', async ({ page }) => {
+  const changes = [change('scans.one-legacy-v1.back', undefined, 'Pre Evu'), change('scans.s2.back', undefined, 'Pre Evu')];
+  const photos = { one: photo('one', { description: 'Garden', otherScans: [{ id: 's2', originalUrl: photo('one').originalUrl, fileName: 'other.png' }] }) };
+  await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', targets: ['photo:one'], changes, record: { kind: 'photo', targetId: 'one', scans: { 'one-legacy-v1': { back: 'Pre Evu' }, s2: { back: 'Pre Evu' } } } }) }, { photos }), role: 'editor' });
+  await openAll(page);
+  for (const file of ['one.png', 'other.png']) await expect(items(page)).toContainText(`Text on the back (${file}): nothing → Pre Evu`);
+});
+
 test('a scan that was taken away is named by what it was, and one stored as nothing does no harm', async ({ page }) => {
   const changes = [change('scans.s1.comment', 'Lake', 'River'), change('scans.s2.comment', 'Hill'), change('scans.s2.fileName', 'hill.tif'), change('scans.s3', null)];
   await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', targets: ['photo:one'], changes, record: { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif' } } } }) }), role: 'editor' });
