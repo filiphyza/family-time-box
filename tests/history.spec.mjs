@@ -179,6 +179,18 @@ test('changed internal notes are listed with their photo, for the whole archive 
   await expect(entry).toContainText('Internal notes: Album 3 → Album 4');
 });
 
+test('changed file details are listed with their photo, each scan with its own lines', async ({ page }) => {
+  const history = { h1: entry(1, { kind: 'file', targets: ['photo:one'], changes: [change('scans.s1.comment', 'Lake', 'River'), change('scans.s2.comment', 'Hill', 'Wood')], record: { kind: 'photo', targetId: 'one' } }) };
+  await openCloudApp(page, { data: data(history), role: 'editor' });
+  await openAll(page);
+  await expect(items(page)).toContainText('File details · Photo: Garden');
+  await expect(items(page)).toContainText('comment: Lake → River');
+  await expect(items(page)).toContainText('comment: Hill → Wood');
+  await expect(items(page)).not.toContainText('scans.');
+  await page.getByRole('combobox', { name: 'What', exact: true }).selectOption({ label: 'File details' });
+  await expect(items(page)).toHaveCount(1);
+});
+
 for (const width of [1280, 375]) test(`fits ${width} px in Slovak`, async ({ page }) => {
   await page.setViewportSize({ width, height: 800 });
   await openCloudApp(page, { data: data(), language: 'sk' });

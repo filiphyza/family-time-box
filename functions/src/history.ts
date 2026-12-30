@@ -7,7 +7,7 @@ import { historyActor, historyEntries, historyEntry, historyFingerprint, history
 export const HISTORY = 'history';
 /** For each thing its newest entry, to notice missed changes without reading the whole history. */
 export const HISTORY_HEADS = 'historyHeads';
-export const HISTORY_COLLECTIONS = ['photos', 'documents', 'photoNotes', 'documentNotes', 'archive', 'members', 'suggestions'] as const;
+export const HISTORY_COLLECTIONS = ['photos', 'documents', 'photoNotes', 'documentNotes', 'photoFiles', 'archive', 'members', 'suggestions'] as const;
 /** Its record says that the first entries were written; until then the nightly run would call everything new. */
 const STARTED = 'started';
 interface Head { path: string; key: string; entryId: string; at: number; fingerprint: string | null } // null: deleted

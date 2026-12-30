@@ -40,8 +40,8 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
   };
   /** "aiMetadata.location.value" is the AI's suggestion of a place; its reasons are not listed. Null: not shown. */
-  const name = (path: string): { field: string; label: string } | null => {
-    const parts = path.split('.'), last = parts.at(-1)!;
+  const name = (stored: string): { field: string; label: string } | null => {
+    const path = stored.replace(/^scans\.[^.]+\./, ''), parts = path.split('.'), last = parts.at(-1)!; // which scan it is, its id would not say
     if (HIDDEN.has(path) || HIDDEN.has(last) && parts.length > 1) return null;
     if (parts[0] === 'restoredFrame') return null; // comes with the restored image
     if (parts.includes('keys')) return { field: 'key', label: h.key.replace('{name}', PROVIDERS[last] ?? last) };
@@ -87,12 +87,12 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
   };
   const title = !suggestion ? h.actions[action] : action === 'deleted' ? h.takenBack : (record.status === 'confirmed' || record.status === 'dismissed' ? h.decided[record.status] : h.suggested).replace('{by}', suggestedBy).replace('{who}', who);
   const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
-    : changes.flatMap((change, index) => { const shown = line(change); return shown && !changes.slice(0, index).some(other => line(other)?.label === shown.label) ? [shown] : []; });
+    : changes.flatMap((change, index) => { const shown = line(change); return shown && !changes.slice(0, index).some(other => { const same = line(other); return same?.label === shown.label && same.text === shown.text; }) ? [shown] : []; });
   return <li className="space-y-1 py-3 text-sm text-ink">
     <p className="text-xs text-ink-soft"><time dateTime={new Date(at).toISOString()}>{time}</time>{!suggestion && <> · <span className="font-semibold text-ink">{who}</span></>}{via === 'claude' && ` · ${h.withClaude}`}{late && ` · ${h.late}`}</p>
-    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion || kind === 'notes' ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
+    {named && <p className="break-words font-semibold">{h.kinds[kind]} · {suggestion || kind === 'notes' || kind === 'file' ? about() : kind === 'person' && person(entry.targetId) || (kind === 'settings' ? '' : entry.label) || '…'}</p>}
     {(suggestion || action !== 'changed') && <p>{title}</p>}
-    {lines.map(item => <Line key={item.label} {...item} showAll={h.showAll} />)}
+    {lines.map(item => <Line key={item.label + item.text} {...item} showAll={h.showAll} />)}
     {!suggestion && (action === 'deleted' || action === 'start' || action === 'created') && <Record_ record={record} words={words} />}
   </li>;
 };

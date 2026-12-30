@@ -1,9 +1,9 @@
 // What the change history says about a save. The server writes it (functions/src/history.ts), the app shows it.
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
 
-export type HistoryKind = 'photo' | 'document' | 'notes' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
+export type HistoryKind = 'photo' | 'document' | 'notes' | 'file' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
 /** What editors may read about; the rules refuse them the rest. */
-export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'notes', 'person', 'family', 'treeSuggestion', 'suggestion'];
+export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'notes', 'file', 'person', 'family', 'treeSuggestion', 'suggestion'];
 export const OWNER_HISTORY: readonly HistoryKind[] = [...EDITOR_HISTORY, 'member', 'settings'];
 export interface HistoryChange { field: string; before?: unknown; after?: unknown }
 export interface HistoryEntry {
@@ -46,6 +46,7 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
     const about = collection === 'photoNotes' ? 'photo' : 'document';
     return [{ kind: 'notes', targetId: `${about}:${id}`, label: text(data.notes) || id, targets: [`${about}:${id}`], record: { ...record, kind: about, targetId: id } }];
   }
+  if (collection === 'photoFiles') return [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, kind: 'photo', targetId: id } }];
   if (collection === 'members') return one('member', id);
   if (collection === 'suggestions') return one('suggestion', text(data.value) || id, [`${data.kind}:${data.targetId}`]);
   if (path === 'archive/settings') return one('settings', id);

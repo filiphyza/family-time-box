@@ -54,6 +54,7 @@ export const historyOfPhotos = recording('photos/{id}');
 export const historyOfDocuments = recording('documents/{id}');
 export const historyOfPhotoNotes = recording('photoNotes/{id}');
 export const historyOfDocumentNotes = recording('documentNotes/{id}');
+export const historyOfPhotoFiles = recording('photoFiles/{id}');
 export const historyOfArchive = recording('archive/{id}');
 export const historyOfMembers = recording('members/{id}');
 export const historyOfSuggestions = recording('suggestions/{id}');

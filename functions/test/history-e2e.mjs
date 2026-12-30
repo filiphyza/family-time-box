@@ -1,5 +1,5 @@
 // The change history through the real triggers, on the Firebase emulators (needs Java): npm run test:history-triggers
-// Documents, people and suggestions only, so that the photo analysis with its browser stays out of it.
+// Documents, file details, people and suggestions only, so that the photo analysis with its browser stays out of it.
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 
@@ -29,6 +29,9 @@ await letter.delete();
 await expect('a document is added, changed and deleted, each once and in order', 'letter', ['created', 'changed', 'deleted'], entries =>
   entries.every(entry => entry.by === EVA && entry.byPersonId === 'cousin' && entry.via === 'app')
   && JSON.stringify(entries[1].changes) === JSON.stringify([{ field: 'name', before: 'Letter', after: 'Card' }]) && entries[2].record.name === 'Card');
+
+await db.doc('photoFiles/scan').set({ scans: { s: { comment: 'x' } }, ...signed });
+await expect('the file details of a photo', 'scan', ['created'], ([entry]) => entry.kind === 'file' && entry.targets.includes('photo:scan'));
 
 await db.doc('archive/familyTree').set({ rootId: 'a', people: [{ id: 'a', name: 'Anna' }], families: [], ...signed });
 await expect('a person of the tree', 'a', ['created'], ([entry]) => entry.kind === 'person' && entry.label === 'Anna');
