@@ -182,7 +182,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         const message = key.endsWith('___data__') ? JSON.parse(value) : {};
         const put = change => channel.queue.push([channel.next++, [change]]);
         if (writing && (message.database || message.writes)) {
-          const error = message.writes && (server.denied ? { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } : commit(message.writes));
+          const error = message.writes && (server.denied ? { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } : server.refuse?.(JSON.stringify(message.writes)) ? { code: 400, status: 'INVALID_ARGUMENT', message: 'Refused' } : commit(message.writes));
           const commitTime = stamp(archive.count);
           put(error ? { error } : { streamId: '1', streamToken: 'AA==', ...(message.writes ? { writeResults: results(message.writes, commitTime), commitTime } : {}) });
           channel.wake();

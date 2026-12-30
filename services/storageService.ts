@@ -77,8 +77,8 @@ export interface StorageAdapter {
    * `base`: the version `photo` was made from. Only the differences are then written, over whatever
    * is stored by now, and a photo that was deleted meanwhile is not brought back.
    */
-  /** Writes what is different from `base`, or all of a new photo. */
-  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo): Promise<void>;
+  /** Writes what is different from `base`, or all of a new photo. False: all but the file details, see `detailsUnavailable`. */
+  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo): Promise<boolean | void>;
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<ScanIndex>;
@@ -582,6 +582,9 @@ const firestoreFor = (app: FirebaseApp): Firestore => {
   return db;
 };
 
+const WITHOUT_DETAILS = 'A photo was saved without its file details, as those in the archive could not be read.';
+const inDetails = ({ path }: PhotoChange) => path[0] === 'fileDetails';
+
 class CloudStorageAdapter implements StorageAdapter {
   private reader?: string; // who the tree was loaded for; another tab can sign someone else in
   private treeRecord(part: TreePart) { return doc(this.db, 'archive', part === 'tree' ? 'familyTree' : 'treeSuggestions'); }
@@ -733,11 +736,15 @@ class CloudStorageAdapter implements StorageAdapter {
       return { scans: fileDetails };
     }
   }
-  /** Adds only the fields that changed to the batch, so what others wrote stays. Returns whether there are any. */
-  private writeFileDetails(batch: WriteBatch, id: string, changes: PhotoChange[]): boolean {
+  /** A new photo is asked about once more, as the archive has no other copy of its details. */
+  private async takesFileDetails(id: string): Promise<boolean> {
+    if (!this.detailsUnavailable) return true;
+    try { await getDocFromServer(doc(this.db, PHOTO_FILES, id)); return true; }
+    catch (error) { this.warnOnce(WITHOUT_DETAILS, error); return false; }
+  }
+  /** Adds only the fields that changed to the batch, so what others wrote stays. */
+  private writeFileDetails(batch: WriteBatch, id: string, changes: PhotoChange[]) {
     const details = changes.flatMap(change => 'value' in change && change.path[0] === 'fileDetails' ? [{ path: change.path.slice(1), value: change.value }] : []);
-    if (!details.length) return false;
-    if (this.detailsUnavailable) { this.warnOnce('A photo was saved without its file details, as those in the archive could not be read.'); return false; }
     const scans: Record<string, any> = {}, signed = signature();
     for (const { path: [scan, field], value } of details) {
       // Firestore refuses undefined, also inside a value.
@@ -745,7 +752,6 @@ class CloudStorageAdapter implements StorageAdapter {
       if (field === undefined) scans[scan] = stored; else (scans[scan] ??= {})[field] = stored;
     }
     batch.set(doc(this.db, PHOTO_FILES, id), { scans, ...signed }, { mergeFields: [...details.map(({ path }) => new FieldPath('scans', ...path)), ...Object.keys(signed)] });
-    return true;
   }
   listMembers(): Promise<Member[]> { return readMembers(this.db); }
   familySuggestions: FamilySuggestionStore = {
@@ -810,11 +816,12 @@ class CloudStorageAdapter implements StorageAdapter {
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
   }
 
-  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo): Promise<boolean | void> {
     if (!this.initialized) return;
     if (base) return this.updatePhoto(base, photo);
 
     const { notes, fileDetails, ...photoToSave } = withoutIndexes(photo) as Photo;
+    const details = photoChanges({} as Photo, { fileDetails } as Photo);
 
     try {
       // 1. Handle Original URL (if it's base64)
@@ -844,10 +851,11 @@ class CloudStorageAdapter implements StorageAdapter {
       const batch = writeBatch(this.db);
       batch.set(doc(this.db, "photos", photo.id), { ...photoToSave, ...signature() });
       if (notes) batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes, ...signature() });
-      this.writeFileDetails(batch, photo.id, photoChanges({} as Photo, { fileDetails } as Photo));
+      const complete = !details.length || await this.takesFileDetails(photo.id);
+      if (complete && details.length) this.writeFileDetails(batch, photo.id, details);
       if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
       await batch.commit();
-
+      return complete;
     } catch (e) {
       console.error("Error saving to cloud:", e);
       throw e;
@@ -855,9 +863,15 @@ class CloudStorageAdapter implements StorageAdapter {
   }
 
   /** Writes only what changed, so edits made on other devices since `base` was read stay. */
-  private async updatePhoto(base: Photo, photo: Photo): Promise<void> {
+  private async updatePhoto(base: Photo, photo: Photo): Promise<boolean | void> {
     const changes = photoChanges(withoutIndexes(base) as Photo, withoutIndexes(photo) as Photo);
     if (!changes.length) return;
+    const details = changes.some(inDetails), complete = !details || !this.detailsUnavailable;
+    if (!complete) {
+      // A preview made on the way is no edit.
+      if (changes.every(change => inDetails(change) || change.path[0].startsWith('thumbnail'))) throw new Error('The file details cannot be changed, as they could not be read.');
+      this.warnOnce(WITHOUT_DETAILS);
+    }
     try {
       const reference = doc(this.db, 'photos', photo.id);
       const batch = writeBatch(this.db);
@@ -866,9 +880,9 @@ class CloudStorageAdapter implements StorageAdapter {
       const signed = Object.entries(signature()).flat();
       const update = (path: string[], value: unknown) => batch.update(reference, new FieldPath(...path), value, ...signed);
       // Changing the photo as well makes this fail when it was deleted elsewhere.
-      if (this.writeFileDetails(batch, photo.id, changes)) update(['fileDetails'], deleteField());
+      if (details && complete) { this.writeFileDetails(batch, photo.id, changes); update(['fileDetails'], deleteField()); }
       for (const change of changes) {
-        if (change.path[0] === 'fileDetails') continue;
+        if (inDetails(change)) continue;
         if ('value' in change && change.path[0] === 'notes') { // to their own record, and out of the photo if it still carries some
           batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes: change.value ?? '', ...signature() });
           update(change.path, deleteField());
@@ -878,6 +892,7 @@ class CloudStorageAdapter implements StorageAdapter {
         } else update(change.path, change.value === undefined ? deleteField() : await this.storedValue(photo.id, change));
       }
       await batch.commit();
+      return complete;
     } catch (e) {
       console.error('Error saving to cloud:', e);
       throw e;
@@ -1019,6 +1034,7 @@ class CloudStorageAdapter implements StorageAdapter {
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
         for (const [part, name] of [[notes, 'notes'], [files, 'file details']] as const) {
+          if (part === files && this.detailsUnavailable) continue; // nobody saw them, so they stay
           try { await deleteSigned(fields => updateDoc(part, fields), () => deleteDoc(part)); }
           catch (cleanupError) { console.warn(`Could not remove the ${name} of a deleted photo.`, cleanupError); }
         }
@@ -1654,8 +1670,10 @@ class StorageService {
       }
       if (!cached) this.indexesTouched.add(photo.id);
       const prepared = await this.prepareThumbnail(current, adapter);
-      await adapter.savePhoto(prepared, !cached, cached);
-      if (adapter.detailsUnavailable) delete prepared.fileDetails; // not saved, so the page must not show them
+      // The page shows only the details that are stored.
+      if (await adapter.savePhoto(prepared, !cached, cached) === false) {
+        if (cached?.fileDetails) prepared.fileDetails = cached.fileDetails; else delete prepared.fileDetails;
+      }
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
       return prepared;
     });

@@ -25,6 +25,24 @@ const add = (page, added) => page.evaluate(async added => {
   const { storageService } = await import('/services/storageService.ts');
   return storageService.savePhoto(added);
 }, added);
+/** Opens the archive once more while nobody can read the details; `records`: also not those of a single photo. */
+const reopenWithout = async (page, server, { records = true } = {}) => {
+  server.deniedLists.push('photoFiles');
+  if (records) server.deniedRecords.push('photoFiles');
+  await page.reload();
+  await page.locator('.rk-gallery img').first().waitFor();
+  expect(await unavailable(page)).toBe(true);
+};
+const join = (page, keptId, removedId) => page.evaluate(async ([keptId, removedId]) => {
+  const { storageService } = await import('/services/storageService.ts');
+  const [stays, goes] = [await storageService.refreshPhoto(keptId), await storageService.refreshPhoto(removedId)];
+  await storageService.joinPhotos(storageService.archiveKey(), stays, goes, null, { fields: {}, faces: {} }, async () => {});
+}, [keptId, removedId]);
+const setOnline = (page, online) => page.evaluate(async online => {
+  const { storageService } = await import('/services/storageService.ts');
+  const firestore = await import((await (await fetch('/services/storageService.ts')).text()).match(/"([^"]*firebase_firestore[^"]*)"/)[1]);
+  await (online ? firestore.enableNetwork : firestore.disableNetwork)(storageService.adapter.db);
+}, online);
 const unavailable = page => page.evaluate(async () => (await import('/services/storageService.ts')).storageService.fileDetailsUnavailable());
 
 test('changes are compared by scan and field, lists and groups as one', async ({ page }) => {
@@ -123,17 +141,17 @@ test('when the details are refused, the photos are there and new ones are saved 
   expect(await unavailable(page)).toBe(false);
   const warnings = [];
   page.on('console', message => { if (message.type() === 'warning' && message.text().includes('file details')) warnings.push(message.text()); });
-  server.deniedLists.push('photoFiles');
-  await page.reload();
+  await reopenWithout(page, server);
   await expect(page.locator('.rk-gallery img')).toHaveCount(2);
-  expect(await unavailable(page)).toBe(true);
   const shown = await read(page);
   expect(shown).toMatchObject({ description: 'Garden', notes: 'Album 3' });
   expect(shown).not.toHaveProperty('fileDetails');
   expect(warnings).toHaveLength(1);
 
   for (const id of ['new', 'newer']) expect(await add(page, photo(id, { fileDetails: { [`${id}-legacy-v1`]: DETAILS } }))).not.toHaveProperty('fileDetails');
-  await save(page, { description: 'Orchard', scan: SCAN, details: { back: 'Unseen' } });
+  // An edit of the details alone is not saved, and says so; of others with it, only the details are left out.
+  await expect(save(page, { scan: SCAN, details: { back: 'Unseen' } })).rejects.toThrow('could not be read');
+  expect(await save(page, { description: 'Orchard', scan: SCAN, details: { back: 'Unseen' } })).not.toHaveProperty('fileDetails');
   expect(records.photos).toMatchObject({ one: { description: 'Orchard' }, new: { id: 'new' }, newer: { id: 'newer' } });
   for (const record of Object.values(records.photos)) expect(record).not.toHaveProperty('fileDetails');
   expect(writesTo(server, 'photoFiles')).toEqual([]);
@@ -141,10 +159,55 @@ test('when the details are refused, the photos are there and new ones are saved 
   expect(warnings).toHaveLength(2);
 
   // The rule was published meanwhile.
-  server.deniedLists.length = 0;
+  server.deniedLists.length = server.deniedRecords.length = 0;
   await page.evaluate(async () => { await (await import('/services/storageService.ts')).storageService.loadPhotos(); });
   expect(await unavailable(page)).toBe(false);
   expect((await read(page)).fileDetails).toEqual({ [SCAN]: DETAILS });
+});
+
+test('a new photo keeps its details when only the list of them could not be read', async ({ page }) => {
+  const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
+  await reopenWithout(page, server, { records: false });
+  const fileDetails = { 'new-legacy-v1': DETAILS };
+  expect((await add(page, photo('new', { fileDetails }))).fileDetails).toEqual(fileDetails);
+  expect(records.photoFiles.new).toEqual({ scans: fileDetails, ...by });
+  expect(await unavailable(page)).toBe(true); // those of the other photos are still missing
+  // Of a later edit, the details are left out, and the page keeps those that are stored.
+  const edited = await page.evaluate(async added => {
+    const { storageService } = await import('/services/storageService.ts');
+    const known = await storageService.savePhoto(added);
+    return storageService.savePhoto({ ...known, description: 'Orchard', fileDetails: { 'last-legacy-v1': { ...known.fileDetails['last-legacy-v1'], back: 'Unsaved' } } }, known);
+  }, photo('last', { fileDetails: { 'last-legacy-v1': DETAILS } }));
+  expect(edited).toMatchObject({ description: 'Orchard', fileDetails: { 'last-legacy-v1': DETAILS } });
+  expect(edited.fileDetails['last-legacy-v1']).not.toHaveProperty('back');
+  expect(records.photoFiles.last.scans).toEqual({ 'last-legacy-v1': DETAILS });
+});
+
+test('without a connection, no details on this device do not mean that there are none', async ({ page }) => {
+  const data = kept(), { photoFiles } = data['demo-roles'];
+  delete data['demo-roles'].photoFiles; // this device has never seen any
+  const { records } = await openCloudApp(page, { role: 'editor', data });
+  expect(await unavailable(page)).toBe(false);
+  await setOnline(page, false);
+  const load = () => page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadPhotos()).length);
+  expect(await load()).toBe(2);
+  expect(await unavailable(page)).toBe(true);
+  // Back again: what is uploaded now has its details.
+  records.photoFiles = photoFiles;
+  await setOnline(page, true);
+  expect((await add(page, photo('new', { fileDetails: { 'new-legacy-v1': DETAILS } }))).fileDetails).toEqual({ 'new-legacy-v1': DETAILS });
+  expect(records.photoFiles.new.scans).toEqual({ 'new-legacy-v1': DETAILS });
+  expect(await load()).toBe(3);
+  expect(await unavailable(page)).toBe(false);
+});
+
+for (const records of [true, false]) test(`a join does not delete details that nobody saw: ${records ? 'all of them refused' : 'only the list refused'}`, async ({ page }) => {
+  const { server, records: stored } = await openCloudApp(page, { data: kept() });
+  await reopenWithout(page, server, { records });
+  await join(page, 'two', 'one');
+  expect(stored.photos.one).toBeUndefined();
+  expect(stored.photos.two.mergedIds).toEqual(['one']);
+  expect(stored.photoFiles.one).toEqual({ scans: { [SCAN]: DETAILS } });
 });
 
 test('details that cannot be read again stay as they were loaded', async ({ page }) => {
@@ -157,9 +220,11 @@ test('details that cannot be read again stay as they were loaded', async ({ page
 
 test('a photo is not saved when its details fail for another reason', async ({ page }) => {
   const { server, records } = await openCloudApp(page, { role: 'editor', data: kept() });
-  server.denied = true;
+  server.refuse = body => body.includes('/photoFiles/');
   await expect(add(page, photo('new', { fileDetails: { 'new-legacy-v1': DETAILS } }))).rejects.toThrow();
   expect(records.photos.new).toBeUndefined();
+  await add(page, photo('plain'));
+  expect(records.photos.plain).toBeDefined(); // nothing else is refused
 });
 
 test('no way of changing a photo puts details in the record that relatives read', async ({ page }) => {
@@ -187,11 +252,7 @@ test('the details go with a deleted photo, also when it was joined into another 
   const data = kept();
   data['demo-roles'].photoFiles.two = { scans: { 'two-legacy-v1': { fileName: 'two.png' } } };
   const { records } = await openCloudApp(page, { data });
-  await page.evaluate(async () => {
-    const { storageService } = await import('/services/storageService.ts');
-    const [one, two] = [await storageService.refreshPhoto('one'), await storageService.refreshPhoto('two')];
-    await storageService.joinPhotos(storageService.archiveKey(), two, one, null, { fields: {}, faces: {} }, async () => {});
-  });
+  await join(page, 'two', 'one');
   expect(records.photos.one).toBeUndefined();
   expect(records.photoFiles.one).toBeUndefined();
   expect(records.photos.two.mergedIds).toEqual(['one']);
