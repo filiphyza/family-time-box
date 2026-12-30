@@ -7,7 +7,7 @@ import { buildMetadataSuggestions, type MetadataSuggestion, type SimilarPhotoMat
 import { formatPartialDate, isPartialDate } from '../utils/partialDates';
 import { confirmedMetadataReferences } from '../utils/automaticPhotoSuggestions';
 import { photoSuggestionTranslations } from '../utils/photoSuggestionTranslations';
-import type { PhotoSimilarityJob } from './JobsPopup';
+import type { PhotoSimilarityJob } from './JobsButton';
 
 type Field = 'dateOfPhoto' | 'location';
 interface PhotoMetadataSuggestionsProps {

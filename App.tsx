@@ -9,7 +9,7 @@ import { Slideshow } from './components/Slideshow';
 import { ArchiveToolbar } from './components/ArchiveToolbar';
 import { useViewportEdge, type PhotoNavigationProps } from './components/PhotoNavigation';
 import { UploadZone, UploadProgressPanel, type UploadProgress } from './components/UploadZone';
-import { JobsButton, JobsPopup, type PhotoSimilarityJob } from './components/JobsPopup';
+import { JobsButton, type PhotoSimilarityJob } from './components/JobsButton';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
 import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
@@ -40,6 +40,8 @@ import { displaySource } from './utils/thumbnails';
 import { loadPhotoSort, photoComparator, savePhotoSort, type PhotoSort } from './utils/photoSort';
 import { collectSeries, putInSeries, seriesDates, type PhotoSeries } from './utils/photoSeries';
 import type { SaveSeries } from './components/SeriesDialogs';
+import type { SayOutcome, SeriesAnswers } from './components/SeriesReview';
+import { useSeriesSuggestions } from './hooks/useSeriesSuggestions';
 import { SeriesDrag } from './components/SeriesDrag';
 import { PhotoSortControl } from './components/PhotoSortControl';
 import { useBackgroundFaceRecognition } from './hooks/useBackgroundFaceRecognition';
@@ -57,7 +59,7 @@ import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from '.
 import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
-import { DuplicatesDialog } from './components/lazyDialogs';
+import { DuplicatesDialog, JobsPopup } from './components/lazyDialogs';
 import { currentPhotoId, matchesToKeep, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
 import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
@@ -190,7 +192,10 @@ const App: React.FC = () => {
   const bulkChanges = useRef<BulkChange[]>([]); // what the open dialog has saved so far
   const [newSeries, setNewSeries] = useState<string[] | null>(null); // photos dropped to start a series; otherwise the selected ones
   const [dropWork, setDropWork] = useState<{ left: string[]; total: number; series: PhotoSeries | null; saving: boolean } | null>(null);
-  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone' } | null>(null);
+  /** Set while the review adds photos to a series; `untouched` are those that somebody else had put in one. */
+  const [seriesChoice, setSeriesChoice] = useState<{ leftOut: string[]; start: 'new' | 'existing'; say: SayOutcome; untouched: Set<string> } | null>(null);
+  /** `note`: what the review did, or could not save all of; otherwise the message says how many photos changed. */
+  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone'; note?: string; problem?: boolean; step?: string } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
   const currentId = useMemo(() => currentPhotoId(photos), [photos]);
@@ -665,6 +670,12 @@ const App: React.FC = () => {
   const saveSeries: SaveSeries = async (ids, change, onProgress) => {
     const { saved, left } = await changePhotos(ids, change, onProgress);
     bulkChanges.current.push(...saved);
+    if (seriesChoice) {
+      const untouched = ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id));
+      for (const id of untouched) seriesChoice.untouched.add(id);
+      await Promise.all(untouched.map(refreshPhoto));
+      return left;
+    }
     if (seriesDialog === 'add') setSelection(current => current && left.length ? new Set(left) : null);
     return left;
   };
@@ -672,7 +683,12 @@ const App: React.FC = () => {
     setBulkIds(null);
     setSeriesDialog(null);
     setNewSeries(null);
-    if (bulkChanges.current.length) setBulkResult({ total: bulkChanges.current.length, changes: bulkChanges.current, state: 'done' });
+    setSeriesChoice(null);
+    const changes = bulkChanges.current;
+    if (seriesChoice) {
+      const note = seriesChoice.say({ saved: changes.map(({ id }) => id), untouched: [...seriesChoice.untouched], failed: 0, series: changes.find(({ after }) => after.series)?.after.series?.name });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note });
+    } else if (changes.length) setBulkResult({ total: changes.length, changes, state: 'done' });
   };
   const movePhotos = async (ids: string[], total: number, series: PhotoSeries | null) => {
     setDropWork({ left: ids, total, series, saving: true });
@@ -689,6 +705,24 @@ const App: React.FC = () => {
     bulkChanges.current = [];
     setBulkResult(null);
     void movePhotos(moving, moving.length, series);
+  };
+  // The answers of the review about series.
+  const seriesAnswers: SeriesAnswers = {
+    undoing: bulkResult?.state === 'undoing',
+    save: async (step, ids, change, say) => {
+      saveTyped();
+      // What an earlier try of the same saved can still be undone.
+      const earlier = bulkResult?.problem && bulkResult.step === step && bulkResult.state !== 'undone' ? bulkResult : null;
+      setBulkResult(null);
+      const { saved, left } = await changePhotos(ids, stored => asManualEdit(stored, change(stored)), () => {});
+      const untouched = ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id)), all = new Map<string, BulkChange>(earlier?.changes.map(item => [item.id, item]));
+      for (const item of saved) all.set(item.id, { ...item, before: all.get(item.id)?.before ?? item.before });
+      const changes = [...all.values()], note = say({ saved: [...all.keys()], untouched: untouched.filter(id => !all.has(id)), failed: left.length });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note, problem: left.length > 0, step });
+      // Somebody else was faster: show what they did.
+      await Promise.all(untouched.map(refreshPhoto));
+    },
+    choose: (ids, leftOut, start, say) => { saveTyped(); bulkChanges.current = []; setNewSeries(ids); setSeriesChoice({ leftOut, start, say, untouched: new Set() }); setSeriesDialog('add'); },
   };
   const undoBulk = async () => {
     if (!bulkResult) return;
@@ -953,6 +987,8 @@ const App: React.FC = () => {
   const familyPeople = useMemo(() => familyTree?.people || [], [familyTree]);
   const recognized = useRecognizedFaces({ photos, familyPeople, enabled: can.edit && !isLoading && !indexesLoading && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
 
+  const seriesFor = useSeriesSuggestions({ photos, enabled: can.edit && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !presenting, archiveKey: renderedArchiveVersion });
+
   const newUploads = useMemo(() => newUpload ? photos.filter(({ uploadDate }) => uploadDate >= newUpload.from && uploadDate <= newUpload.to) : [], [photos, newUpload]);
   const showingNewUploads = newUploads.length > 0; // once all of them are deleted, the whole gallery is back
   // Searching or filtering is about the whole archive, so it leaves the new uploads.
@@ -1016,7 +1052,7 @@ const App: React.FC = () => {
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested, seriesFor));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
@@ -1026,11 +1062,14 @@ const App: React.FC = () => {
   const editorOpen = Boolean(selectedPhoto) && !presenting && (isEditing || reviewing);
   useEffect(() => { if (!selectedPhoto) setPresenting(false); }, [selectedPhoto]);
   useEffect(() => { if (!editorOpen) setPhotoTool(null); }, [editorOpen]);
+  // What the review did can be undone until it ends.
+  const reviewOpen = editorOpen && reviewing;
+  useEffect(() => { if (!reviewOpen) return; setBulkResult(null); return () => setBulkResult(null); }, [reviewOpen]);
   const reviewQueue = useMemo(() => {
-    const waiting = shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized, suggested));
+    const waiting = shownPhotos.filter(photo => needsReview(photo, directory.index, reviewTypes, recognized, suggested, seriesFor));
     const first = (photo: Photo) => Number(reviewTypes.includes('relative:suggestion') && Boolean(suggested?.(photo).length));
     return waiting.sort((a, b) => first(b) - first(a)); // relatives wait for an answer
-  }, [shownPhotos, directory, reviewTypes, recognized, suggested]);
+  }, [shownPhotos, directory, reviewTypes, recognized, suggested, seriesFor]);
   const handleReviewTypesChange = (next: readonly ReviewType[]) => { setReviewTypes(next); saveReviewTypes(next); };
   const startSlideshow = () => {
     if (!shownPhotos.length) return;
@@ -1333,7 +1372,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!archiveShown) return;
     const timer = setTimeout(() => {
-      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); };
+      const preload = () => { PhotoEditor.preload(); FamilyTree.preload(); DocumentsView.preload(); SettingsModal.preload(); BulkEditDialog.preload(); AddToSeriesDialog.preload(); EditSeriesDialog.preload(); JobsPopup.preload(); };
       if ('requestIdleCallback' in window) requestIdleCallback(preload); else preload(); // Safari has none
     }, 1500);
     return () => clearTimeout(timer);
@@ -1381,6 +1420,16 @@ const App: React.FC = () => {
     { mode: 'documents', to: formatRoute({ page: 'documents', edit: isEditing }), label: documentTranslations[language].title, Icon: FileText },
     { mode: 'tree', to: formatRoute({ page: 'tree' }), label: t.familyTree, Icon: GitBranch },
   ] as const;
+
+  const bulkMessage = bulkResult && <div role={bulkResult.problem ? 'alert' : 'status'} className={`pointer-events-auto flex items-center gap-3 rounded border ${bulkResult.problem && bulkResult.state !== 'undone' ? 'border-oxblood' : 'border-hairline'} bg-paper px-4 py-2 text-sm text-ink ${reviewOpen ? '' : 'shadow-float'}`}>
+    <span className="min-w-0 flex-1 break-words">{bulkResult.state === 'undone' ? t.bulkUndone : bulkResult.state === 'failed' ? `${t.bulkUndoFailed}: ${bulkResult.changes.length}` : bulkResult.note ?? `${t.bulkDone}: ${bulkResult.total}`}</span>
+    {bulkResult.state !== 'undone' && bulkResult.changes.length > 0 && <button type="button" disabled={bulkResult.state === 'undoing'} onClick={undoBulk} className="min-h-[44px] shrink-0 px-2 font-semibold text-oxblood underline underline-offset-2 disabled:opacity-60 sm:min-h-[32px]">
+      {bulkResult.state === 'undoing' ? t.bulkUndoing : bulkResult.state === 'failed' ? t.bulkRetry : t.bulkUndo}
+    </button>}
+    <button type="button" disabled={bulkResult.state === 'undoing'} onClick={() => setBulkResult(null)} className="-mr-2 flex h-11 w-9 shrink-0 items-center justify-center rounded text-ink-soft hover:text-ink disabled:opacity-45 sm:h-8" aria-label={t.dismiss} title={t.dismiss}>
+      <X size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  </div>;
 
   return (
     <div className={`${viewMode === 'tree' ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} pb-[calc(57px+env(safe-area-inset-bottom))] text-ink font-sans sm:pb-0`}>
@@ -1521,7 +1570,7 @@ const App: React.FC = () => {
                 </button>}
                 {!archiveBlocked && <FamilySuggestionsButton family={family} suggestions={orphaned} language={language} />}
                 <div className="hidden sm:block">{duplicatesButton}</div>
-                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} types={reviewTypes} onTypesChange={handleReviewTypesChange}
+                {can.edit && !galleryLoading && !archiveBlocked && <ReviewButton photos={shownPhotos} index={directory.index} recognized={recognized} suggested={suggested} seriesFor={seriesFor} types={reviewTypes} onTypesChange={handleReviewTypesChange}
                   waiting={reviewQueue.length} onStart={startReview} language={language} />}
               </div>
             </div>
@@ -1574,7 +1623,7 @@ const App: React.FC = () => {
       {/* The dialogs are modal; this only places the message when their script is missing. */}
       {(bulkIds || seriesDialog) && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
         {bulkIds && <BulkEditDialog photos={photos.filter(photo => bulkIds.includes(photo.id))} knownLocations={allLocations} language={language} onSave={saveBulkEdit} onClose={closeBulkEdit} />}
-        {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} series={allSeries} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
+        {seriesDialog === 'add' && <AddToSeriesDialog photos={newSeries ? photos.filter(photo => newSeries.includes(photo.id)) : selectedPhotos} leftOut={photos.filter(photo => seriesChoice?.leftOut.includes(photo.id))} start={seriesChoice?.start} withoutSeries={Boolean(seriesChoice)} series={withSeries ? allSeries : collectSeries(photos)} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
         {seriesDialog && seriesDialog !== 'add' && <EditSeriesDialog series={seriesDialog} language={language} onSave={saveSeries} onClose={closeBulkEdit} />}
       </div>}
       {showDuplicates && <div className="fixed inset-x-0 bottom-[calc(57px+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl sm:bottom-6">
@@ -1594,17 +1643,9 @@ const App: React.FC = () => {
           </div>
         </div>
       )}
-      {bulkResult && !selection && (
+      {bulkResult && !selection && !reviewOpen && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(72px+env(safe-area-inset-bottom))] z-40 flex justify-center px-4 sm:bottom-6">
-          <div role="status" className="pointer-events-auto flex items-center gap-3 rounded border border-hairline bg-paper px-4 py-2 text-sm text-ink shadow-float">
-            <span>{bulkResult.state === 'undone' ? t.bulkUndone : bulkResult.state === 'failed' ? `${t.bulkUndoFailed}: ${bulkResult.changes.length}` : `${t.bulkDone}: ${bulkResult.total}`}</span>
-            {bulkResult.state !== 'undone' && <button type="button" disabled={bulkResult.state === 'undoing'} onClick={undoBulk} className="min-h-[44px] px-2 font-semibold text-oxblood underline underline-offset-2 disabled:opacity-60 sm:min-h-[32px]">
-              {bulkResult.state === 'undoing' ? t.bulkUndoing : bulkResult.state === 'failed' ? t.bulkRetry : t.bulkUndo}
-            </button>}
-            <button type="button" disabled={bulkResult.state === 'undoing'} onClick={() => setBulkResult(null)} className="-mr-2 flex h-11 w-9 items-center justify-center rounded text-ink-soft hover:text-ink disabled:opacity-45 sm:h-8" aria-label={t.dismiss} title={t.dismiss}>
-              <X size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          </div>
+          {bulkMessage}
         </div>
       )}
 
@@ -1693,6 +1734,9 @@ const App: React.FC = () => {
                     reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
                     reviewTypes={reviewTypes}
                     recognized={recognized}
+                    seriesFor={seriesFor}
+                    seriesAnswers={seriesAnswers}
+                    reviewNotice={reviewOpen ? bulkMessage : undefined}
                 />
             ) : (
                 <Slideshow

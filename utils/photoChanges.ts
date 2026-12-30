@@ -10,8 +10,8 @@ export type PhotoChange =
   /** Items of a list that came and went; other people's additions to the same list survive. */
   | { path: string[]; added: unknown[]; removed: unknown[] };
 
-const MAP_FIELDS = new Set<string>(['aiMetadata', 'autoSuggestions', 'unconfirmed', 'taggedAt']);
-const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags', 'rejectedFaces', 'separateFrom', 'mergedIds']);
+const MAP_FIELDS = new Set<string>(['aiMetadata', 'autoSuggestions', 'unconfirmed', 'taggedAt', 'notFromSeries']);
+const LIST_FIELDS = new Set<string>(['people', 'personIds', 'tags', 'faceTags', 'rejectedFaces', 'separateFrom', 'mergedIds', 'notInSeries', 'notWith']);
 const AI_FIELDS = ['dateOfPhoto', 'location', 'description'] as const;
 
 // Firestore does not keep the order of keys, so {a, b} and {b, a} are the same value.

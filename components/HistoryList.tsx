@@ -34,7 +34,8 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
     if (field === 'uploadDate' && typeof value === 'number') return new Date(value).toLocaleDateString(language === 'sk' ? 'sk-SK' : 'en-GB');
     if (DATES.has(field)) return formatPartialDate(String(value), language);
     if (PERSON_IDS.has(field)) return person(value) ?? String(value);
-    if (field === 'separateFrom') { const photo = photos?.find(({ id }) => id === value); return photo ? photo.description || photo.fileName : '…'; } // one of them; a deleted photo has no name any more
+    if (field === 'notInSeries') return photos?.find(({ series }) => series?.id === value)?.series?.name ?? '…';
+    if (field === 'separateFrom' || field === 'notWith') { const photo = photos?.find(({ id }) => id === value); return photo ? photo.description || photo.fileName : '…'; } // one of them; a deleted photo has no name any more
     if (field === 'role') return h.roles[value as keyof Words['roles']] ?? String(value);
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
   };
@@ -46,6 +47,7 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
     if (parts.includes('keys')) return { field: 'key', label: h.key.replace('{name}', PROVIDERS[last] ?? last) };
     if (parts[0] === 'aiMetadata') return last === 'value' ? { field: parts[1], label: `${h.aiSuggestion}: ${h.fields[parts[1]] ?? parts[1]}` } : null;
     if (parts[0] === 'unconfirmed') return { field: `unconfirmed.${last}`, label: `${h.unsure}: ${h.fields[last] ?? last}` };
+    if (parts[0] === 'notFromSeries') return { field: last, label: parts.length > 1 ? `${h.fields.notFromSeries}: ${h.fields[last] ?? last}` : h.fields.notFromSeries };
     if (parts[0] === 'series') return last === 'name' ? { field: last, label: h.fields.series } : null;
     if (parts[0] === 'avatarCrop') return { field: 'avatarCrop', label: h.fields.avatarCrop };
     return { field: last, label: h.fields[last] ?? path };

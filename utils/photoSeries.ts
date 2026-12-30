@@ -37,7 +37,7 @@ export const groupPhotos = (photos: Photo[]): GalleryItem[] => {
 };
 
 /** First and last day a date can mean, in milliseconds. */
-const dateSpan = (date: string): [number, number] | null => {
+export const dateSpan = (date: string): [number, number] | null => {
   if (!/^\d{4}/.test(date || '')) return null;
   const [year, month, day] = date.split('-').map(Number);
   return [Date.UTC(year, (month || 1) - 1, day || 1), day ? Date.UTC(year, month - 1, day) : Date.UTC(year, month || 12, 0)];
@@ -83,8 +83,15 @@ const withSeries = (photo: Photo, series: SeriesRef | null): Photo => {
 };
 
 /** Puts the photo in a series, or in none. A photo is in one series at most. */
-export const putInSeries = (photo: Photo, series: { id: string; name: string } | null): Photo =>
-  withSeries(photo, series && { id: series.id, name: series.name, ...(photo.series?.id === series.id && photo.series.cover ? { cover: true } : {}) });
+export const putInSeries = (photo: Photo, series: { id: string; name: string } | null): Photo => {
+  const next = withSeries(photo, series && { id: series.id, name: series.name, ...(photo.series?.id === series.id && photo.series.cover ? { cover: true } : {}) });
+  // Taken out by hand: the review must not suggest the same series again.
+  if (!series) return photo.series ? notInSeries(next, photo.series.id) : next;
+  if (!next.notInSeries?.includes(series.id)) return next;
+  return { ...next, notInSeries: next.notInSeries.filter(id => id !== series.id) };
+};
+/** The photo does not belong to this series. */
+export const notInSeries = (photo: Photo, id: string): Photo => photo.notInSeries?.includes(id) ? photo : { ...photo, notInSeries: [...photo.notInSeries ?? [], id] };
 
 /** Renames a series and sets its cover, or dissolves it. A photo moved elsewhere meanwhile stays there. */
 export const editSeries = (photo: Photo, id: string, edit: { name: string; coverId: string } | null): Photo =>

@@ -296,10 +296,16 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
     ...(isUnsure(texts.location, 'location', [kept, removed]) ? { location: true } : {}), ...(unsure.length ? { people: unsure } : {}),
   };
   const separateFrom = unique([...(kept.separateFrom || []), ...(removed.separateFrom || [])]).filter(id => id !== kept.id && id !== removed.id);
+  // What was declined about series, unless it contradicts what the joined photo has.
+  const notInSeries = unique([...(kept.notInSeries || []), ...(removed.notInSeries || [])]).filter(id => id !== series?.id);
+  const notWith = unique([...(kept.notWith || []), ...(removed.notWith || [])]).filter(id => id !== kept.id && id !== removed.id);
+  const declined = { ...removed.notFromSeries, ...kept.notFromSeries };
+  if (declined.date === texts.dateOfPhoto) delete declined.date;
+  if (declined.location === texts.location) delete declined.location;
   const otherScans = unique([...(kept.otherScans || []), ...scans], scan => scan.id);
 
   // Everything about the shown scan stays the kept photo's: images, file name, revision, enhanced version, needsRescan, and what was computed from it.
-  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, ...own } = kept;
+  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, notInSeries: _notIn, notWith: _notWith, notFromSeries: _notFrom, ...own } = kept;
   return {
     ...own, ...texts, ...people, faceTags,
     ...(kept.rejectedFaces || rejectedFaces.length ? { rejectedFaces } : {}),
@@ -307,6 +313,7 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
     uploadDate: Math.min(kept.uploadDate, removed.uploadDate),
     mergedIds: unique([...(kept.mergedIds || []), ...(removed.mergedIds || []), removed.id]).filter(id => id !== kept.id),
     ...(series ? { series } : {}), ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
+    ...(notInSeries.length ? { notInSeries } : {}), ...(notWith.length ? { notWith } : {}), ...(Object.keys(declined).length ? { notFromSeries: declined } : {}),
     ...(separateFrom.length ? { separateFrom } : {}), ...(otherScans.length ? { otherScans } : {}),
   };
 };
@@ -318,7 +325,7 @@ const holdsValue = (kept: Photo, removed: Photo, field: TextField): boolean => {
   return field === 'location' ? parts(kept[field]).includes(parts(removed[field])) : hasText(kept[field], removed[field]);
 };
 /** What joining puts together without a question. */
-const JOINED_FIELDS = ['people', 'personIds', 'taggedAt', 'tags', 'faceTags', 'rejectedFaces', 'unconfirmed', 'uploadDate', 'separateFrom'] as const;
+const JOINED_FIELDS = ['people', 'personIds', 'taggedAt', 'tags', 'faceTags', 'rejectedFaces', 'unconfirmed', 'uploadDate', 'separateFrom', 'notInSeries', 'notWith', 'notFromSeries'] as const;
 /**
  * Whether a photo that was joined into `kept` has something that `kept` does not: joining once more would change it. Then it was
  * changed after the join was interrupted, or the owner chose the kept value. Nobody can tell which, so it has to be asked again.
