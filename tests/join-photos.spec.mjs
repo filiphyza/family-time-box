@@ -352,3 +352,23 @@ test('positions follow when another scan is shown', async ({ page }) => {
   expect(moved[1]).toEqual({ faceTags: [tag('k', 'Anna', 50, 70)], rejectedFaces: [{ x: 50, y: 70, name: 'Cyril' }] });
   expect(moved[2]).toEqual({ faceTags: [] });
 });
+
+test('file details are no detail of the photo: they are neither asked nor missed, and those of the kept photo stay', async ({ page }) => {
+  const [a, b] = [photo('a', { fileDetails: { 'a-1': { fileName: 'a.tif' } } }), photo('b', { fileDetails: { 'b-1': { fileName: 'b.tif', back: 'To Eva' } } })];
+  const { questions, result } = await join(page, a, b);
+  expect(questions.fields).toEqual([]);
+  expect(result.fileDetails).toEqual(a.fileDetails); // scanStorage.ts copies the others, step by step
+  expect(await page.evaluate(async ({ result, b, match }) => (await import('/utils/joinPhotos.ts')).missesDetails(result, b, match), { result, b, match: SAME })).toBe(false);
+});
+
+test('a copy of file details fills in what is missing, and says whether all of them are there', async ({ page }) => {
+  await page.goto('/');
+  const copy = (source, target) => page.evaluate(async ([source, target]) => (await import('/utils/fileSource.ts')).copyDetails(source ?? undefined, target ?? undefined), [source, target]);
+  const all = { fileName: 'b.tif', title: 'Lake', byClaude: true, printSize: '9 × 13 cm', printSizeCalculated: true, camera: { make: 'Vzor' } };
+  expect(await copy(null, null)).toEqual({ complete: true });
+  expect(await copy(null, all)).toEqual({ details: all, complete: true });
+  expect(await copy(all, null)).toEqual({ details: all, complete: true });
+  expect(await copy(all, { ...all, back: '1975' })).toEqual({ details: { ...all, back: '1975' }, complete: true });
+  // A mark is about a value, so it does not go to another one.
+  expect(await copy(all, { fileName: 'b.tif', title: 'By hand', printSize: '10 × 15 cm' })).toEqual({ details: { fileName: 'b.tif', title: 'By hand', printSize: '10 × 15 cm', camera: { make: 'Vzor' } }, complete: false });
+});

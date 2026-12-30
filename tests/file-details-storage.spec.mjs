@@ -234,13 +234,13 @@ for (const refused of [false, true]) test(`a photo deleted by hand takes its unr
   else expect(records.photoFiles.one).toBeUndefined();
 });
 
-for (const records of [true, false]) test(`a join does not delete details that nobody saw: ${records ? 'all of them refused' : 'only the list refused'}`, async ({ page }) => {
+for (const records of [true, false]) test(records ? 'a join does not delete details that nobody saw' : 'a join takes the details along when only the list of them was refused', async ({ page }) => {
   const { server, records: stored } = await openCloudApp(page, { data: kept() });
   await reopenWithout(page, server, { records });
   await join(page, 'two', 'one');
   expect(stored.photos.one).toBeUndefined();
   expect(stored.photos.two.mergedIds).toEqual(['one']);
-  expect(stored.photoFiles.one).toEqual({ scans: { [SCAN]: DETAILS } });
+  expect(stored.photoFiles).toEqual(records ? { one: { scans: { [SCAN]: DETAILS } } } : { two: { scans: { [SCAN]: DETAILS }, ...by } });
 });
 
 test('details that cannot be read again stay as they were loaded', async ({ page }) => {
@@ -276,8 +276,8 @@ test('no way of changing a photo puts details in the record that relatives read'
     const { storageService } = await import('/services/storageService.ts');
     return storageService.rotatePhoto(window.known, 1);
   });
-  expect(turned.fileDetails).toEqual({ [SCAN]: DETAILS });
   expect(records.photos.one.originalRevision).not.toBe('legacy-v1');
+  expect(turned.fileDetails).toEqual({ [records.photos.one.originalRevision]: DETAILS });
   expect(records.photos.one).not.toHaveProperty('fileDetails');
 });
 
@@ -287,7 +287,7 @@ test('the details go with a deleted photo, also when it was joined into another 
   const { records } = await openCloudApp(page, { data });
   await join(page, 'two', 'one');
   expect(records.photos.one).toBeUndefined();
-  expect(records.photoFiles.one).toBeUndefined();
+  expect(records.photoFiles).toEqual({ two: { scans: { 'two-legacy-v1': { fileName: 'two.png' }, [SCAN]: DETAILS }, ...by } });
   expect(records.photos.two.mergedIds).toEqual(['one']);
   expect(records.photos.two).not.toHaveProperty('fileDetails');
   await page.evaluate(async () => { await (await import('/services/storageService.ts')).storageService.deletePhoto('two'); });

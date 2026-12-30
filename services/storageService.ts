@@ -1,6 +1,6 @@
 
 import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, ScanMatch, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
-import { shownScanId } from '../utils/fileSource';
+import { moveDetails, movePhotoDetails, shownScanId, type CopiedDetails, type DetailsPlace } from '../utils/fileSource';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
@@ -95,6 +95,11 @@ export interface StorageAdapter {
   storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
   /** An address the page can show, for a stored one. */
   scanAddress(stored: string): Promise<string>;
+  /**
+   * Copies the file details of a scan as they are stored now, in one step; a field that the target has already stays. With `remove`,
+   * the source goes in that step if all of it is in the target, or if there is no target. Undefined: they could not be read, and nothing changed.
+   */
+  copyFileDetails(from: DetailsPlace, to: DetailsPlace | null, remove?: boolean): Promise<CopiedDetails | undefined>;
   /** The internal notes and the file details are records of their own, so `saveResult` cannot change them. */
   readonly notesApart?: boolean;
   /** The file details could not be read when the photos were loaded: there are none, and none are saved over them. */
@@ -124,8 +129,8 @@ export class PictureUnavailable extends Error {}
 /** The scan that is shown now is lost, see PictureLost. Another one can take its place only if the owner says so. */
 export class ScanUnreadable extends Error {}
 
-/** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. */
-export interface DeleteCondition { otherId: string; check: (photo: Photo | undefined, other: Photo | undefined) => void }
+/** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. False: file details that are a record of their own stay. */
+export interface DeleteCondition { otherId: string; check: (photo: Photo | undefined, other: Photo | undefined) => boolean }
 
 /** A scan with its enhanced version. */
 export type ScanPictures = { originalUrl: string; restoredUrl?: string };
@@ -499,6 +504,13 @@ class FileSystemAdapter implements StorageAdapter {
     return changes;
   }
 
+  async copyFileDetails(from: DetailsPlace, to: DetailsPlace | null, remove = false): Promise<CopiedDetails> {
+    const file = this.file('photos'), photos = await file.list<Photo>();
+    const { copied, changed } = movePhotoDetails(photos, from, to, remove);
+    if (changed.length) await file.write(photos.map(photo => changed.find(({ id }) => id === photo.id) ?? photo));
+    return copied;
+  }
+
   async savePhotoPeople(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void> {
     if (!ids.length) return;
     const file = this.file('photos'), wanted = new Set(ids);
@@ -744,7 +756,7 @@ class CloudStorageAdapter implements StorageAdapter {
     catch (error) { this.warnOnce(WITHOUT_DETAILS, error); return false; }
   }
   /** Adds only the fields that changed to the batch, so what others wrote stays. */
-  private writeFileDetails(batch: WriteBatch, id: string, changes: PhotoChange[]) {
+  private writeFileDetails(batch: WriteBatch | Transaction, id: string, changes: PhotoChange[]) {
     const details = changes.flatMap(change => 'value' in change && change.path[0] === 'fileDetails' ? [{ path: change.path.slice(1), value: change.value }] : []);
     const scans: Record<string, any> = {}, signed = signature();
     for (const { path: [scan, field], value } of details) {
@@ -752,7 +764,21 @@ class CloudStorageAdapter implements StorageAdapter {
       const stored = value === undefined ? deleteField() : JSON.parse(JSON.stringify(value));
       if (field === undefined) scans[scan] = stored; else (scans[scan] ??= {})[field] = stored;
     }
-    batch.set(doc(this.db, PHOTO_FILES, id), { scans, ...signed }, { mergeFields: [...details.map(({ path }) => new FieldPath('scans', ...path)), ...Object.keys(signed)] });
+    (batch as WriteBatch).set(doc(this.db, PHOTO_FILES, id), { scans, ...signed }, { mergeFields: [...details.map(({ path }) => new FieldPath('scans', ...path)), ...Object.keys(signed)] });
+  }
+  async copyFileDetails(from: DetailsPlace, to: DetailsPlace | null, remove = false): Promise<CopiedDetails | undefined> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    if (!await this.takesFileDetails(from.photoId)) return undefined;
+    return runTransaction(this.db, async transaction => {
+      const ids = [...new Set([from.photoId, to?.photoId ?? from.photoId])];
+      const stored = Object.fromEntries(await Promise.all(ids.map(async id => [id, (await transaction.get(doc(this.db, PHOTO_FILES, id))).data()?.scans])));
+      const { copied, next } = moveDetails(stored, from, to, remove);
+      for (const id of ids) {
+        const changes = photoChanges({ fileDetails: stored[id] } as Photo, { fileDetails: next[id] } as Photo);
+        if (changes.length) this.writeFileDetails(transaction, id, changes);
+      }
+      return copied;
+    });
   }
   listMembers(): Promise<Member[]> { return readMembers(this.db); }
   familySuggestions: FamilySuggestionStore = {
@@ -771,7 +797,7 @@ class CloudStorageAdapter implements StorageAdapter {
       this.projectId = app.options.projectId;
       this.storage = getStorage(app);
       this.initialized = true;
-      reportRefused<StorageAdapter>(this, ['changeTree', 'savePhoto', 'saveResult', 'deletePhoto']);
+      reportRefused<StorageAdapter>(this, ['changeTree', 'savePhoto', 'saveResult', 'copyFileDetails', 'deletePhoto']);
     } catch (e) {
       // Not the message: it can quote the configuration.
       console.error('Firebase init failed:', (e as { code?: string }).code || (e as Error).name);
@@ -1024,11 +1050,17 @@ class CloudStorageAdapter implements StorageAdapter {
     try {
         const record = doc(this.db, "photos", id);
         const notes = doc(this.db, PHOTO_NOTES, id), files = doc(this.db, PHOTO_FILES, id);
+        // Nothing that nobody saw is deleted with a joined photo.
+        const readsFiles = Boolean(condition) && await this.takesFileDetails(id);
+        let filesGo = !condition;
         /** Changes the record only if it, its notes, its file details and the other photo are as they have to be; otherwise the server refuses. */
         const checked = (change: (transaction: Transaction) => void) => runTransaction(this.db, async transaction => {
-          const [photo, other, itsNotes, itsFiles] = (await Promise.all([record, doc(this.db, 'photos', condition!.otherId), notes, ...(this.detailsUnavailable ? [] : [files])].map(item => transaction.get(item)))).map(item => item.data());
-          condition!.check(photo && withFiles(withNotes(unsigned(photo) as Photo, itsNotes), itsFiles), unsigned(other) as Photo | undefined);
-          if (photo) change(transaction);
+          const { otherId, check } = condition!;
+          const [photo, other, itsNotes, itsFiles, otherFiles] = (await Promise.all([record, doc(this.db, 'photos', otherId), notes, ...(readsFiles ? [files, doc(this.db, PHOTO_FILES, otherId)] : [])].map(item => transaction.get(item)))).map(item => item.data());
+          const complete = check(photo && withFiles(withNotes(unsigned(photo) as Photo, itsNotes), itsFiles), other && withFiles(unsigned(other) as Photo, otherFiles));
+          if (!photo) return;
+          filesGo = complete && readsFiles;
+          change(transaction);
         });
         // The mark is a change of its own, so there is a moment between the two. That is why both check.
         if (condition) await deleteSigned(fields => checked(transaction => transaction.update(record, fields)), () => checked(transaction => transaction.delete(record)));
@@ -1037,7 +1069,7 @@ class CloudStorageAdapter implements StorageAdapter {
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
         for (const [part, name] of [[notes, 'notes'], [files, 'file details']] as const) {
-          if (part === files && condition && this.detailsUnavailable) continue; // joined, but nobody saw them, so they stay
+          if (part === files && !filesGo) continue;
           try { await deleteSigned(fields => updateDoc(part, fields), () => deleteDoc(part)); }
           catch (cleanupError) { console.warn(`Could not remove the ${name} of a deleted photo.`, cleanupError); }
         }
@@ -1071,6 +1103,7 @@ class UnopenedArchive implements StorageAdapter {
   saveDuplicateCheck = this.fail;
   saveResult = this.fail;
   storeScan = this.fail;
+  copyFileDetails = this.fail;
   scanAddress = this.fail;
   savePhotoPeople = this.fail;
   deletePhoto = this.fail;

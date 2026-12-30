@@ -134,6 +134,21 @@ test('the name is suggested later when the code for it could not be loaded', asy
   await expect.poll(async () => (await uploaded(page)).faceTags.map(({ name }) => name), { timeout: 15000 }).toEqual(['Eva Vzorová']);
 });
 
+test('a name that still waits for its face survives a turn of the photo', async ({ page }) => {
+  await open(page, { faces: 1 });
+  const pause = async paused => { await page.evaluate(paused => localStorage.setItem('ancestry-lens-recognition-paused', String(paused)), paused); await page.reload(); };
+  await pause(true); // no face is known yet
+  const { id, originalRevision } = await upload(page, scan(EVA));
+  await page.locator(`.rk-tile[href*="${id}"]`).click();
+  await editor(page).getByRole('group', { name: 'Rotate', exact: true }).getByRole('button', { name: '90° right', exact: true }).click();
+  await expect.poll(async () => (await uploaded(page)).originalRevision).not.toBe(originalRevision);
+  const turned = await uploaded(page);
+  expect(turned).toMatchObject({ faceTags: [], autoSuggestions: { file: true } });
+  expect(turned.fileDetails).toEqual({ [turned.originalRevision]: { fileName: 'scan.tif', keywords: ['Osoba: Eva Vzorová'] } });
+  await pause(false);
+  await expect.poll(async () => (await uploaded(page)).faceTags, { timeout: 15000 }).toMatchObject([{ name: 'Eva Vzorová', suggestedBy: 'file' }]);
+});
+
 test('while the details are missing, the faces wait with the name', async ({ page }) => {
   await open(page, { mode: 'automatic', faces: 1 });
   const put = fields => page.evaluate(async fields => {
