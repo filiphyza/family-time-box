@@ -25,17 +25,39 @@ for (const [comment, date, unsure, rest] of [
   ['Na dvore\n1990\nEva', '1990', false, 'Na dvore\nEva'], ['jún 1994 škôlka Vzorov', '1994-06', false, 'škôlka Vzorov'], ['Čučoriedky 12. júna 1990', '1990-06-12', false, 'Čučoriedky'],
   ['1990 – ?', '1990', true, ''], ['1968, júl 1968: Žatva', '1968-07', false, 'Žatva'], ['1990 – Na dvore'.normalize('NFD'), '1990', false, 'Na dvore'],
   // Without the date these would be broken.
-  ...['Eva (1990', 'Eva ( 1990 ) Ján', 'V roku 1990 sme boli na dvore', 'Na dvore 1990 s Evou', 'Eva nar. 1990', 'Eva *1990', 'Od 1990 bývali vo Vzorove', '1990 sme boli na dvore', 'Bývali tu do 1990', '1990-te roky', 'Narodil sa v roku 1990']
+  ...['Eva (1990', 'Eva ( 1990 ) Ján', 'V roku 1990 sme boli na dvore', 'Na dvore 1990 s Evou', '1990 sme boli na dvore', 'začiatok 1990', 'Eva a Peter sa brali 1990']
     .map(comment => [comment, '1990', false, comment]),
+  // Guesses with words in between, or after the date.
+  ...['asi v roce 1975', 'asi niekedy v roku 1975', 'Asi: 1975', 'cca: 1975', '1975, asi?', '1975 - asi', 'Možno 1975', 'kolem roku 1975', 'zrejme 1975', 'pravdepodobne v roku 1975', 'snáď 1975', 'odhadom 1975', 'Odhad: 1975',
+    'odhadnuté 1975', '1975 (odhad)', 'around 1975', 'about 1975', 'probably in 1975', 'c. 1975', '1975 zrejme'].map(comment => [comment, '1975', true, '']),
+  ['Dvor (1975, asi)', '1975', true, 'Dvor'], ['asi na jar 1975', '1975', true, 'asi na jar'], ['asi Vianoce 1975', '1975', true, 'asi Vianoce'], ['asi v máji 1975', '1975-05', true, ''],
+  // A limit is not the year; and texts that need theirs.
+  ...['asi leto roku 1975', 'asi jeseň roku 1975', 'asi v máji roku 1975', 'asi začiatkom roku 1975', 'asi koniec 1975', 'asi pred rokom 1975', '1975 – odhad podľa účesu', 'Pred rokom 1975', 'pred 1975', 'po 1975', 'do roku 1975',
+    'najneskôr 1975', 'before 1975', 'after 1975', 'until 1975', 'Od 1975 bývali vo Vzorove', 'Bývali tu do 1975', '1975 alebo skôr', '1970-te roky'].map(comment => [comment, /\d{4}/.exec(comment)[0], true, comment]),
+  // The year of a birth or a death is seldom the photo's.
+  ...['narodil sa 1975', 'umrel 1975', 'Narodil sa v roku 1975', 'Eva nar. 1975', 'Eva *1975', 'Stará mama (nar. 1901) s Evou', 'Ján, born 1932'].map(comment => [comment, /\d{4}/.exec(comment)[0], true, comment]),
+  ['Na zahradě, nejspíš 1975', '1975', true, 'Na zahradě'], ['Narodeniny 1975', '1975', false, 'Narodeniny'], ['asi Vianoce alebo Silvester 1975', '1975', true, 'asi Vianoce alebo Silvester'], ['Asi v sobotu 5. 7. 1975', '1975-07-05', true, 'Asi v sobotu'],
+  ['Grandma around the spring of 1951', '1951', true, 'Grandma around the spring of 1951'], ['Probably Easter 1963', '1963', true, 'Probably Easter'],
+  // Labels go with the date.
+  ['Dátum: 1975', '1975', false, ''], ['Rok: 1975', '1975', false, ''], ['Dátum: 1975, Miesto: Vzorov', '1975', false, 'Miesto: Vzorov'], ['❤️ 1975 Eva', '1975', false, '❤️ 1975 Eva'], ['Eva ❤️, 1975', '1975', false, 'Eva ❤️'],
 ]) test(`comment with a date: ${JSON.stringify(comment)}`, () => {
   expect(parseCommentDate(comment)).toEqual({ date, unsure, rest });
   expect(parsePhotoCommentDate(comment)).toBe(date);
 });
 
+for (const [comment, date, unsure, rest] of [
+  ['Eva a Ján 1975', '1975', false, 'Eva a Ján'], ['Jan 1975', '1975-01', true, ''], ['12. jan 1975', '1975-01-12', false, ''], ['Vzorov 1234, 1975', '1975', false, 'Vzorov 1234'], ['Dom č. 1234 – 1975', '1975', false, 'Dom č. 1234'],
+  ['Dvor, cca r.1975', '1975', true, 'Dvor'], ['ca.1975', '1975', true, ''],
+  ['Kriváň (2494 m), júl 1975', '1975-07', false, 'Kriváň (2494 m)'], ['Dvor 2000', '2000', false, 'Dvor'], ['Eva C. 1975', '1975', false, 'Eva C.'], ['Vzorov 1826', '1826', false, 'Vzorov'],
+  ...['Vzorov 1234', 'Škoda 1203', '2494 m', 'Na Kriváni (2494 m)', 'tel. 0905 123 456', 'Dom č. 1234, Vzorov', 'Vzorov č. 1234', 'Dom č. 1975', 'Dom číslo 1975', 'auto za 2000 Kčs', 'zľava 1980 Sk', '1900 kg zemiakov', 'Vzorov 1825', 'Vzorov 2001', 'Eva 1700 – 1975'].map(comment => [comment]),
+]) test(`what can be the year of a photo in 2000: ${comment}`, () => {
+  expect(parseCommentDate(comment, 2000)).toEqual(date && { date, unsure, rest });
+});
+
 test('a comment without a clear date gives none, and long ones take no time', () => {
   for (const comment of ['', 'Na dvore', 'cca 1968–1970', '1968 alebo 1969']) expect(parseCommentDate(comment)).toBeUndefined();
   const start = Date.now();
-  for (const filling of [' ', '-', '(', '1990 ', 'asi ']) parseCommentDate(`1990${filling.repeat(32_000 / filling.length)}1990`);
+  for (const filling of [' ', '-', '(', '1990 ', 'asi ', 'v ', '1', '?', '.', 'asi 1990, ']) parseCommentDate(`1990${filling.repeat(32_000 / filling.length)}1990`);
   expect(Date.now() - start).toBeLessThan(3000);
 });
 
@@ -50,7 +72,7 @@ test('keywords: known ones by any case, accents and spaces, the others as they a
 });
 
 for (const [value, size] of [['9x13 cm (podľa skenu)', '9 × 13 cm'], ['8,5x12,5 cm', '8,5 × 12,5 cm'], ['12.5 × 8.5', '8,5 × 12,5 cm'], ['9 cm x 13 cm', '9 × 13 cm'], ['85x125 mm', '8,5 × 12,5 cm'],
-  ['4x6 in', '10 × 15 cm'], ['1063x1535 px', undefined], ['0x13 cm', undefined]]) test(`print size in a keyword: ${value}`, () => {
+  ['4x6 in', undefined], ['4x6"', undefined], ['201x13 cm', undefined], ['1063x1535', undefined], ['900x1300 mm', '90 × 130 cm'], ['1063x1535 px', undefined], ['0x13 cm', undefined]]) test(`print size in a keyword: ${value}`, () => {
   expect(keywordParts([`Formát: ${value}`]).printSize).toBe(size);
 });
 
@@ -81,6 +103,11 @@ test('the camera\'s date is a suggestion, when the comment has none', () => {
   });
 });
 
+test('"(?)" makes a place and a name unsure, too', () => {
+  expect(suggested({ keywords: ['Miesto: Vzorov (?)'] })).toMatchObject({ location: 'Vzorov', unconfirmed: { location: true } });
+  expect(keywordParts(['Osoba: Eva Vzorová (?)', 'Osoba: Ján Vzor ?', 'Osoba: (?)']).people).toEqual(['Eva Vzorová', 'Ján Vzor']);
+});
+
 test('one place is suggested, two are not, and "?" makes it unsure', () => {
   expect(suggested({ keywords: ['Miesto: Vzorov'] })).toStrictEqual({ dateOfPhoto: '', description: '', location: 'Vzorov', aiMetadata: { location: fromFile('Vzorov') } });
   expect(suggested({ comment: '1990?', keywords: ['Miesto: Vzorov ?', 'miesto: vzorov'] })).toStrictEqual({
@@ -93,11 +120,15 @@ for (const [name, texts, description] of [
   ['the title before the comment', { title: 'Žatva', comment: '1990 – Na dvore' }, 'Žatva'], ['the title that the comment repeats', { title: 'Žatva 1990', comment: 'Žatva 1990' }, 'Žatva 1990'],
   ['the comment without its date', { comment: '1990 – Na dvore' }, 'Na dvore'], ['the comment when the title is only a date', { title: '1990', comment: '1990 – Na dvore' }, 'Na dvore'],
   ['the comment when a camera wrote the title', { title: 'SONY DSC', comment: 'Na dvore' }, 'Na dvore'],
-  ...['OLYMPUS DIGITAL CAMERA', 'SONY DSC', 'Epson Perfection 2020', 'CREATOR: gd-jpeg v1.0 (using IJG JPEG v62), quality = 90\n'].map(text => [`nothing for ${text.slice(0, 16)}`, { title: text, comment: text }, '']),
+  ...['OLYMPUS DIGITAL CAMERA', 'SONY DSC', 'Epson Perfection 2020', 'HP Scanjet 2400', 'CanoScan 9000F 2010', 'CREATOR: gd-jpeg v1.0 (using IJG JPEG v62), quality = 90\n'].map(text => [`nothing for ${text.slice(0, 16)}`, { title: text, comment: text }, '']),
 ]) test(`description from the file: ${name}`, () => {
   expect(suggested(texts).description).toBe(description);
   expect(suggested(texts).aiMetadata?.description).toEqual(description ? fromFile(description) : undefined);
   expect(details(texts)).toMatchObject(texts);
+});
+
+test('a word that only starts like a scanner is a description', () => {
+  expect(suggested({ comment: 'Epsonova chata 1975' })).toStrictEqual({ dateOfPhoto: '1975', description: 'Epsonova chata', aiMetadata: { description: fromFile('Epsonova chata') } });
 });
 
 test('a year in a scanner\'s own text is not the photo\'s', () => {
@@ -106,7 +137,7 @@ test('a year in a scanner\'s own text is not the photo\'s', () => {
 
 for (const [text, date, unsure, description] of [
   ['Scanner software 2026', '', false, 'Scanner software 2026'], ['cca 1990 Na dvore', '', false, 'cca 1990 Na dvore'], ['Epson Perfection 2020', '', false, ''],
-  ['12.7.1968', '1968-07-12', false, ''], ['jun 1994', '1994-06', false, ''], ['cca 1990', '1990', true, ''], ['(1990?)', '1990', true, ''],
+  ['12.7.1968', '1968-07-12', false, ''], ['jun 1994', '1994-06', false, ''], ['cca 1990', '1990', true, ''], ['(1990?)', '1990', true, ''], ['v roku 1990', '1990', false, ''], ['rok 1990', '1990', false, ''], ['okolo roku 1990', '1990', true, ''],
 ]) test(`image description, where scanners write, too: ${text}`, () => {
   const file = toFileDetails(readFileMetadata(tiff({ main: { 0x010e: ascii(text) } })), 'scan-1.tif');
   expect(file).toStrictEqual({ fileName: 'scan-1.tif', comment: text, commentSource: 'ImageDescription' });

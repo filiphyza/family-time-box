@@ -1,7 +1,7 @@
 import type { FileDetails, Photo } from '../types';
 import type { FileMetadata } from './fileMetadata';
 import { normalizePersonName, personNameKey } from './people';
-import { isOnlyDate, parseCommentDate } from './photoCommentDates';
+import { parseCommentDate } from './photoCommentDates';
 import { foldText } from './textSearch';
 
 export const FROM_FILE = 'file'; // AiMetadataValue.suggestedBy
@@ -13,16 +13,14 @@ export const shownScanId = ({ id, originalRevision }: Pick<Photo, 'id' | 'origin
 export const detailsOfShownScan = (photo: Photo): FileDetails | undefined => photo.fileDetails?.[shownScanId(photo)];
 
 const printSizeOf = (one: number, other: number) => `${[one, other].sort((a, b) => a - b).map(side => String(side).replace('.', ',')).join(' × ')} cm`;
-/** "9x13 cm (podľa skenu)" as "9 × 13 cm"; without a unit it is in centimetres. */
+const LONGEST_SIDE = 200;
+/** "9x13 cm (podľa skenu)" as "9 × 13 cm"; without a unit it is in centimetres. Pixels, inches and what is too large are no print size. */
 const writtenPrintSize = (text: string) => {
-  const [, one, ownUnit, other, unit = ownUnit] = /(?<![\d.,])(\d{1,4}(?:[.,]\d+)?)\s*(cm|mm)?\s*[x×*]\s*(\d{1,4}(?:[.,]\d+)?)(?![\d.,]*\d)\s*(cm|mm|in(?:ch\w*)?\b|["″]|px|pix)?/i.exec(text) ?? [];
-  if (!one || /^p/i.test(unit ?? '')) return undefined;
-  const centimetres = (side: string) => {
-    const value = Number(side.replace(',', '.'));
-    return !unit || /^cm/i.test(unit) ? value : /^mm/i.test(unit) ? value / 10 : Math.round(value * 2.54);
-  };
-  const sides = [centimetres(one), centimetres(other)] as const;
-  return sides.every(side => side > 0) ? printSizeOf(...sides) : undefined;
+  const [, one, ownUnit, other, unit = ownUnit ?? 'cm'] = /(?<![\d.,])(\d{1,4}(?:[.,]\d+)?)\s*(cm|mm)?\s*[x×*]\s*(\d{1,4}(?:[.,]\d+)?)(?![\d.,]*\d)\s*(\p{L}+|["″'])?/iu.exec(text) ?? [];
+  if (!one || !/^[cm]m$/i.test(unit)) return undefined;
+  const centimetres = (side: string, sideUnit: string) => Number(side.replace(',', '.')) / (/^mm$/i.test(sideUnit) ? 10 : 1);
+  const sides = [centimetres(one, ownUnit ?? unit), centimetres(other, unit)] as const;
+  return sides.every(side => side > 0 && side <= LONGEST_SIDE) ? printSizeOf(...sides) : undefined;
 };
 const calculatedPrintSize = ({ pixels, dpi }: FileMetadata) => {
   if (!pixels || !dpi || Math.min(dpi.x, dpi.y) < 150) return undefined; // 72 and 96 are only what programs write by default
@@ -30,8 +28,10 @@ const calculatedPrintSize = ({ pixels, dpi }: FileMetadata) => {
   return sides.every(side => side > 0) ? printSizeOf(sides[0], sides[1]) : undefined;
 };
 
-const isUnsure = (value: string) => /\?$/.test(value);
-const withoutMark = (value: string) => value.replace(/[\s?]+$/, '');
+// "Vzorov?" or "Vzorov (?)"
+const unsureMark = /(?:\?+|\(\?+\))$/;
+const isUnsure = (value: string) => unsureMark.test(value);
+const withoutMark = (value: string) => value.replace(unsureMark, '').trim();
 
 /** What the keywords of the scans mean. A place keeps the "?" of an unsure one; with two different places there is none. */
 export const keywordParts = (keywords: string[] = []): { place?: string; people: string[]; series?: string; printSize?: string; originalScan?: string; estimated: boolean; photoId?: string; other: string[] } => {
@@ -73,14 +73,14 @@ export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDet
 };
 
 /** What cameras and scanners write where people would describe the photo. */
-const isDeviceText = (text: string) => /^(?:epson.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
 
 /** Only the comment's date is taken as said; the rest waits for somebody to confirm it. */
 export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
   const { place = '', estimated } = keywordParts(details.keywords);
   const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
-  // A scanner's own text may hold a year that is not the photo's.
-  const dated = details.commentSource !== 'ImageDescription' || isOnlyDate(comment, true) ? parseCommentDate(comment) : undefined, cameraDate = dated ? undefined : details.taken?.slice(0, 10);
+  // A scanner's own text may hold a year that is not the photo's, so there it has to be nothing but a date.
+  const found = parseCommentDate(comment), dated = details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined, cameraDate = dated ? undefined : details.taken?.slice(0, 10);
   const titleSays = title && parseCommentDate(title)?.rest !== '' ? title : '';
   const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);
   const unconfirmed = { ...(dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };
