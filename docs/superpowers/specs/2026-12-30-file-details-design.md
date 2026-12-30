@@ -67,6 +67,7 @@ Suggestions say "From the file". They are confirmed or dismissed like the others
 A script on the owner's computer reads each photo's file on disk, through the path in its notes, and fills the file details from the file itself. It then takes out of the notes only what is file data:
 
 - blocks that start with "Metadáta zo súboru (doplnil Claude" and "Nové umiestnenie súboru", when every line in them is a known file field;
+- from such a block with other lines, only the lines whose whole value is in the file details or says nothing ("neuvedené"); a date with a reason, for example, stays under its heading;
 - single lines "Súbor na disku", "Formát", "Kľúčové slová", "Komentár zo súboru" inside "Kontext z archívu" blocks.
 
 Everything else stays word for word: conclusions, open questions, descriptions, "Hodnotenie z revízie", and any line the script does not recognise. Text about the back moves to "Text on the back". Where the notes say that Claude wrote the comment, the details say so, too ("added by Claude"). The move makes no suggestions and changes no date, place or person.
