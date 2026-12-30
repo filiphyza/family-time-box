@@ -180,24 +180,46 @@ test('changed internal notes are listed with their photo, for the whole archive 
 });
 
 test('changed file details are listed with their photo, each scan with its own lines', async ({ page }) => {
-  const history = { h1: entry(1, { kind: 'file', targets: ['photo:one'], changes: [change('scans.s1.comment', 'Lake', 'River'), change('scans.s2.comment', 'Hill', 'Wood')], record: { kind: 'photo', targetId: 'one' } }) };
+  const history = { h1: entry(1, { kind: 'file', targets: ['photo:one'], changes: [change('scans.s1.comment', 'Lake', 'River'), change('scans.s2.comment', 'Hill', 'Wood')], record: { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif' }, s2: { fileName: 'hill.tif' } } } }) };
   await openCloudApp(page, { data: data(history), role: 'editor' });
   await openAll(page);
   await expect(items(page)).toContainText('File details · Photo: Garden');
-  await expect(items(page)).toContainText('comment: Lake → River');
-  await expect(items(page)).toContainText('comment: Hill → Wood');
+  await expect(items(page)).toContainText('Comment (lake.tif): Lake → River');
+  await expect(items(page)).toContainText('Comment (hill.tif): Hill → Wood');
   await expect(items(page)).not.toContainText('scans.');
   await page.getByRole('combobox', { name: 'What', exact: true }).selectOption({ label: 'File details' });
   await expect(items(page)).toHaveCount(1);
 });
 
 for (const action of ['created', 'deleted']) test(`the file details of a ${action} entry can be read, those of each scan`, async ({ page }) => {
-  const record = { kind: 'photo', targetId: 'one', scans: { s1: { comment: 'Lake', gps: { lat: 48.5 } }, s2: { comment: 'Hill', keywords: ['boat', 'oar'] } } };
+  const record = { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif', comment: 'Lake', commentSource: 'ImageDescription', taken: '1975-07-12T14:05:00', gps: { latitude: 48.5, longitude: 17 } }, s2: { fileName: 'hill.tif', comment: 'Hill', keywords: ['boat', 'oar'] }, s3: null } };
   await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', action, targets: ['photo:one'], record }) }), role: 'editor' });
   await openAll(page);
   await items(page).getByText('Details', { exact: true }).click();
-  for (const line of ['comment: Lake', 'gps.lat: 48.5', 'comment: Hill', 'keywords: boat, oar']) await expect(items(page).getByText(line, { exact: true })).toBeVisible();
-  await expect(items(page)).not.toContainText('scans.');
+  for (const line of ['File: lake.tif', 'Comment (lake.tif): Lake', 'Taken (lake.tif): July 12, 1975, 14:05', 'GPS latitude (lake.tif): 48.5', 'Comment (hill.tif): Hill', 'Keywords (hill.tif): boat, oar']) await expect(items(page).getByText(line, { exact: true })).toBeVisible();
+  await expect(items(page)).not.toContainText(/scans\.|commentSource|ImageDescription/);
+});
+
+test('file details are named as in the photo editor, in Slovak too, and one scan needs no name', async ({ page }) => {
+  const record = { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif' }, s2: { fileName: 'hill.tif' } } };
+  const changes = [change('scans.s1.back', undefined, 'Pre Evu'), change('scans.s1.camera.make', undefined, 'Vzor'), change('scans.s1.printSizeCalculated', true)];
+  await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', targets: ['photo:one'], changes, record }) }), role: 'editor', language: 'sk' });
+  await page.getByRole('button', { name: 'Nastavenia', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Konfigurácia', exact: true }).getByRole('button', { name: 'História zmien', exact: true }).click();
+  const shown = page.getByRole('list', { name: 'Zmeny', exact: true }).locator(':scope > li');
+  await expect(shown).toContainText('Text na rube: nič → Pre Evu');
+  await expect(shown).toContainText('Fotoaparát: nič → Vzor');
+  await expect(shown).not.toContainText(/printSize|lake\.tif/);
+});
+
+test('a scan that was taken away is named by what it was, and one stored as nothing does no harm', async ({ page }) => {
+  const changes = [change('scans.s1.comment', 'Lake', 'River'), change('scans.s2.comment', 'Hill'), change('scans.s2.fileName', 'hill.tif'), change('scans.s3', null)];
+  await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', targets: ['photo:one'], changes, record: { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif' } } } }) }), role: 'editor' });
+  await openAll(page);
+  await expect(items(page)).toContainText('Comment (lake.tif): Lake → River');
+  await expect(items(page)).toContainText('Comment (hill.tif): Hill → nothing');
+  await expect(items(page)).toContainText('File: hill.tif → nothing');
+  await expect(items(page)).not.toContainText('s3');
 });
 
 test('a portrait replaced by a cropped one is one line', async ({ page }) => {

@@ -3,6 +3,7 @@ import { lazyView } from './LazyView';
 
 export const PeopleSettings = lazyView(async () => (await import('./PeopleSettings')).PeopleSettings, language => translations[language].people, () => null);
 export const HistoryList = lazyView(async () => (await import('./HistoryList')).HistoryList, language => translations[language].history, () => null);
+export const FileDetailsSection = lazyView(async () => (await import('./FileDetailsSection')).FileDetailsSection, language => translations[language].fileDetails, () => null);
 // Apart from lazyViews, whose pages use these themselves.
 const nothing = () => null;
 export const HistoryDialog = lazyView(async () => (await import('./HistoryList')).HistoryDialog, language => translations[language].history, nothing);

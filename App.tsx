@@ -18,6 +18,7 @@ import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, 
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
+import { fileTexts } from './utils/fileSource';
 import { loadFileDetails, prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
@@ -998,7 +999,7 @@ const App: React.FC = () => {
   const chosenMeanwhile = (what: 'filters' | 'edit') => setLinkTo(current => current && { ...current, chosen: { ...current.chosen, [what]: true } });
   const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUpload(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
-    texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
+    texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...fileTexts(photo), ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto, needsRescan: photo.needsRescan,
   })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);

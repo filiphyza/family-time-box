@@ -8,8 +8,16 @@ import { foldText } from './textSearch';
 export { FROM_FILE, shownScanId };
 /** What people can change; the file's own texts stay as they were. */
 export const EDITABLE = ['path', 'originalScan', 'printSize', 'back'] as const;
+export type EditableDetail = typeof EDITABLE[number];
 
 export const detailsOfShownScan = (photo: Photo): FileDetails | undefined => photo.fileDetails?.[shownScanId(photo)];
+/** The photo with what somebody entered for the scan that is shown. An empty text removes the field. */
+export const withDetail = (photo: Photo, field: EditableDetail, value: string): Photo => {
+  const details: FileDetails = { fileName: photo.fileName, ...detailsOfShownScan(photo), [field]: value };
+  if (!value.trim()) delete details[field];
+  if (field === 'printSize') delete details.printSizeCalculated;
+  return { ...photo, fileDetails: { ...photo.fileDetails, [shownScanId(photo)]: details } };
+};
 
 const printSizeOf = (one: number, other: number) => `${[one, other].sort((a, b) => a - b).map(side => String(side).replace('.', ',')).join(' × ')} cm`;
 const LONGEST_SIDE = 200;

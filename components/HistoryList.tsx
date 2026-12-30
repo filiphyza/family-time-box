@@ -3,6 +3,7 @@ import type { Language } from '../types';
 import { loadHistory, type HistoryFilter, type StoredHistoryEntry } from '../services/history';
 import { listMembers } from '../services/memberAdmin';
 import { details, EDITOR_HISTORY, OWNER_HISTORY, type HistoryChange, type HistoryKind } from '../utils/history';
+import { fileDetailsTranslations, formatTaken } from '../utils/fileDetailsTranslations';
 import { historyTranslations } from '../utils/historyTranslations';
 import { formatPartialDate } from '../utils/partialDates';
 import { personLabel } from '../utils/people';
@@ -15,6 +16,7 @@ import { translations } from '../utils/translations';
 import { ModalDialog } from './ModalDialog';
 
 interface Props { language: Language; targets: SuggestionTargets; owner: boolean; /** Only what is about this, as "photo:<id>". */ target?: string }
+type Scans = Record<string, Record<string, unknown> | null>;
 type Words = (typeof historyTranslations)['en'];
 
 const DATES = new Set(['dateOfPhoto', 'date', 'birthDate', 'deathDate']);
@@ -22,16 +24,28 @@ const PERSON_IDS = new Set(['parentIds', 'childIds', 'rootId', 'personId', 'pers
 const FILES = new Set(['originalUrl', 'originalRevision', 'restoredUrl', 'avatarCrop', 'avatarPhotoId']);
 /** Follow from another detail that is shown, or say nothing to a reader. */
 const HIDDEN = new Set(['id', 'originalRevision', 'mergedIds', 'personIds', 'pages.id', 'series.id', 'status', 'decidedBy', 'decidedAt', 'createdAt', 'by', 'byPersonId', 'kind', 'targetId', 'addedAt']);
+const FILE_HIDDEN = new Set(['commentSource', 'printSizeCalculated']);
 const PROVIDERS: Record<string, string> = { gemini: 'Gemini', claude: 'Claude', fal: 'FLUX' };
 
+const SCAN = /^scans\.([^.]+)(?:\.(.+))?$/;
+/** Which scan each field of a file record belongs to, by its file name; nothing when they are all of one scan. */
+const scanNamer = (fields: string[], fileName: (scan: string) => unknown) => {
+  const several = new Set(fields.flatMap(field => SCAN.exec(field)?.[1] ?? [])).size > 1;
+  return (field: string, label: string) => {
+    const [, scan, detail] = SCAN.exec(field) ?? [], file = several && detail !== 'fileName' && scan && fileName(scan);
+    return file ? `${label} (${file})` : label;
+  };
+};
+
 const describer = (language: Language, { directory, photos }: SuggestionTargets) => {
-  const h = historyTranslations[language];
+  const h = historyTranslations[language], fileFields: Record<string, string> = fileDetailsTranslations[language].fields;
   const person = (id: unknown) => { const found = directory.index.byId.get(String(id)); return found ? personLabel(found) : undefined; };
   const show = (field: string, value: unknown): string => {
     if (value === undefined || value === null || value === '' || Array.isArray(value) && !value.length) return h.nothing;
     if (Array.isArray(value)) return value.map(item => typeof item === 'object' && item ? String(item.name || person(item.personId) || item.fileName || item.id || '…') : show(field, item)).join(', ');
     if (typeof value === 'boolean') return value ? h.yes : h.no;
     if (field === 'uploadDate' && typeof value === 'number') return new Date(value).toLocaleDateString(language === 'sk' ? 'sk-SK' : 'en-GB');
+    if (field === 'taken') return formatTaken(String(value), language);
     if (DATES.has(field)) return formatPartialDate(String(value), language);
     if (PERSON_IDS.has(field)) return person(value) ?? String(value);
     if (field === 'notInSeries') return photos?.find(({ series }) => series?.id === value)?.series?.name ?? '…';
@@ -41,7 +55,9 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
   };
   /** "aiMetadata.location.value" is the AI's suggestion of a place; its reasons are not listed. Null: not shown. */
   const name = (stored: string): { field: string; label: string } | null => {
-    const path = stored.replace(/^scans\.[^.]+\./, ''), parts = path.split('.'), last = parts.at(-1)!; // which scan it is, its id would not say
+    const [ofScan, , detail] = SCAN.exec(stored) ?? [];
+    if (ofScan) return !detail || FILE_HIDDEN.has(detail) ? null : { field: detail, label: fileFields[detail] ?? detail };
+    const path = stored, parts = path.split('.'), last = parts.at(-1)!;
     if (HIDDEN.has(path) || HIDDEN.has(last) && parts.length > 1) return null;
     if (parts[0] === 'restoredFrame') return null; // comes with the restored image
     if (parts.includes('keys')) return { field: 'key', label: h.key.replace('{name}', PROVIDERS[last] ?? last) };
@@ -69,11 +85,12 @@ const Line: React.FC<{ label: string; text: string; showAll: string }> = ({ labe
 /** All details of what is gone, or of how something was at the start. */
 const Record_: React.FC<{ kind: HistoryKind; record: Record<string, unknown>; words: Describer }> = ({ kind, record, words: { h, name, show } }) => {
   // All that a file record says is inside its scans.
-  const fields = kind !== 'file' ? Object.entries(record)
-    : Object.entries((record.scans ?? {}) as Record<string, Record<string, unknown>>).flatMap(([id, scan]) => [...details(scan)].map(([field, value]) => [`scans.${id}.${field}`, value] as const));
+  const fields: (readonly [string, unknown])[] = kind !== 'file' ? Object.entries(record)
+    : Object.entries((record.scans ?? {}) as Scans).flatMap(([id, scan]) => [...details(scan ?? {})].map(([field, value]) => [`scans.${id}.${field}`, value] as const));
+  const withScan = scanNamer(fields.map(([field]) => field), scan => (record.scans as Scans)[scan]?.fileName);
   const lines = fields.flatMap(([field, value]) => {
     const found = name(field), empty = value === undefined || value === null || value === '' || typeof value === 'object' && !Object.keys(value as object).length;
-    return !found || empty || FILES.has(field) || typeof value === 'object' && !Array.isArray(value) ? [] : [{ key: field, label: found.label, text: show(found.field, value) }];
+    return !found || empty || FILES.has(field) || typeof value === 'object' && !Array.isArray(value) ? [] : [{ key: field, label: withScan(field, found.label), text: show(found.field, value) }];
   });
   return lines.length ? <details><summary className="cursor-pointer text-ink-soft underline">{h.details}</summary><div className="space-y-1 pt-1">{lines.map(({ key, ...line }) => <Line key={key} {...line} showAll={h.showAll} />)}</div></details> : null;
 };
@@ -89,10 +106,13 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
     return `${h.kinds[of]}${exists ? `: ${title}` : known ? `: ${familySuggestionTranslations[language].gone}` : ''}`;
   };
   const title = !suggestion ? h.actions[action] : action === 'deleted' ? h.takenBack : (record.status === 'confirmed' || record.status === 'dismissed' ? h.decided[record.status] : h.suggested).replace('{by}', suggestedBy).replace('{who}', who);
+  // A scan that is gone has its name only among the changes.
+  const withScan = scanNamer(changes.map(({ field }) => field), scan => { const named = changes.find(({ field }) => field === `scans.${scan}.fileName`); return (record.scans as Scans)?.[scan]?.fileName ?? named?.after ?? named?.before; });
+  const shownLine = (change: HistoryChange) => { const found = line(change); return found && { ...found, label: withScan(change.field, found.label) }; };
   const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
-    : changes.flatMap((change, index) => { const shown = line(change);
+    : changes.flatMap((change, index) => { const shown = shownLine(change);
       // Lines with one name are one thing, as the two of a portrait; under "scans." they may be two scans.
-      const told = () => changes.slice(0, index).some(other => { const same = line(other); return same?.label === shown!.label && (!change.field.startsWith('scans.') || same.text === shown!.text); });
+      const told = () => changes.slice(0, index).some(other => { const same = shownLine(other); return same?.label === shown!.label && (!change.field.startsWith('scans.') || same.text === shown!.text); });
       return shown && !told() ? [shown] : []; });
   return <li className="space-y-1 py-3 text-sm text-ink">
     <p className="text-xs text-ink-soft"><time dateTime={new Date(at).toISOString()}>{time}</time>{!suggestion && <> · <span className="font-semibold text-ink">{who}</span></>}{via === 'claude' && ` · ${h.withClaude}`}{late && ` · ${h.late}`}</p>

@@ -25,6 +25,7 @@ import { JobsButton, type PhotoSimilarityJob } from './JobsButton';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
 import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoFaceTag, removePhotoPerson, resolveFaceTag, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
+import { withDetail, type EditableDetail } from '../utils/fileDetails';
 import { FROM_FILE } from '../utils/fileSource';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { PhotoAnalysis } from '../services/captionPrompt';
@@ -37,6 +38,7 @@ import { SeparateShots } from './SeparateShots';
 import { ScanProgress, ScanQuestionDialog, ScansSection } from './ScansSection';
 import { useScanChange, type ScanChanges } from '../hooks/useScanChange';
 import { DownloadLink } from './DownloadLink';
+import { FileDetailsSection } from './lazyDialogs';
 import { AiSuggestionBadge, aiPersonTag, isAiMetadata, hasAiSuggestions, suggestedOnlyBy } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
@@ -372,6 +374,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     onUpdate(updated, typing);
   };
 
+  const updateDetail = (field: EditableDetail, value: string) => {
+    const current = getCurrentPhoto(photo.id);
+    if (current && current.originalUrl === photo.originalUrl) onUpdate(withDetail(current, field, value));
+  };
+
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
     const current = getCurrentPhoto(photo.id);
     if (current && current.originalUrl === photo.originalUrl) onUpdate({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } });
@@ -702,6 +709,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 />
                 <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>
             </div>
+
+            <FileDetailsSection photo={photo} language={language} onChange={updateDetail} onAddPerson={name => addPerson({ name })} />
             </EditorSection>
 
             {/* Recognition runs by itself; its details stay out of the way until asked for. */}
