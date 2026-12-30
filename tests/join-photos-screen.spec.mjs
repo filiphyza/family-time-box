@@ -331,6 +331,16 @@ test.describe('joining', () => {
   });
 });
 
+test('file texts that wait to be used go along to the kept photo', async ({ page }) => {
+  await start(page, { prints: [['a', 'b']] });
+  const waiting = () => page.evaluate(async () => { const { keptTexts } = await import('/utils/keptTexts.ts'); return ['a', 'b'].map(id => keptTexts(id).map(({ value }) => value).sort()); });
+  await page.evaluate(async () => { const { keepText } = await import('/utils/keptTexts.ts'); for (const id of ['a', 'b']) keepText(id, { scanId: `${id}-gone`, field: 'back', value: `Text ${id}` }); });
+  await join(page);
+  await expect.poll(async () => (await waiting()).sort()).toEqual([[], ['Text a', 'Text b']]);
+  const [left] = await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadPhotos()).map(({ id }) => id));
+  expect((await waiting())[left === 'a' ? 0 : 1]).toHaveLength(2);
+});
+
 test('a relative’s suggestion and a portrait of the removed photo belong to the kept one', async ({ page }) => {
   const tree = structuredClone(TREE);
   tree.people[0].avatarPhotoId = 'old';

@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronDown, FileText } from 'lucide-react';
 import type { Language, Photo } from '../types';
 import { storageService } from '../services/storageService';
@@ -48,6 +49,10 @@ const DetailField: React.FC<{ field: EditableDetail; label: string; value: strin
   </Row>;
 };
 
+/** Adds a kept text to the present one, unless that has it: from an earlier press whose save failed, or entered by hand. */
+const joinedText = (present: string, { value, using }: KeptText) =>
+  using !== undefined && present.includes(value) || `\n${present}\n`.includes(`\n${value}\n`) ? present : value.startsWith(`${present}\n`) ? value : `${present}\n${value}`;
+
 interface Props {
   photo: Photo;
   language: Language;
@@ -69,10 +74,13 @@ export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange,
     leftBehind.current = undefined;
     ((items.current?.children[index] as HTMLElement | undefined) ?? toggle.current)?.focus();
   });
+  const latest = useRef(details);
+  latest.current = details;
   const use = async (item: KeptText) => {
-    const present = details?.[item.field] ?? '';
-    // Pressed again after a save that failed: the field has it already.
-    const next = present === item.using ? present : item.field === 'back' && present.trim() ? `${present}\n${item.value}` : item.value;
+    flushSync(saveTyped);
+    const present = latest.current?.[item.field] ?? '';
+    if (item.field !== 'back' && present && present !== item.value && present !== details?.[item.field]) return; // typed just now: both texts are shown first
+    const next = item.field === 'back' && present.trim() ? joinedText(present, item) : item.value;
     item.using = next;
     if (await onChange(scanId, item.field, next)) drop(item);
   };
@@ -93,7 +101,7 @@ export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange,
   return <div className="space-y-3">
     {kept.length > 0 && <div role="alert"><ul ref={items} aria-label={f.kept} className="space-y-3">{kept.map((item, index) => {
       const present = details?.[item.field], replace = item.field !== 'back' && Boolean(present) && present !== item.value;
-      return <li key={`${item.scanId} ${item.field} ${item.value}`} tabIndex={-1} aria-labelledby={`${panelId}-kept-${index}`}
+      return <li key={item.id} tabIndex={-1} aria-labelledby={`${panelId}-kept-${index}`}
         onKeyDown={event => { if (event.key !== 'Escape' || event.target !== event.currentTarget) return; event.preventDefault(); toggle.current?.focus(); }} // meant for the field that went away: the photo stays open
         className="space-y-2 rounded-lg border border-red-700 bg-red-950/50 p-3 text-sm">
         <div id={`${panelId}-kept-${index}`} className="space-y-2">

@@ -18,7 +18,7 @@ import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, 
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
-import { fileTexts, withoutGoneDetails } from './utils/fileSource';
+import { detailsOfGoneScan, fileTexts, withoutGoneDetails } from './utils/fileSource';
 import { loadFileDetails, prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
@@ -886,13 +886,13 @@ const App: React.FC = () => {
         const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
         if (version !== loadVersion.current) return;
         showSaved(kept, photo);
-        takeOffPage(removed.id);
+        takeOffPage(removed.id, kept.id);
       });
     } catch (error) {
       if (version !== loadVersion.current) throw error;
       const there = await checkPair({ first: kept, second: removed });
       // It was finished after all: only the answer did not arrive, or another device did it.
-      if (there[0] && !there[1] && getCurrentPhoto(kept.id)?.mergedIds?.includes(removed.id)) return takeOffPage(removed.id);
+      if (there[0] && !there[1] && getCurrentPhoto(kept.id)?.mergedIds?.includes(removed.id)) return takeOffPage(removed.id, kept.id);
       throw error;
     }
   });
@@ -952,8 +952,8 @@ const App: React.FC = () => {
     if (loadedArchive.current === archive) showChanges(new Map([[source.id, changes]]));
   };
 
-  /** The archive does not have it any more. */
-  const takeOffPage = (id: string) => {
+  /** The archive does not have it any more. `joinedId`: the photo that has its scans now. */
+  const takeOffPage = (id: string, joinedId?: string) => {
     const removed = photosRef.current.find(photo => photo.id === id);
     deletedPhotoIds.current.add(id);
     photoSaveVersions.current.delete(id);
@@ -964,6 +964,7 @@ const App: React.FC = () => {
     setFreshIds(current => current.has(id) ? new Set([...current].filter(item => item !== id)) : current);
     setSelectedPhoto(current => current?.id === id ? null : current);
     revokePictures(removed);
+    void loadKeptTexts().then(texts => texts.moveTexts(id, joinedId), () => {}); // when it was never loaded, there are none
   };
   const handlePhotoDelete = async (id: string) => {
     const archiveVersion = loadVersion.current;
@@ -1110,13 +1111,16 @@ const App: React.FC = () => {
   const refreshPhoto = async (id: string) => {
     const version = loadVersion.current;
     try {
-      const latest = await storageService.refreshPhoto(id);
-      if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
+      const here = () => version === loadVersion.current && getCurrentPhoto(id);
+      let latest = await storageService.refreshPhoto(id), kept: Awaited<ReturnType<typeof loadKeptTexts>> | undefined, shown = here();
+      if (latest && shown && detailsOfGoneScan(latest, photoChanges(committedPhotos.current.get(id) || shown, shown))) {
+        // Loaded before anything is taken out of the photo: a text that cannot be kept stays there. Read again, as loading takes time.
+        kept = await loadKeptTexts();
+        latest = await storageService.refreshPhoto(id);
+      }
+      if (!here()) return true;
       if (!latest) return false;
-      // Loaded before anything is taken out of the photo: a text that cannot be kept stays there.
-      const kept = withoutGoneDetails(latest, getCurrentPhoto(id)!) !== getCurrentPhoto(id) && await loadKeptTexts();
       if (kept) saveTyped(); // all of a text that is still being typed
-      if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
       const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
       if (kept) kept.keepGoneTexts(latest, base, getCurrentPhoto(id)!);
       committedPhotos.current.set(id, latest);

@@ -251,12 +251,15 @@ test('search finds the texts of all scans that the photo has', async ({ page }) 
   await expect.poll(shown).toEqual([]);
 });
 
-/** Opens a photo with two scans, types a text for its back, and lets the page find out what `change` did to the photo meanwhile. `meanwhile`: before it does. */
-const typeDuring = async (page, change, meanwhile = async () => {}) => {
+const openTwoScans = async page => {
   await page.goto('/');
   const [whole, part, other] = [await paintPhoto(page, { seed: 5 }), await paintPhoto(page, { seed: 5, size: 700, part: PART }), await paintPhoto(page, { seed: 9 })];
   await savePainted(page, [{ id: 'one', fileName: 'one.png', originalUrl: whole.url, uploadDate: 1, description: 'one', otherScans: [{ id: 'scan-2', originalUrl: part.url, fileName: 'two.png', width: 700, height: 415 }] }, { id: 'two', fileName: 'other.png', originalUrl: other.url, uploadDate: 1, description: 'two' }], {});
   await page.goto('/?page=photos&edit');
+};
+/** Types a text for the back of a photo with two scans, and lets the page find out what `change` did to the photo meanwhile. `meanwhile`: before it does. */
+const typeDuring = async (page, change, meanwhile = async () => {}) => {
+  await openTwoScans(page);
   await page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts'), refresh = storageService.refreshPhoto;
     const wait = new Promise(resolve => { window.answer = resolve; });
@@ -474,6 +477,128 @@ test('an edit that was refused together with a kept text is still reported, and 
   await expect(editor(page)).not.toContainText('Changes could not be saved');
 });
 
+test('closing or reloading the page asks while a kept text is there', async ({ page }) => {
+  await typeDuring(page, 'turn');
+  await expect(kept(page)).toHaveCount(1);
+  const asked = [];
+  page.on('dialog', dialog => { asked.push(dialog.type()); void dialog.accept(); });
+  await page.reload();
+  expect(asked).toEqual(['beforeunload']);
+});
+
+test('deleting the photo ends the question before a reload', async ({ page }) => {
+  await typeDuring(page, 'turn');
+  await expect(kept(page)).toHaveCount(1);
+  page.on('dialog', dialog => dialog.accept());
+  await editor(page).getByRole('button', { name: 'Delete photo', exact: true }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(() => asksBeforeReload(page)).toBe(false);
+});
+
+test('a text typed before a refused "Use here" is kept together with it', async ({ page }) => {
+  await typeDuring(page, 'turn');
+  await expect(kept(page)).toHaveCount(1);
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), { savePhoto } = storageService;
+    storageService.savePhoto = async () => { throw new Error('Test failure'); };
+    window.turnThenSave = () => {
+      storageService.savePhoto = async (...args) => {
+        storageService.savePhoto = savePhoto;
+        // As another device does it: this page does not know.
+        await storageService.adapter.saveResult('one', {}, stored => ({ ...stored, originalRevision: 'turned-again' }), true);
+        return savePhoto.apply(storageService, args);
+      };
+    };
+  });
+  await back(page).fill('Nové');
+  await back(page).blur(); // not saved: offline
+  await expect(editor(page)).toContainText('Changes could not be saved');
+  await page.evaluate(() => window.turnThenSave());
+  await press(kept(page), 'Use here');
+  await expect(kept(page)).toHaveCount(1);
+  await expect(kept(page)).toContainText('Nové');
+  await expect(kept(page).getByRole('button', { name: 'Use here', exact: true })).toBeFocused();
+  await expect(kept(page)).toContainText('Pre Evu');
+  await expect(back(page)).toHaveValue('');
+  await press(kept(page), 'Use here');
+  await expect.poll(() => shownDetails(page)).toEqual({ back: 'Nové\nPre Evu' });
+  await expect(kept(page)).toHaveCount(0);
+});
+
+test('failed kept texts that are used again are not added twice', async ({ page }) => {
+  await typeDuring(page, 'turn');
+  await page.evaluate(async scanId => {
+    const { keepText } = await import('/utils/keptTexts.ts'), { storageService } = await import('/services/storageService.ts'), { savePhoto } = storageService;
+    keepText('one', { scanId, field: 'back', value: 'Od Jána' });
+    storageService.savePhoto = async () => { throw new Error('Test failure'); };
+    window.repair = () => { storageService.savePhoto = savePhoto; };
+  }, SCAN);
+  await expect(kept(page)).toHaveCount(2);
+  const [first, second] = ['Pre Evu', 'Od Jána'].map(hasText => kept(page).filter({ hasText }));
+  await press(first, 'Use here');
+  await expect(back(page)).toHaveValue('Pre Evu');
+  await press(second, 'Use here');
+  await expect(back(page)).toHaveValue('Pre Evu\nOd Jána');
+  await page.evaluate(() => window.repair());
+  await press(first, 'Use here');
+  await expect(kept(page)).toHaveCount(1);
+  await press(second, 'Use here');
+  await expect(kept(page)).toHaveCount(0);
+  await expect.poll(() => shownDetails(page)).toEqual({ back: 'Pre Evu\nOd Jána' });
+});
+
+test('"Use here" counts a text that is still being typed', async ({ page }) => {
+  await typeDuring(page, 'turn', () => box(page, 'Original scan').fill('img200'));
+  await expect(kept(page)).toHaveCount(2);
+  const pressAtOnce = item => item.getByRole('button', { name: 'Use here', exact: true }).evaluate(button => button.click()); // the field keeps the focus
+  await back(page).fill('Album');
+  await pressAtOnce(kept(page).filter({ hasText: 'Pre Evu' }));
+  await expect.poll(async () => (await shownDetails(page))?.back).toBe('Album\nPre Evu');
+  await box(page, 'Original scan').fill('img300');
+  const item = kept(page).filter({ hasText: 'img200' });
+  await pressAtOnce(item);
+  await expect(item.getByRole('button', { name: 'Replace', exact: true })).toBeVisible();
+  await expect.poll(async () => (await shownDetails(page)).originalScan).toBe('img300');
+});
+
+for (const [name, action, check] of [
+  ['showing another scan', page => page.getByRole('button', { name: /^Show this one/ }).click(), async (page, scanId) => {
+    await expect(row(page, 'File')).toHaveText('two.png');
+    expect((await stored(page)).fileDetails[scanId]).toEqual({ back: 'Pre Evu' });
+  }],
+  ['separating a scan', page => page.getByRole('button', { name: /^Make it a photo of its own/ }).click(), async (page, scanId) => {
+    await expect(page.getByRole('button', { name: /^Make it a photo of its own/ })).toHaveCount(0);
+    expect((await stored(page)).fileDetails[scanId]).toEqual({ back: 'Pre Evu' });
+  }],
+  ['deleting a scan', page => page.getByRole('button', { name: /^Delete this scan/ }).click(), async (page, scanId) => {
+    await expect(page.getByRole('button', { name: /^Delete this scan/ })).toHaveCount(0);
+    expect((await stored(page)).fileDetails[scanId]).toEqual({ back: 'Pre Evu' });
+  }],
+]) test(`${name} saves a text first whose save had failed, or does not start`, async ({ page }) => {
+  await openTwoScans(page);
+  await page.getByRole('img', { name: 'one', exact: true }).first().click();
+  await fold(page).click();
+  const before = await stored(page), scanId = before.originalRevision ?? SCAN;
+  page.on('dialog', dialog => dialog.accept());
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto } = adapter;
+    adapter.savePhoto = async () => { throw new Error('Test failure'); };
+    window.online = () => { adapter.savePhoto = savePhoto; };
+  });
+  await back(page).fill('Pre Evu');
+  await back(page).blur();
+  await expect(editor(page)).toContainText('Changes could not be saved');
+  const alerts = editor(page).getByRole('alert'), count = await alerts.count();
+  await action(page);
+  await expect(alerts).toHaveCount(count + 1); // the action says that it failed
+  expect((await stored(page)).otherScans).toEqual(before.otherScans);
+  await expect(back(page)).toHaveValue('Pre Evu');
+  await page.evaluate(() => window.online());
+  await action(page);
+  await check(page, scanId);
+  await expect(editor(page)).not.toContainText('Changes could not be saved');
+});
+
 test('Slovak: the message, the field and the buttons', async ({ page }) => {
   await seed(page, { back: 'Album', path: 'a/b.tif' }, { language: 'sk' });
   await page.evaluate(async scanId => {
@@ -657,6 +782,40 @@ test.describe('in the cloud', () => {
     await box(page, 'Path on disk').blur();
     await expect.poll(() => records.photoFiles.one.scans[SCAN]).toEqual({ ...FULL, back: 'Pre Annu', path: 'c/b.tif' });
     await expect(failed).toBeHidden();
+  });
+
+  for (const leaving of ['signing out', 'choosing another storage']) test(`${leaving} asks, and nobody else finds the kept text`, async ({ page }) => {
+    await openCloudApp(page, { role: 'editor', data: data() });
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).waitFor();
+    await page.evaluate(async scanId => (await import('/utils/keptTexts.ts')).keepText('one', { scanId, field: 'back', value: 'Pre Annu' }), SCAN);
+    await expect(kept(page)).toHaveCount(1);
+    await editor(page).getByRole('button', { name: 'Close', exact: true }).click();
+    const asked = [];
+    page.on('dialog', dialog => { asked.push(dialog.message()); void dialog.accept(); });
+    const loaded = page.waitForEvent('load');
+    if (leaving === 'signing out') await page.getByRole('button', { name: /^Sign out/ }).click();
+    else {
+      const settings = page.getByRole('dialog');
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await settings.getByRole('button', { name: 'Data Storage', exact: true }).click();
+      await settings.getByText('Browser Storage (IndexedDB)', { exact: true }).click();
+      await settings.getByRole('button', { name: 'Save', exact: false }).click();
+    }
+    await loaded;
+    expect(asked).toEqual([expect.stringContaining('Not everything is saved yet')]);
+    if (leaving === 'signing out') {
+      await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+      await page.evaluate(async () => {
+        const { firebaseAppFor } = await import('/services/firebaseApp.ts'), { storageService } = await import('/services/storageService.ts');
+        const auth = await import((await (await fetch('/services/firebaseApp.ts')).text()).match(/"([^"]*firebase_auth[^"]*)"/)[1]);
+        await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), 'peter');
+      });
+      await page.reload();
+      await page.getByRole('link', { name: /Garden/ }).first().click();
+      await fold(page).waitFor();
+    }
+    expect(await page.evaluate(async () => (await import('/utils/keptTexts.ts')).keptTexts('one'))).toEqual([]);
   });
 
   test('a relative has neither the section nor a hit', async ({ page }) => {

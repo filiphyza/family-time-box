@@ -43,8 +43,16 @@ const readStored = async (adapter: StorageAdapter, id: string): Promise<Photo | 
 };
 /** The photo on screen as it is now, with addresses the page can show; null when it is gone. */
 const loadLatest = ({ adapter, photos }: OpenArchive, shown: Photo): Promise<Photo | null> => adapter.loadPhoto(photos().find(({ id }) => id === shown.id) ?? shown);
-/** The photo that is on screen, as the page and as the archive have it; fails when it is not that any more. */
+/** What the page changed in the photo since it was last stored: typed just now, or a save that failed. */
+const pendingChanges = (known: Photo, shown: Photo) => photoChanges(withoutIndexes(known) as Photo, withoutIndexes(shown) as Photo).filter(({ path }) => !NOT_COMPARED.has(path[0]));
+/** The photo that is on screen, as the page and as the archive have it; fails when it is not that any more. What is not saved yet is saved first. */
 const readShown = async (open: OpenArchive, shown: Photo): Promise<{ latest: Photo; stored: Photo }> => {
+  const known = open.photos().find(({ id }) => id === shown.id), pending = known ? pendingChanges(known, shown) : [];
+  const before = pending.length ? await loadLatest(open, shown) : null;
+  if (before && shownScanId(before) === shownScanId(shown)) {
+    const edited = applyPhotoChanges(before, pending);
+    if (photoChanges(before, edited).length) await open.adapter.savePhoto(edited, false, before);
+  }
   // In this order: whatever is saved in between, one of the two comparisons finds it.
   const stored = await readStored(open.adapter, shown.id), latest = await loadLatest(open, shown);
   if (!stored || !latest || !samePhoto(latest, shown)) throw new PhotoChangedElsewhere();
@@ -329,7 +337,7 @@ export const rotatePhoto = (turn: ScanTurn, photo: Photo, known: Photo, turns: Q
   };
   const takes = await takesDetails(adapter, photo.id);
   let shown = await read();
-  const edited = applyPhotoChanges(shown.latest, photoChanges(withoutIndexes(known) as Photo, withoutIndexes(photo) as Photo).filter(({ path }) => !NOT_COMPARED.has(path[0])));
+  const edited = applyPhotoChanges(shown.latest, pendingChanges(known, photo));
   if (photoChanges(shown.latest, edited).length) { await adapter.savePhoto(edited, false, shown.latest); shown = await read(); }
   const [original, restored] = await Promise.all([photo.originalUrl, photo.restoredUrl].map(url => url && rotatePicture(url, turns)));
   const copy = await adapter.storeScan(photo.id, { originalUrl: original!, ...(restored ? { restoredUrl: restored } : {}) }), pages = new Map<string, string>();

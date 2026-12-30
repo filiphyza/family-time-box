@@ -1,33 +1,42 @@
 import type { Photo } from '../types';
 import { detailsOfShownScan, EDITABLE, type EditableDetail } from './fileDetails';
 import { hasScan } from './fileSource';
-import { holdInput } from './unsavedWork';
+import { holdUnsent } from './unsavedWork';
 
 /** `using`: what the field got from it. It stays in the list until that is saved. */
-export interface KeptText { scanId: string; field: EditableDetail; value: string; using?: string }
+export interface KeptText { id: number; scanId: string; field: EditableDetail; value: string; using?: string }
 
 /**
  * Texts typed about a scan that somebody else replaced meanwhile, by photo. They stay while the page is open, until
- * the person uses or discards them; a reload asks first.
+ * the person uses or discards them. Closing the page, signing out and opening another archive ask first.
  */
 const kept = new Map<string, readonly KeptText[]>();
 const NONE: readonly KeptText[] = [];
 const listeners = new Set<() => void>();
+let lastId = 0;
 let release: (() => void) | undefined;
 
 export const keptTexts = (photoId: string): readonly KeptText[] => kept.get(photoId) ?? NONE;
 export const onKeptTexts = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const put = (photoId: string, texts: readonly KeptText[]) => {
   if (texts.length) kept.set(photoId, texts); else kept.delete(photoId);
-  if (kept.size) release ??= holdInput(); else { release?.(); release = undefined; }
+  if (kept.size) release ??= holdUnsent(); else { release?.(); release = undefined; }
   listeners.forEach(listener => listener());
 };
 
-export const keepText = (photoId: string, text: KeptText) => {
-  const texts = keptTexts(photoId);
-  if (text.value.trim() && !texts.some(({ field, value, using }) => field === text.field && (value === text.value || using === text.value))) put(photoId, [...texts, text]);
+export const keepText = (photoId: string, text: Pick<KeptText, 'scanId' | 'field' | 'value'>) => {
+  const texts = keptTexts(photoId), same = (item: KeptText) => item.field === text.field && item.value === text.value;
+  if (!text.value.trim() || texts.some(same)) return;
+  // Refused again: this has the kept text, and what else was in the field.
+  const used = texts.findIndex(({ field, using }) => field === text.field && using === text.value);
+  put(photoId, used < 0 ? [...texts, { ...text, id: ++lastId }] : texts.map((item, index) => index === used ? { ...text, id: item.id } : item));
 };
 export const dropText = (photoId: string, text: KeptText) => put(photoId, keptTexts(photoId).filter(item => item !== text));
+/** The photo is gone. `toId`: the one that it was joined with. */
+export const moveTexts = (fromId: string, toId?: string) => {
+  if (toId) for (const { scanId, field, value } of keptTexts(fromId)) keepText(toId, { scanId, field, value });
+  put(fromId, NONE);
+};
 
 /** Keeps what `photo` says about scans that `latest` does not have any more, except what is saved already. */
 export const keepGoneTexts = (latest: Photo, saved: Photo, photo: Photo) => {
