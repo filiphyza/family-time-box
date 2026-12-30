@@ -1,3 +1,4 @@
+import { MISSING_DETAILS } from './archiveFilters';
 import type { FilterIds } from './filterIds';
 
 export type SettingsTab = 'general' | 'people' | 'history' | 'storage';
@@ -37,17 +38,17 @@ export const parseRoute = (search: string): Route | null => {
   const named = oneOf(PAGES, params.get('page')), settings = oneOf(TABS, params.get('settings'));
   const year = (name: string) => YEAR.test(params.get(name) || '') ? params.get(name)! : '';
   const filters: FilterIds = { q: params.get('q') || '', people: list('people'), places: list('places'), from: year('from'), to: year('to') };
-  const rescan = params.has('rescan'); // of photos only
+  const rescan = params.has('rescan'), missing = MISSING_DETAILS.filter(detail => list('missing').includes(detail)); // of photos only
   const filtered = Boolean(filters.q || filters.people.length || filters.places.length || filters.from || filters.to);
   const uploaded = id('uploaded'), duplicates = params.has('duplicates');
-  if (!named && !photo && !series && !document && !person && !settings && !filtered && !rescan && !uploaded && !duplicates) return null;
+  if (!named && !photo && !series && !document && !person && !settings && !filtered && !rescan && !missing.length && !uploaded && !duplicates) return null;
 
   const page = photo || series ? 'photos' : document ? 'documents' : person ? 'tree' : named || 'photos';
   const route: Route = { page };
   if (settings) route.settings = settings;
   if (filtered && (page === 'photos' || page === 'documents')) route.filters = filters;
   if (page === 'photos') {
-    if (rescan) route.filters = { ...filters, rescan };
+    if (rescan || missing.length) route.filters = { ...filters, ...(rescan ? { rescan } : {}), ...(missing.length ? { missing } : {}) };
     if (uploaded) route.uploaded = uploaded;
     if (series) route.series = series;
     if (photo) { route.photo = photo; route.mode = params.has('play') ? 'play' : params.has('review') ? 'review' : undefined; }
@@ -80,7 +81,7 @@ export const formatRoute = (route: Route): string => {
   if (duplicates) parts.push('duplicates');
   if (page === 'tree') put('chart', chart);
   if (page === 'photos') put('uploaded', uploaded);
-  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); if (filters.rescan) parts.push('rescan'); }
+  if (filters) { put('q', filters.q); put('people', filters.people.join(',')); put('places', filters.places.join(',')); put('from', filters.from); put('to', filters.to); put('missing', filters.missing?.join(',')); if (filters.rescan) parts.push('rescan'); }
   put('settings', settings);
   return `?${parts.join('&')}`;
 };

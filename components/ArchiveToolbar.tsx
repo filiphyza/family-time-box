@@ -5,6 +5,7 @@ import { translations } from '../utils/translations';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import { TOUCH_QUERY } from '../hooks/useMediaQuery';
 import { emptyFilters, hasFilters } from '../utils/archiveFilters';
+import { MissingFilter } from './MissingFilter';
 import { MultiFilter } from './MultiFilter';
 
 interface ArchiveToolbarProps {
@@ -21,12 +22,13 @@ interface ArchiveToolbarProps {
   /** Missing for someone who may only look. */
   onAdd?: () => void;
   rescanFilter?: boolean; // whether to offer the photos whose scan is to be made again
+  missingFilter?: boolean; // whether to offer the photos without a date, place or person
   sortControl?: React.ReactNode; // shown after the filters
   action?: React.ReactNode; // before the edit mode switch
 }
 
 /** Toolbar (Rieky v2) of the photo and document pages: thin, sticky under the header. */
-export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, rescanFilter, sortControl, action }) => {
+export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFiltersChange, directory, familyGroups, locations, language, isEditing, onEditingChange, searchPlaceholder, addLabel, onAdd, rescanFilter, missingFilter, sortControl, action }) => {
   const t = translations[language];
   const searchInput = useRef<HTMLInputElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -38,7 +40,7 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
     return [...missing.map(key => ({ value: key, label: key.replace(/^\w+:/, '') })), ...options];
   }, [directory, filters.people]);
   const locationOptions = useMemo(() => locations.map(place => ({ value: place, label: place })), [locations]);
-  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0) + (filters.rescan ? 1 : 0);
+  const activeFilterCount = filters.people.length + filters.locations.length + (filters.startDate || filters.endDate ? 1 : 0) + (filters.rescan ? 1 : 0) + (filters.missing?.length || 0);
   const reset = () => {
     onFiltersChange(emptyFilters);
     // The button goes away; the focus stays in the toolbar, without opening a phone's keyboard.
@@ -52,15 +54,16 @@ export const ArchiveToolbar: React.FC<ArchiveToolbarProps> = ({ filters, onFilte
       <MultiFilter label={t.allPlaces} icon={MapPin} options={locationOptions} selected={filters.locations}
         onChange={locations => set({ locations })} clearLabel={t.clearSelection} emptyLabel={t.noneYet}
         searchLabel={t.searchInList} noMatchesLabel={t.noMatches} />
-      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5">
+      <div role="group" aria-label={t.yearRange} className="flex items-center gap-1.5 lg:gap-1">
         {(['startDate', 'endDate'] as const).map((field, index) => <React.Fragment key={field}>
           {index === 1 && <span aria-hidden="true" className="text-ink-soft">–</span>}
           <input type="number" inputMode="numeric" min={1800} max={2100} step={1}
-            aria-label={field === 'startDate' ? t.yearFrom : t.yearTo} placeholder={field === 'startDate' ? t.yearFrom : t.yearTo}
+            aria-label={field === 'startDate' ? t.yearFrom : t.yearTo} title={field === 'startDate' ? t.yearFrom : t.yearTo} placeholder={field === 'startDate' ? t.yearFromShort : t.yearToShort}
             value={filters[field]} onChange={event => set({ [field]: event.target.value.slice(0, 4) })}
-            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[92px] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+            className="h-10 w-full min-w-0 rounded border border-edge bg-paper px-2.5 text-sm tabular-nums text-ink [appearance:textfield] placeholder:text-ink-soft focus:border-oxblood focus:outline-none lg:h-9 lg:w-[72px] lg:px-1.5 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
         </React.Fragment>)}
       </div>
+      {missingFilter && <MissingFilter selected={filters.missing || []} onChange={missing => set({ missing })} language={language} />}
       {rescanFilter && <button type="button" aria-pressed={Boolean(filters.rescan)} aria-label={t.needsRescan} title={t.needsRescan} onClick={() => set({ rescan: !filters.rescan })}
         className={`flex h-10 shrink-0 items-center gap-2 rounded border px-3 text-sm lg:h-9 lg:px-2 ${filters.rescan ? 'border-oxblood bg-oxblood font-semibold text-on-oxblood' : 'border-edge bg-paper text-ink hover:border-ink-soft'}`}>
         <ScanLine size={16} strokeWidth={1.5} aria-hidden="true" /><span className="lg:hidden">{t.needsRescan}</span>

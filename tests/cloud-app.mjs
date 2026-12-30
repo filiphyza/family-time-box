@@ -18,6 +18,7 @@ export const archive = (extra = {}) => ({ [PROJECT]: {
 /** Lets the page keep the tests' settings, signs `user` in with the real client and opens the app. `role`, `personId`: see serveFirestore. */
 export const openCloudApp = async (page, { user = 'anna', data = archive(), language = 'en', settings = {}, waitFor = true, ...options } = {}) => {
   const server = await serveFirestore(page.context(), data, { writes: true, ...options });
+  server.deniedLists.push('photoIndexes'); // the page below could keep them on this device before the test begins
   await page.goto('/');
   await page.evaluate(async ({ user, project, language, settings }) => {
     const { storageService } = await import('/services/storageService.ts');
@@ -27,6 +28,7 @@ export const openCloudApp = async (page, { user = 'anna', data = archive(), lang
     if (user) await auth.signInWithCustomToken(auth.getAuth(firebaseAppFor(storageService.cloudConfig())), user);
   }, { user, project: PROJECT, language, settings });
   await page.goto('about:blank'); // the page above was still loading as its own owner, and may ask the archive for more
+  server.deniedLists.length = 0;
   server.sent.length = 0;
   await page.goto('/');
   if (waitFor) await page.locator('.rk-gallery img').first().waitFor();
