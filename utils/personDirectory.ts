@@ -85,7 +85,7 @@ export const removePhotoPerson = <T extends TaggedPhoto>(photo: T, key: string, 
     people: namesakes ? photo.people : (photo.people || []).filter(name => personNameKey(name) !== sameName),
     faceTags: (photo.faceTags || []).filter(tag => resolveFaceTag(tag, photo, index).key !== key && (namesakes || personNameKey(tag.name) !== sameName)) };
   if (photo.personIds && person.personId) next.personIds = photo.personIds.filter(id => id !== person.personId);
-  if (photo.taggedAt) { next.taggedAt = { ...photo.taggedAt }; delete next.taggedAt[key]; }
+  if (photo.taggedAt) { next.taggedAt = { ...photo.taggedAt }; delete next.taggedAt[key]; if (!namesakes) delete next.taggedAt[nameKey(person.name)]; } // the name's own entry is from before they joined the tree
   return setUnconfirmedPerson(next, person, false);
 };
 

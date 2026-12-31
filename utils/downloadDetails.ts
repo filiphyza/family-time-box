@@ -32,12 +32,13 @@ const withoutEmpty = <T extends object>(fields: T): T => Object.fromEntries(Obje
 
 /**
  * Without the names that only a suggestion brought. A name the family entered stays, also when its face is a guess or a suggestion
- * had brought it before: only what is entered by hand has a time in taggedAt or an id in personIds.
+ * had brought it before: then it has a time in taggedAt, or an id in personIds. The id of a suggested tag says nothing there:
+ * `relinker` adds it when a namesake joins the tree.
  */
 const withoutSuggestedPeople = (photo: Photo, { byId, byName }: PeopleIndex): Photo => {
   const tags = photo.faceTags || [], faceTags = tags.filter(tag => !tag.aiSuggested), confirmed = new Set(faceTags.map(({ name }) => personNameKey(name)));
   const brought = new Set(tags.filter(tag => tag.aiSuggested && tag.aiAddedPerson).map(({ name }) => personNameKey(name)));
-  for (const id of photo.personIds || []) if (byId.has(id)) confirmed.add(personNameKey(byId.get(id)!.name));
+  for (const id of photo.personIds || []) if (byId.has(id) && !tags.some(tag => tag.aiSuggested && tag.personId === id)) confirmed.add(personNameKey(byId.get(id)!.name));
   const byHand = (name: string) => [nameKey(name), ...(byName.get(personNameKey(name)) || []).map(({ id }) => idKey(id))].some(key => photo.taggedAt?.[key] !== undefined);
   return { ...photo, faceTags, people: (photo.people || []).filter(name => !brought.has(personNameKey(name)) || confirmed.has(personNameKey(name)) || byHand(name)) };
 };

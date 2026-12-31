@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadSource } from './metadata-files.mjs';
 
 const { downloadDetails } = await loadSource('utils/downloadDetails.ts');
-const { addPhotoPerson, createPeopleDirectory, removePhotoFaceTag, removePhotoPerson } = await loadSource('utils/personDirectory.ts');
+const { addPhotoPerson, createPeopleDirectory, relinker, removePhotoFaceTag, removePhotoPerson } = await loadSource('utils/personDirectory.ts');
 const { keywordParts, suggestionsFromFile } = await loadSource('utils/fileDetails.ts');
 
 const tree = { rootId: null, families: [], people: [{ id: 'jan', name: 'Ján Vzor (1920)', birthDate: '1920' }, { id: 'eva', name: 'Eva Vzorová' }, { id: 'ivan1', name: 'Ivan Vzor' }, { id: 'ivan2', name: 'Ivan Vzor' }] };
@@ -114,6 +114,29 @@ test('someone entered by hand stays when a suggestion had brought the same name'
   expect(peopleOf(addPhotoPerson(suggested, { name: 'ivan vzor' }, 5))).toEqual(['Ivan Vzor']);
   expect(peopleOf(addPhotoPerson(suggested, { name: 'Eva Vzorová', personId: 'eva' }, 5))).toEqual(['Eva Vzorová']);
   expect(peopleOf(removePhotoPerson(entered, 'id:ivan1', directory.index))).toEqual([]);
+});
+
+test('an id that the photo got when a namesake joined the tree does not confirm a suggestion', () => {
+  const [ivan1, ivan2] = tree.people.slice(2), before = tree.people.slice(0, 3), relinked = photo => relinker(before, tree.people)(photo), peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  expect([ivan1.id, ivan2.id]).toEqual(['ivan1', 'ivan2']);
+  const suggested = relinked(photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true })] }));
+  expect(suggested.personIds).toEqual(['ivan1']);
+  expect(peopleOf(suggested)).toEqual([]);
+  expect(peopleOf(addPhotoPerson(suggested, { name: 'Ivan Vzor', personId: 'ivan1' }, 5))).toEqual(['Ivan Vzor']);
+  // Both faces are only suggested; the second tag did not bring the name.
+  const both = relinker(tree.people, [...tree.people, { id: 'ivan3', name: 'Ivan Vzor' }])(photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2')] }));
+  expect(both.personIds).toEqual(['ivan1', 'ivan2']);
+  expect(peopleOf(both)).toEqual([]);
+});
+
+test('who was taken off the photo leaves no trace for a later suggestion', () => {
+  const entered = photoWith({ people: ['Eva Vzorová'], taggedAt: { 'name:eva vzorová': 5, 'name:oto vzor': 6 } }), removed = removePhotoPerson(entered, 'id:eva', directory.index);
+  expect(removed.taggedAt).toEqual({ 'name:oto vzor': 6 });
+  const again = { ...removed, people: ['Eva Vzorová'], faceTags: [{ id: 'e', name: 'Eva Vzorová', personId: 'eva', x: 10, y: 10, aiSuggested: true, aiAddedPerson: true }] };
+  expect(downloadDetails(again, directory, 'original').people).toEqual([]);
+  // A namesake who stays may have been entered under the bare name.
+  const both = photoWith({ people: ['Ivan Vzor'], personIds: ['ivan1', 'ivan2'], taggedAt: { 'name:ivan vzor': 5, 'id:ivan2': 6 } });
+  expect(removePhotoPerson(both, 'id:ivan2', directory.index)).toMatchObject({ personIds: ['ivan1'], taggedAt: { 'name:ivan vzor': 5 } });
 });
 
 test('a name beside a suggested face stays when nothing tells who put it there', () => {
