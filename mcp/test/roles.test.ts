@@ -187,3 +187,15 @@ it('asks for the role of each address again after a minute', async () => {
   clock += 61_000;
   expect(await provider.roleOf('eva@example.com')).toBeNull();
 });
+
+it('a change of a photo is tried three times when others keep changing it', async () => {
+  const db = fakeDb(archive()), run = db.runTransaction.bind(db) as any;
+  // As the Admin SDK does: five tries unless told otherwise.
+  db.runTransaction = (async (body: any, { maxAttempts = 5 } = {}) => {
+    for (let tries = 0; tries < maxAttempts; tries++) await run(body);
+    throw new Error('10 ABORTED');
+  }) as any;
+  let plans = 0;
+  await expect(new AdminSource(db, 'eva@example.com', 'editor').writer!.updatePhoto('p1', () => { plans++; return { needsRescan: true }; })).rejects.toThrow('ABORTED');
+  expect(plans).toBe(3);
+});

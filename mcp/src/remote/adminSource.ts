@@ -103,7 +103,7 @@ export class AdminSource implements ArchiveSource {
       if (details.length) this.writeDetails(tx, filesRef, files.exists, details);
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`photos/${id}`, Object.keys(patch), before, patch));
       return { before: photo, patch };
-    }),
+    }, { maxAttempts: 3 }), // as the local connector
 
     updateDocument: (id, plan) => this.db.runTransaction(async tx => {
       const ref = this.db.collection('documents').doc(id), notesRef = this.db.collection(DOCUMENT_NOTES).doc(id);

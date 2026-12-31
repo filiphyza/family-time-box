@@ -63,7 +63,7 @@ const checkCopy = async (backend: DocumentBackend, page: DocumentPage | undefine
 
 /** How far a move got. `added`: the other document with the page. `sent`: something was, so a lost answer leaves doubt. */
 interface Progress { sent: boolean; added?: ArchiveDocument }
-// Moves of which nobody knows how they ended, until the archive has been read again.
+// Moves and deletions of which nobody knows how they ended, until the archive has been read again.
 const unsure = new Set<string>();
 
 /** Returns both documents as they are afterwards. `seen`: the page as this device knew it, for when it is removed here already. */
@@ -192,27 +192,36 @@ export const deleteDocument = async (store: DocumentStore, id: string, others: A
   const { backend } = store, mark = deletion(), again = new Error('More documents have to be looked at.');
   const showing = (pageId: string) => others.filter(other => pageIn(other, pageId)).map(other => other.id);
   const beside = new Set((store.known(id)?.pages ?? []).flatMap(page => showing(page.id)));
-  // The rules and the history want to know first who deletes it.
-  if (mark) await backend.changeRecord(id, stored => stored ? { ...stored, ...mark } : null);
-  for (;;) {
-    try {
-      await backend.changeRecord(id, (record, ...records) => {
-        const single = (record?.pages ?? []).filter(page => !records.some(other => pageIn(other, page.id))).flatMap(page => showing(page.id));
-        if (single.some(other => !beside.has(other))) { single.forEach(other => beside.add(other)); throw again; }
-        if (single.length) throw new PageNotMoved('only');
-        return null;
-      }, [...beside]);
-      break;
-    } catch (error) {
-      if (error === again) continue;
-      if (error instanceof PageNotMoved) {
-        const all = [id, ...beside];
-        await readAll(backend, all).then(records => showAll(store, all, records, show)).catch(reason => console.warn('The documents could not be read again.', reason));
-      }
+  let sent = unsure.has(id);
+  try {
+    // The rules and the history want to know first who deletes it.
+    if (mark) await backend.changeRecord(id, stored => stored ? { ...stored, ...mark } : null);
+    for (;;) {
+      try {
+        await backend.changeRecord(id, (record, ...records) => {
+          const single = (record?.pages ?? []).filter(page => !records.some(other => pageIn(other, page.id))).flatMap(page => showing(page.id));
+          if (single.some(other => !beside.has(other))) { single.forEach(other => beside.add(other)); throw again; }
+          if (single.length) throw new PageNotMoved('only');
+          sent = true;
+          return null;
+        }, [...beside]);
+        break;
+      } catch (error) { if (error !== again) throw error; }
+    }
+  } catch (error) {
+    const all = [id, ...beside];
+    let records: Stored[] | undefined;
+    try { records = await readAll(backend, all); }
+    catch (reason) { console.warn('The documents could not be read again.', reason); }
+    if (error instanceof PageNotMoved) {
+      if (records) await showAll(store, all, records, show);
       throw error;
     }
+    if (!records && sent) { unsure.add(id); throw new PageNotMoved('unknown', error); }
+    if (!records || records[0]) { unsure.delete(id); throw error; }
+    // It is gone, and only the answer was lost.
   }
-  await backend.deleteNotes?.(id);
+  unsure.delete(id);
   store.forget(id);
   await cleanUp(backend, id, 'all');
 };

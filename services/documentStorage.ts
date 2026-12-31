@@ -1,5 +1,5 @@
 import type { Firestore } from 'firebase/firestore';
-import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, updateDoc, writeBatch, type Transaction, type WriteBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, writeBatch, type Transaction, type WriteBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
@@ -7,7 +7,7 @@ import { sameValue } from '../utils/photoChanges';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { DOCUMENT_NOTES, withNotes } from '../utils/privateNotes';
 import { signedInUser } from './firebaseApp';
-import { deleteSigned, signature, unsigned } from './members';
+import { signature, unsigned } from './members';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
 /** A record before and after a change, both as the archive had them at that moment. */
@@ -59,10 +59,9 @@ export interface DocumentBackend {
    * Changes the record as it is stored now, whatever this page knows. `change` gets undefined for a missing
    * record, and may throw to leave everything as it is. Nothing is written when the record cannot be read.
    * `beside`: other documents that `change` gets as they are at the same moment. The record is deleted when it returns
-   * null; in the cloud it has to be marked before (see `deletion`), and its notes are deleted after it.
+   * null, with its notes in the same step; in the cloud it has to be marked before (see `deletion`), which marks both.
    */
   changeRecord(id: string, change: RecordChange, beside?: string[]): Promise<Written>;
-  deleteNotes?(id: string): Promise<void>;
   /** Images no record points to any more. */
   deleteImages(documentId: string, references: string[] | 'all'): Promise<void>;
 }
@@ -465,22 +464,21 @@ export class CloudDocumentBackend implements DocumentBackend {
 
   // A transaction reads from the server and is written only if the record is still the same. Offline it fails; nothing is queued.
   async changeRecord(id: string, change: RecordChange, beside: string[] = [], maxAttempts = 5) {
-    const reference = doc(this.db, 'documents', id);
+    const reference = doc(this.db, 'documents', id), notes = doc(this.db, DOCUMENT_NOTES, id);
     const written = await runTransaction(this.db, async transaction => {
       const [before, ...others] = await Promise.all([id, ...beside].map(async other => unsigned((await transaction.get(doc(this.db, 'documents', other))).data()) as ArchiveDocument));
       const after = change(before, ...others)!, changes = after && changedFields(before, after);
-      if (!after) { if (before) transaction.delete(reference); }
-      else if (Object.keys(changes).length) this.change(transaction, id, changes);
+      if (!after) { if (before) transaction.delete(reference).delete(notes); }
+      else if (Object.keys(changes).length) {
+        const marked = 'deletingBy' in changes && (await transaction.get(notes)).exists();
+        this.change(transaction, id, changes);
+        if (marked) transaction.update(notes, this.fields({ deletingBy: changes.deletingBy }));
+      }
       return { before, after };
     }, { maxAttempts });
     // Unlike other writes, a transaction leaves the offline copy as it was.
     void getDocFromServer(reference).catch(() => {});
     return written;
-  }
-  async deleteNotes(id: string) {
-    const notes = doc(this.db, DOCUMENT_NOTES, id);
-    try { await deleteSigned(fields => updateDoc(notes, fields), () => deleteDoc(notes)); }
-    catch (error) { console.warn('Could not remove the notes of a deleted document.', error); }
   }
   async deleteImages(documentId: string, references: string[] | 'all') {
     const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));

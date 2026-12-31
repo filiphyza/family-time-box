@@ -72,15 +72,17 @@ const show = async (page, { edit = true, id = 'diary' } = {}) => {
         throw Object.assign(new Error('Test failure'), { code: 'unavailable' });
       };
     };
-    /** From the change with this number on, no change or reading of a record gets an answer. `done`: that one goes through all the same. */
+    /** From the change with this number on, no change or reading of a record gets an answer. `done`: that one goes through all the same; 'lost': it is decided and sent, but does not arrive. */
     window.cutFrom = (number, done) => {
       const target = backend(), original = target.changeRecord;
       let calls = 0;
       window.repair = () => { target.changeRecord = original; };
       target.changeRecord = async (...args) => {
         const call = calls++;
+        const failure = Object.assign(new Error('Test failure'), { code: 'unavailable' });
+        if (call === number && done === 'lost') return original.call(target, args[0], (...records) => { args[1](...records); throw failure; }, args[2]);
         if (call < number || call === number && done) { const result = await original.apply(target, args); if (call < number) return result; }
-        throw Object.assign(new Error('Test failure'), { code: 'unavailable' });
+        throw failure;
       };
     };
     window.deleteElsewhere = id => { const target = backend(); return target.deleteRecord ? target.deleteRecord(id) : target.changeRecord(id, () => null); };
@@ -270,6 +272,41 @@ for (const kind of KINDS) {
     await expect(editor(other)).toHaveCount(0);
     expect(await look(page, archive)).toEqual({ diary: START.diary, card: START.card });
     if (kind !== 'folder') await expect.poll(() => kept(page, kind, archive)).toBe(countOf(START) - 2);
+  });
+
+  // In the cloud the document is marked first.
+  const deleting = kind === 'cloud' ? 1 : 0;
+  for (const done of [true, 'lost', false]) test(`a deletion without an answer says ${done ? `that the document may be gone (${done === true ? 'it is' : 'it is not'}, ${kind})` : `that it failed when nothing was sent (${kind})`}`, async ({ page }) => {
+    const archive = await open(page, kind);
+    if (kind === 'cloud') archive.records.documentNotes = { diary: { notes: 'Attic' }, letters: { notes: 'Cellar' } };
+    page.on('dialog', dialog => dialog.accept());
+    await page.evaluate(args => cutFrom(...args), [deleting, done]);
+    for (let tries = 0; tries < 2; tries++) { // the second one does not even get to the deletion
+      await deletion(page).click();
+      await expect(editor(page).getByRole('alert')).toContainText(done ? 'may already be deleted' : 'could not be deleted');
+      await expect(deletion(page)).toBeEnabled();
+    }
+    // Whatever happens to this page, no notes stay behind.
+    if (kind === 'cloud') expect([Object.keys(archive.records.documents).includes('diary'), Object.keys(archive.records.documentNotes)]).toEqual(done === true ? [false, ['letters']] : [true, ['diary', 'letters']]);
+    await page.evaluate(() => repair());
+    await deletion(page).click();
+    await expect(editor(page)).toHaveCount(0);
+    expect(await look(page, archive)).toEqual({ letters: START.letters, card: START.card });
+    if (kind !== 'folder') await expect.poll(() => kept(page, kind, archive)).toBe(countOf({ letters: START.letters, card: START.card }));
+    if (kind === 'cloud') expect(archive.records.documentNotes).toEqual({ letters: { notes: 'Cellar' } });
+  });
+
+  test(`a deletion that failed once is looked up (${kind})`, async ({ page }) => {
+    const archive = await open(page, kind);
+    page.on('dialog', dialog => dialog.accept());
+    await page.evaluate(skip => failOnce('changeRecord', 'before', skip), deleting);
+    await deletion(page).click();
+    await expect(editor(page).getByRole('alert')).toContainText('could not be deleted');
+    expect(await look(page, archive)).toEqual(START);
+    await page.evaluate(skip => failOnce('changeRecord', 'after', skip), deleting);
+    await deletion(page).click(); // only the answer is lost
+    await expect(editor(page)).toHaveCount(0);
+    expect(await look(page, archive)).toEqual({ letters: START.letters, card: START.card });
   });
 
   test(`copies that the page there still uses are not deleted (${kind})`, async ({ page }) => {
@@ -526,6 +563,14 @@ test('the documents are searched and chosen with the keyboard', async ({ page })
   await page.keyboard.press('Tab'); await page.keyboard.press('Space'); await page.keyboard.press('Enter');
   await expect(done(page)).toBeFocused();
   expect(await look(page, archive)).toEqual(MOVED);
+});
+
+test('a deletion without an answer says so in Slovak', async ({ page }) => {
+  await open(page, 'browser', { language: 'sk' });
+  page.on('dialog', dialog => dialog.accept());
+  await page.evaluate(() => cutFrom(0, true));
+  await page.getByRole('button', { name: 'Odstrániť dokument', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('už môže byť odstránený');
 });
 
 test('it works in Slovak on a phone', async ({ page }, testInfo) => {

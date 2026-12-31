@@ -206,7 +206,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
     try { await api.remove(document.id); onClose(); }
     catch (reason) {
       console.error('Could not delete the document', reason);
-      setError([removalError(reason, d.deleteFailed)]);
+      setError([reason instanceof PageNotMoved && reason.reason === 'unknown' ? m.maybeDeleted : removalError(reason, d.deleteFailed)]);
       deletingRef.current = false;
       setIsDeleting(false);
     }

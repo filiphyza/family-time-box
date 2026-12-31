@@ -133,11 +133,14 @@ const oneParagraph = (text: string) => sameLines(text).replace(EMPTY_LINES, '\n'
 const claudesMark = (paragraph: string) => [...paragraph.split(LINE_END)[0].matchAll(/\([^()]*\)/g)].find(([text]) => CLAUDE.test(text) && DAY.test(text));
 export const isClaudesParagraph = (paragraph: string): boolean => Boolean(claudesMark(paragraph.trim()));
 
+/** Bold or other signs that are opened in the heading and closed after it: one of the two would stay behind. */
+const opensSigns = (heading: string) => /(?:^|[\s(])(?:\*+|_+|~+|`+)(?=\S)/.test(heading.replace(/(\*+|_+|~+|`+)(?=\S)(.*?\S)\1/g, '$2'));
+
 const headingOf = (today: string) => `Poznámka (Claude, ${today}):`;
 /**
  * A paragraph as heading, with today's date, the space after it, and text. A heading is the mark at the very start; words
  * without punctuation, the mark and ":"; or a whole first line with the mark that ends in ":" and has no other punctuation.
- * Anything else may be a sentence, which must not stay under a new date, so then there is none.
+ * Anything else may be a sentence, which must not stay under a new date, so then there is none; nor in "**Poznámka (…):**".
  */
 const splitHeading = (paragraph: string, today: string): { heading: string; gap: string; text: string } | undefined => {
   const whole = paragraph.trim(), line = whole.split(LINE_END)[0].trimEnd(), [mark] = claudesMark(line) ?? [];
@@ -145,6 +148,7 @@ const splitHeading = (paragraph: string, today: string): { heading: string; gap:
   const start = line.indexOf(mark), before = line.slice(0, start), after = line.slice(start + mark.length), colon = /^\s*:/.exec(after)?.[0];
   const rest = colon ?? (start ? after : ''), others = before + rest.replace(/:$/, '');
   if (start && (!rest.endsWith(':') || /[.,:;!?]/.test(others) || IN_BRACKETS.test(others))) return undefined;
+  if (opensSigns(before + mark + rest)) return undefined;
   const text = whole.slice(start + mark.length + rest.length);
   return { heading: before + mark.replace(WRITTEN, (_, name) => name + today) + rest, gap: /^\s*/.exec(text)![0], text: text.trimStart() };
 };

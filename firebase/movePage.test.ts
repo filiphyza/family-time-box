@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, DocumentPage } from '../types';
 import { CloudDocumentBackend, DocumentStore } from '../services/documentStorage';
@@ -118,5 +118,21 @@ describe.skipIf(!emulated)('moving a page under the real rules', () => {
     expect(await stored()).toEqual({ diary: undefined, letters: ['far'] });
     expect(await files('diary')).toEqual([]);
     expect(await free(async db => (await getDoc(doc(db, 'documentNotes/diary'))).exists())).toBe(false);
+  });
+
+  it('a document and its notes are deleted in one step, also when no answer comes; one without notes is deleted too', async () => {
+    const store = await storeOf('owner'), { backend } = store, change = backend.changeRecord.bind(backend);
+    const notes = (id: string) => free(async db => (await getDoc(doc(db, 'documentNotes', id))).exists());
+    let calls = 0;
+    backend.changeRecord = async (...args) => {
+      if (calls++ < 2) { const result = await change(...args); if (calls < 2) return result; }
+      throw Object.assign(new Error('Test failure'), { code: 'unavailable' });
+    };
+    await expect(deleteDocument(store, 'diary', [], () => {})).rejects.toMatchObject({ reason: 'unknown' });
+    expect([await pages('diary'), await notes('diary'), await notes('letters')]).toEqual([undefined, false, true]);
+    backend.changeRecord = change;
+    await free(db => deleteDoc(doc(db, 'documentNotes/letters')));
+    await deleteDocument(store, 'letters', [], () => {});
+    expect(await stored()).toEqual({ diary: undefined, letters: undefined });
   });
 });

@@ -19,6 +19,7 @@ const en = {
   },
   only: 'Nothing was removed: a page that was shown in two documents is in one document only. The documents are shown as they are stored now. If you still want to remove it, do it again.',
   unchecked: 'It could not be checked whether the page is still in the other document, too. Do not remove it anywhere before the archive answers. Try again, or reload the app.',
+  maybeDeleted: 'The archive does not answer. The document may already be deleted. Check the connection and try again.',
 };
 
 const sk: typeof en = {
@@ -38,6 +39,7 @@ const sk: typeof en = {
   },
   only: 'Nič sa neodstránilo: strana, ktorá sa zobrazovala v dvoch dokumentoch, je už iba v jednom. Dokumenty sa teraz zobrazujú tak, ako sú uložené. Ak ju aj tak chcete odstrániť, urobte to znova.',
   unchecked: 'Nepodarilo sa overiť, či je strana ešte aj v druhom dokumente. Kým archív neodpovie, nikde ju neodstraňujte. Skúste to znova alebo znova načítajte aplikáciu.',
+  maybeDeleted: 'Archív neodpovedá. Dokument už môže byť odstránený. Skontrolujte pripojenie a skúste to znova.',
 };
 
 export const movePageTranslations: Record<Language, typeof en> = { en, sk };

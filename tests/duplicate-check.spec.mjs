@@ -120,6 +120,7 @@ test('a better scan makes a pair of its own, first, with or without a match', as
       unfinished: found([photo('new', { rescanOf: 'old' }), photo('old'), photo('kept', { mergedIds: ['gone', 'other'] }), photo('other')]),
       'unfinished, of a better scan': found([photo('kept', { mergedIds: ['new'] }), photo('new', { rescanOf: 'kept' })]),
       'unfinished, and found': found([photo('kept', { mergedIds: ['other'] }, [match('other')]), photo('other')]),
+      'unfinished, and found from the other one': found([photo('kept', { mergedIds: ['other'] }), photo('other', {}, [match('kept')])]),
       two: found([photo('new', { rescanOf: 'old' }), photo('newer', { rescanOf: 'old' }), photo('old')]).map(([pair]) => pair),
       none: {
         gone: found([photo('new', { rescanOf: 'old' })]),
@@ -140,7 +141,8 @@ test('a better scan makes a pair of its own, first, with or without a match', as
     'joined since': [['kept-new', null, true]],
     unfinished: [['other-kept', null, undefined], ['old-new', null, true]], // to be finished before anything else
     'unfinished, of a better scan': [['kept-new', null, true]],
-    'unfinished, and found': [['other-kept', '0.8 second', undefined]],
+    'unfinished, and found': [['kept-other', '0.8 first', undefined]], // the sides on screen stay as the check has them
+    'unfinished, and found from the other one': [['other-kept', '0.8 first', undefined]],
     two: ['old-new', 'old-newer'],
   });
   for (const [why, found] of Object.entries(none)) expect(found, why).toEqual([]);

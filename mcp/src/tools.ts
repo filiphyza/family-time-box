@@ -517,7 +517,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('dissolve_series', {
     title: 'Dissolve a photo series',
-    description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption send the call again with the id of the series.`,
+    description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption send the call again with the id of the series. If it then says "There is no series", the series is dissolved and nothing is left to do.`,
     inputSchema: { series: z.string().describe('Id or whole name, from list_series.') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, ({ series }) => savingPhotos(archive => dissolveSeries(archive, series)));

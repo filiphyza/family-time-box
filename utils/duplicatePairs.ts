@@ -73,7 +73,12 @@ export const waitingPairs = (photos: Photo[]): DuplicatePair[] => {
   // The joined photo names the other one from the first save on. By then it may be marked as a better scan of a third one (joinPhotos.ts).
   for (const kept of photos) for (const id of kept.mergedIds ?? []) {
     const other = byId.get(id);
-    if (other && rescanned(other) === kept) offer(kept, other, true); else offer(other, kept, rescanned(kept) === other);
+    if (!other) continue;
+    const better = rescanned(kept) === other;
+    if (rescanned(other) === kept) offer(kept, other, true);
+    // Neither is a better scan: they stay on the sides they had, as the dialog may be open.
+    else if (!better && pairs.get(pairKey({ first: kept, second: other }))?.first === kept) offer(kept, other, false);
+    else offer(other, kept, better);
   }
   for (const photo of photos) offer(rescanned(photo), photo, true);
   const found = [...pairs].flatMap(([key, pair]) => offered.has(key) ? [] : [pair]);

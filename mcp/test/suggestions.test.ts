@@ -315,13 +315,21 @@ describe('internal notes', () => {
     expect(add('', 'Text na rube (Claude, 1. 1. 2027): Ján 1950')).toBe('Text na rube (Claude, 3. 1. 2027):\nJán 1950');
   });
 
+  it('leaves no stray sign of a bold heading, and keeps lists and signs that belong together', () => {
+    for (const old of ['**Poznámka (Claude, 5. 1. 2027):**\nDvor', '**Poznámka (Claude, 5. 1. 2027):** Dvor']) expect(edit(old, old, 'Záhrada')).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
+    expect(edit(OWN, OWN, 'Poznámka (Claude, 3. 1. 2027):\n* Dvor\n* Plot')).toBe('Poznámka (Claude, 3. 1. 2027):\n* Dvor\n* Plot');
+    for (const [old, now] of [['**Poznámka** k img_100 (Claude, 5. 1. 2027):', '**Poznámka** k img_100 (Claude, 3. 1. 2027):'], ['**Poznámka (Claude, 5. 1. 2027)**:', '**Poznámka (Claude, 3. 1. 2027)**:']])
+      expect(edit(`${old}\nDvor`, `${old}\nDvor`, 'Záhrada')).toBe(`${now}\nZáhrada`);
+  });
+
   it('replaces one clear heading that the new text brings', () => {
     for (const heading of ['Poznámka (Claude, 3. 1. 2027):\n', 'Oprava (doplnil Claude, 1. 1. 2027):\n', '(Claude 1.1.2027)\n', 'Oprava (Claude, 1. 1. 2027): ']) expect(edit(OWN, OWN, `${heading}Záhrada`)).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
     expect(() => edit(OWN, OWN, 'Poznámka (Claude, 3. 1. 2027):')).toThrow('empty');
   });
 
   it.each(['Oprava (upravil Claude):\nZáhrada', 'Kontext (doplnil Claude)\nZáhrada', 'Poznámka (Claude):\nZáhrada', 'Poznámka (Claude, 2027-01-03):\nZáhrada', 'Záhrada\n\nPoznámka (Claude, 1. 1. 2027):\nPlot', 'Záhrada (Claude, 3. 1. 2027)\nVľavo Ján', 'Záhrada (Claude, 3. 1. 2027)',
-    'Kontext (zo skenu, Claude):\nZ', 'Prvá (Claude, 1. 1. 2027):\nDvor\n\nDruhá (Claude, 1. 1. 2027):\nPlot', 'Oprava {Claude, 1. 1. 2027}:\nZáhrada', 'Oprava (Claude, 1. 1. 2027): Záhrada (Claude)', 'Dvor (podľa Claude)', 'Oprava (Claude (3. 1. 2027)):\nZáhrada', 'Oprava [Claude, 3. 1. 2027]:\nZáhrada'])('refuses new text with an unclear or second heading: %j', text => {
+    'Kontext (zo skenu, Claude):\nZ', 'Prvá (Claude, 1. 1. 2027):\nDvor\n\nDruhá (Claude, 1. 1. 2027):\nPlot', 'Oprava {Claude, 1. 1. 2027}:\nZáhrada', 'Oprava (Claude, 1. 1. 2027): Záhrada (Claude)', 'Dvor (podľa Claude)', 'Oprava (Claude (3. 1. 2027)):\nZáhrada', 'Oprava [Claude, 3. 1. 2027]:\nZáhrada',
+    '**Poznámka (Claude, 3. 1. 2027):**\nZáhrada', '**Poznámka (Claude, 3. 1. 2027):** Záhrada', '__(Claude, 3. 1. 2027):__\nZáhrada', '*Poznámka (Claude, 3. 1. 2027): Záhrada*'])('refuses new text with an unclear or second heading: %j', text => {
     expect(() => edit(OWN, OWN, text)).toThrow(/text without a heading/);
     expect(() => add('Babka', text)).toThrow(/text without a heading/);
   });

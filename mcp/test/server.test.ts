@@ -57,6 +57,7 @@ describe('MCP server', () => {
     const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
     for (const tool of ['create_series', 'update_series', 'dissolve_series']) expect(about(tool)).toContain('"saved" says whether this call changed anything');
     for (const tool of ['update_series', 'dissolve_series']) expect(about(tool)).toContain('with the id of the series');
+    expect(about('dissolve_series')).toContain('"There is no series"');
   });
 
   it('says that the direct edits save at once, and where file data belongs', async () => {
