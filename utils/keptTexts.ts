@@ -32,6 +32,8 @@ export const keepText = (photoId: string, text: Pick<KeptText, 'scanId' | 'field
   put(photoId, used < 0 ? [...texts, { ...text, id: ++lastId }] : texts.map((item, index) => index === used ? { ...text, id: item.id } : item));
 };
 export const dropText = (photoId: string, text: KeptText) => put(photoId, keptTexts(photoId).filter(item => item !== text));
+/** Somebody else signed in: they are not for that person. */
+export const clearTexts = () => { for (const photoId of [...kept.keys()]) put(photoId, NONE); };
 /** The photo is gone. `toId`: the one that it was joined with. */
 export const moveTexts = (fromId: string, toId?: string) => {
   if (toId) for (const { scanId, field, value } of keptTexts(fromId)) keepText(toId, { scanId, field, value });

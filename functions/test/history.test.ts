@@ -99,7 +99,11 @@ describe('what goes into the history', () => {
     expect(historyObjects('photoFiles/p', marked)).toEqual(historyObjects('photoFiles/p', { scans: own }));
     expect(historyEntries('photoFiles/p', { scans: own }, { ...marked, ...EVA })).toEqual([]);
     expect(historyEntries('photoFiles/p', marked, { scans: own, ...EVA })).toEqual([]);
-    expect(historyEntries('photoFiles/p', undefined, { scans: { 's~b~s~base': { comment: 'x' } }, ...EVA })).toEqual([]);
+    const base = { scans: { 's~b~s~base': { comment: 'x' } } }, empty = { scans: {} };
+    for (const [before, after] of [[undefined, base], [base, empty], [empty, base], [undefined, empty], [empty, {}]]) expect(historyEntries('photoFiles/p', before, { ...after, ...EVA })).toEqual([]);
+    expect(historyObjects('photoFiles/p', empty)).toEqual([]);
+    // Details that somebody cleared are not nothing.
+    for (const after of [empty, base]) expect(historyEntries('photoFiles/p', { scans: own }, { ...after, ...EVA })).toEqual([expect.objectContaining({ kind: 'file', action: 'deleted', record: expect.objectContaining({ scans: own }) })]);
   });
 
   it('suggestions of the AI for the tree, and people with access', () => {

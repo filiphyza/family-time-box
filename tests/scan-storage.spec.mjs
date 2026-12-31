@@ -1246,3 +1246,72 @@ for (const kind of KINDS) {
     expect(await detailsOf(page, 'a')).toEqual({ [A]: FILES.a, 'x-1': FILES.x, 'x-1-b': FILES.bx, 'x-1-b~c~b': { back: 'Of c' } });
   });
 }
+
+/** Does `work`, and right after the first time that `step` is done, another device types this. Its last step, which moves the details, fails. */
+const typedOnTheWay = (page, work, step, id, files) => page.evaluate(({ work, step, id, files, match }) => {
+  const { adapter } = storage, original = adapter[step];
+  adapter[step] = async (...args) => { adapter[step] = original; const result = await original.apply(adapter, args); await elsewhere(id, {}, files); failOnce('changeFileDetails', 'before'); return result; };
+  return outcome(() => new Function('match', `return ${work}`)(match));
+}, { work, step, id, files, match: SAME });
+
+for (const kind of KINDS) {
+  for (const [what, work, step, scan] of [['turn', TURN, 'changeFileDetails', B], ['separation', SEPARATE, 'savePhoto', 'x-1']]) test(`a text typed elsewhere during a ${what} that broke off is there when another photo brings the scan back (${kind})`, async ({ page }) => {
+    const again = ofX({ fileName: 'c.tif', fileDetails: { [scan]: { back: 'Of c' } } });
+    again.otherScans[0].id = scan;
+    await open(page, kind, { b: ofX({ fileName: 'b.tif', fileDetails: { [scan]: { back: 'First' } } }), c: again });
+    expect(await typedOnTheWay(page, work, step, 'b', { [scan]: { back: 'Just now' } })).toBe('done');
+    await look(page);
+    expect(await act(page, joining('b', 'c'))).toBe('done');
+    expect(await detailsOf(page, 'b')).toMatchObject({ [scan]: { back: 'Of c' }, [`${scan}~b`]: { back: 'Just now' } });
+  });
+
+  test(`what another photo said about a scan goes along also when the last step fails (${kind})`, async ({ page }) => {
+    const second = { back: 'Of c' }, last = ['changeFileDetails', 'before', 1];
+    await open(page, kind, withFiles({}, { ...withTinyScan().b, fileDetails: { [B]: FILES.b, [`${B}~c`]: second, 'x-1~c': second } }));
+    expect(await act(page, TURN, last)).toBe('done');
+    const { b } = await look(page);
+    expect(b.fileDetails).toMatchObject({ [b.originalRevision]: FILES.b, [`${b.originalRevision}~c`]: second });
+    // The scan has no details of its own.
+    expect(await act(page, SEPARATE, last)).toBe('done');
+    expect(await detailsOf(page, 'own')).toEqual({ 'x-1~c': second });
+  });
+
+  for (const id of ['a', 'b']) {
+    test(`joining saves first what could not be saved in ${id === 'a' ? 'the kept' : 'the other'} photo, or does not start (${kind})`, async ({ page }) => {
+      await open(page, kind, withFiles());
+      const scan = id === 'a' ? A : B, before = await look(page);
+      const joinEdited = fail => page.evaluate(({ id, scan, match, fail }) => {
+        if (fail) failOnce('savePhoto', 'before');
+        const edited = { ...shown(id), ...(fail ? {} : { location: 'Nitra' }), fileDetails: { ...shown(id).fileDetails, [scan]: { ...shown(id).fileDetails[scan], back: 'Not saved yet' } } };
+        return outcome(() => storage.joinPhotos(archiveKey, id === 'a' ? edited : shown('a'), id === 'b' ? edited : shown('b'), match, { fields: {}, faces: {} }, async () => {}));
+      }, { id, scan, match: SAME, fail });
+      expect(await joinEdited(true)).toBe('Test failure');
+      expect(await look(page)).toEqual(before);
+      expect(await joinEdited()).toBe('done');
+      const { a, b } = await look(page);
+      expect(b).toBeUndefined();
+      expect(a).toMatchObject({ location: 'Nitra', fileDetails: { [scan]: { ...before[id].fileDetails[scan], back: 'Not saved yet' } } });
+    });
+  }
+
+  for (const [what, work] of [['adding', "storage.addScan(archiveKey, shown('b'), { dataUrl: picture('better'), fileName: 'better.tif' }, match)"], ['showing', "storage.showScan(archiveKey, shown('b'), 'x-1', match)"], ['separating', SEPARATE], ['deleting', "storage.deleteScan(archiveKey, shown('b'), 'x-1')"], ['joining', JOIN], ['joining the other way round', joining('b', 'a')]]) {
+    test(`${what} does not undo what the page has not shown yet (${kind})`, async ({ page }) => {
+      await open(page, kind, withTinyScan());
+      // One is read again, the other is a write of the app's own. Both are ahead of the action, which has the photo from before.
+      const results = await page.evaluate(async ({ work, match, B }) => {
+        await elsewhere('b', {}, { [B]: { back: 'From elsewhere' } });
+        const read = storage.refreshPhoto('b');
+        await Promise.resolve(); await Promise.resolve();
+        const result = storage.saveAiResult(archiveKey, 'b', null, stored => ({ ...stored, description: 'By the app' }));
+        return Promise.all([outcome(() => new Function('match', `return ${work}`)(match)), read.then(() => 'read'), result.then(() => 'saved')]);
+      }, { work, match: SAME, B });
+      expect(results).toEqual(['PhotoChangedElsewhere', 'read', 'saved']);
+      expect((await look(page)).b).toMatchObject({ description: 'By the app', fileDetails: { [B]: { ...FILES.b, back: 'From elsewhere' } } });
+      // Only the text on the back is no reason to stop.
+      await page.evaluate(B => elsewhere('b', {}, { [B]: { back: 'Once more' } }), B);
+      expect(await page.evaluate(({ work, match }) => { const read = storage.refreshPhoto('b'); return Promise.all([outcome(() => new Function('match', `return ${work}`)(match)), read]).then(([result]) => result); }, { work, match: SAME })).toBe('done');
+      const photos = await look(page);
+      expect((photos.b ?? photos.a).fileDetails[B].back).toBe('Once more');
+    });
+  }
+}

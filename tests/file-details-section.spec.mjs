@@ -599,6 +599,32 @@ for (const [name, action, check] of [
   await expect(editor(page)).not.toContainText('Changes could not be saved');
 });
 
+test('what is read again while the change of scans is still loading is not undone by it', async ({ page }) => {
+  await openTwoScans(page);
+  let load, asked;
+  const wait = new Promise(resolve => { load = resolve; }), loading = new Promise(resolve => { asked = resolve; });
+  await page.route('**/services/scanStorage.ts*', async route => { asked(); await wait; await route.continue(); });
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), refresh = storageService.refreshPhoto, answers = new Promise(resolve => { window.answer = resolve; });
+    storageService.refreshPhoto = async id => { await answers; const photo = await refresh.call(storageService, id); window.answered = true; return photo; };
+  });
+  await page.getByRole('img', { name: 'one', exact: true }).first().click();
+  const { originalRevision } = await stored(page), scanId = originalRevision ?? SCAN;
+  await page.evaluate(async scanId => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), known = (await adapter.loadPhotos()).find(({ id }) => id === 'one');
+    await adapter.savePhoto({ ...known, description: 'From elsewhere', fileDetails: { [scanId]: { back: 'Od Jána' } } }, false, known);
+  }, scanId);
+  page.on('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: /^Show this one/ }).click();
+  await loading;
+  await page.evaluate(() => window.answer());
+  await expect.poll(() => page.evaluate(() => window.answered)).toBe(true);
+  load();
+  await expect(editor(page).getByRole('alert')).toHaveCount(1); // the person has not seen the new description
+  expect(await stored(page)).toMatchObject({ description: 'From elsewhere', fileDetails: { [scanId]: { back: 'Od Jána' } } });
+  await expect(editor(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('From elsewhere');
+});
+
 test('Slovak: the message, the field and the buttons', async ({ page }) => {
   await seed(page, { back: 'Album', path: 'a/b.tif' }, { language: 'sk' });
   await page.evaluate(async scanId => {
@@ -816,6 +842,37 @@ test.describe('in the cloud', () => {
       await fold(page).waitFor();
     }
     expect(await page.evaluate(async () => (await import('/utils/keptTexts.ts')).keptTexts('one'))).toEqual([]);
+  });
+
+  test('kept texts are not there for the next person who signs in without a reload', async ({ page }) => {
+    await openCloudApp(page, { role: 'editor', data: data() });
+    const texts = () => page.evaluate(async () => (await import('/utils/keptTexts.ts')).keptTexts('one').map(({ value }) => value));
+    const settings = page.getByRole('dialog'), auth = (step, ...args) => page.evaluate(async ({ step, args }) => {
+      const { firebaseAppFor } = await import('/services/firebaseApp.ts'), { storageService } = await import('/services/storageService.ts');
+      const auth = await import((await (await fetch('/services/firebaseApp.ts')).text()).match(/"([^"]*firebase_auth[^"]*)"/)[1]);
+      await auth[step](auth.getAuth(firebaseAppFor(storageService.cloudConfig())), ...args);
+    }, { step, args });
+    const loadAgain = async () => { await page.getByRole('button', { name: 'Settings', exact: true }).click(); await settings.getByRole('button', { name: /^Close/ }).first().click(); };
+    await page.evaluate(async scanId => { window.samePage = true; (await import('/utils/keptTexts.ts')).keepText('one', { scanId, field: 'back', value: 'Pre Annu' }); }, SCAN);
+    // In another tab.
+    await auth('signOut');
+    await loadAgain();
+    await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+    await auth('signInWithCustomToken', 'anna');
+    await loadAgain();
+    await page.getByRole('link', { name: /Garden/ }).first().waitFor();
+    expect(await texts()).toEqual(['Pre Annu']); // the same person
+    await auth('signOut');
+    await loadAgain();
+    await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+    await auth('signInWithCustomToken', 'peter');
+    await loadAgain();
+    await page.getByRole('link', { name: /Garden/ }).first().click();
+    await fold(page).waitFor();
+    expect(await page.evaluate(() => window.samePage)).toBe(true);
+    expect(await texts()).toEqual([]);
+    await expect(kept(page)).toHaveCount(0);
+    expect(await asksBeforeReload(page)).toBe(false);
   });
 
   test('a relative has neither the section nor a hit', async ({ page }) => {

@@ -50,7 +50,7 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
   if (collection === 'photoFiles') {
     // What a join keeps for itself until it is done is nothing that anybody did.
     const kept = Object.entries(data.scans ?? {}).filter(([name]) => !isBase(name));
-    return !kept.length && Object.keys(data.scans ?? {}).length ? [] : [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, ...(data.scans ? { scans: Object.fromEntries(kept) } : {}), kind: 'photo', targetId: id } }];
+    return kept.length ? [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, scans: Object.fromEntries(kept), kind: 'photo', targetId: id } }] : [];
   }
   if (collection === 'members') return one('member', id);
   if (collection === 'suggestions') return one('suggestion', text(data.value) || id, [`${data.kind}:${data.targetId}`]);

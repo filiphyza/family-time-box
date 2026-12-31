@@ -1824,31 +1824,33 @@ class StorageService {
     };
   }
 
+  /** The photo as the page knows it to be stored. Methods that save first what the page has not saved yet take it at once: what the cache gets while they wait is no edit. */
+  private knownPhoto(id: string): Photo | undefined { return this.thumbnailCache(this.adapter).get(id)?.photo; }
   /**
    * Makes one photo of two and deletes `removed`, whose scans `kept` gets. In `match`, `kept` is the first one. `onKept` runs when `kept` is
    * saved, before the deletion. If it fails on the way both photos are there, and doing it again finishes it.
    */
-  public async joinPhotos(archive: string, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> {
-    return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, match, choices, onKept);
+  public async joinPhotos(archive: string, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>, known = [kept, removed].map(({ id }) => this.knownPhoto(id))): Promise<Photo> {
+    return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, known, match, choices, onKept);
   }
-  /** Shows a new scan; the old one stays in the photo. In every `match` below, the scan that is shown now is the first one. */
-  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
-    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, picture, match, options);
+  /** Shows a new scan; the old one stays in the photo. `known`: `photo` without what is not saved yet. In every `match` below, the scan that is shown now is the first one. */
+  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, known, picture, match, options);
   }
-  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
-    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, scanId, match, options);
+  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, known, scanId, match, options);
   }
   /** Makes a photo with the same details of one of the other scans. */
-  public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null): Promise<{ photo: Photo; separate: Photo }> {
-    return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, scanId, newId, match);
+  public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null, known = this.knownPhoto(photo.id)): Promise<{ photo: Photo; separate: Photo }> {
+    return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, known, scanId, newId, match);
   }
   /** An address the page can show for one of the scans. A new `blob:` one is to be revoked after use. */
   public scanAddress(stored: string): Promise<string> {
     return this.adapter.scanAddress(stored);
   }
   /** Not the one that is shown. */
-  public async deleteScan(archive: string, photo: Photo, scanId: string): Promise<Photo> {
-    return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, scanId);
+  public async deleteScan(archive: string, photo: Photo, scanId: string, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, known, scanId);
   }
 
   /** A metadata-only transform runs against the latest committed record. */
@@ -1942,8 +1944,8 @@ class StorageService {
   }
 
   /** Turns the photo as it is stored now: its original, its enhanced version and every position on them. */
-  public async rotatePhoto(photo: Photo, turns: QuarterTurns): Promise<Photo> {
-    const known = this.thumbnailCache(this.adapter).get(photo.id)?.photo, archive = this.archiveKey();
+  public async rotatePhoto(photo: Photo, turns: QuarterTurns, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    const archive = this.archiveKey();
     if (!known || !archive) throw new ArchiveNotOpenError('This photo was not loaded from the open archive.');
     return (await loadScanStorage()).rotatePhoto(this.scanTurn(archive), photo, known, turns);
   }

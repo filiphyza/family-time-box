@@ -285,8 +285,9 @@ test.describe('joining', () => {
     await page.evaluate(async () => {
       const { storageService } = await import('/services/storageService.ts'), { joinPhotos, loadFamilyTree } = storageService;
       storageService.joinPhotos = (...args) => {
-        const onKept = args.pop();
-        return joinPhotos.call(storageService, ...args, async () => { await new Promise(resolve => { window.goOn = resolve; }); await onKept(); }).finally(() => { window.joinEnded = true; });
+        const onKept = args[5];
+        args[5] = async () => { await new Promise(resolve => { window.goOn = resolve; }); await onKept(); };
+        return joinPhotos.apply(storageService, args).finally(() => { window.joinEnded = true; });
       };
       storageService.loadFamilyTree = async () => { window.treeLoading = true; await new Promise(resolve => { window.treeAnswers = resolve; }); return loadFamilyTree.call(storageService); };
     });
@@ -329,6 +330,49 @@ test.describe('joining', () => {
     await expect(joining(page).getByRole('alert')).not.toContainText('nothing was changed');
     await expect(button(joining(page), 'Try again')).toHaveCount(0);
   });
+});
+
+test('a text whose save had failed is saved before two photos are joined, or they are not', async ({ page }) => {
+  await start(page, { address: '?page=photos&edit' });
+  const [shown, other] = ['b', 'a'];
+  await tile(page, shown).click();
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto } = adapter;
+    adapter.savePhoto = async () => { throw new Error('Test failure'); };
+    window.online = () => { adapter.savePhoto = savePhoto; };
+  });
+  await editorOf(page).getByRole('button', { name: 'File details', exact: true }).click();
+  const back = editorOf(page).getByRole('textbox', { name: 'Text on the back', exact: true });
+  await back.fill('Pre Evu');
+  await back.blur();
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+  await editorOf(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+  await join(page);
+  await expect(joining(page).getByRole('alert')).toBeVisible();
+  expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'b']);
+  await page.evaluate(() => window.online());
+  await button(joining(page), 'Try again').click();
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  const photos = await stored(page);
+  expect(photos[shown]).toBeUndefined();
+  expect(Object.values(photos[other].fileDetails)).toEqual([{ back: 'Pre Evu' }]);
+});
+
+test('what is read again while the joining is still loading is not undone by it', async ({ page }) => {
+  await start(page);
+  let load, asked;
+  const wait = new Promise(resolve => { load = resolve; }), loading = new Promise(resolve => { asked = resolve; });
+  await page.route('**/services/scanStorage.ts*', async route => { asked(); await wait; await route.continue(); });
+  await startJoining(page);
+  const before = await stored(page), changed = Object.fromEntries(['a', 'b'].map(id => [id, { description: `New ${id}`, fileDetails: { [before[id].originalRevision]: { back: `Back ${id}` } } }]));
+  for (const id of ['a', 'b']) await elsewhere(page, id, changed[id]);
+  await button(joining(page), 'Join photos').click();
+  await loading;
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); for (const id of ['a', 'b']) await storageService.refreshPhoto(id); });
+  load();
+  await expect(joining(page).getByRole('alert')).toBeVisible();
+  expect(await stored(page)).toMatchObject(changed);
 });
 
 test('file texts that wait to be used go along to the kept photo', async ({ page }) => {

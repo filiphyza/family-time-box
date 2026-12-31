@@ -6,7 +6,7 @@ import { sameValue } from './photoChanges';
 
 type Files = NonNullable<Photo['fileDetails']>;
 /** Marks say something about other fields, so they go where the values of those come from. */
-const MARKS: Partial<Record<string, string[]>> = { printSizeCalculated: ['printSize'], commentSource: ['comment'], byClaude: ['title', 'comment'] };
+const MARKS: Record<string, string[]> = { byClaude: ['title', 'comment'], printSizeCalculated: ['printSize'], commentSource: ['comment'] };
 
 /**
  * What the target says after a scan's details went there from the source. `base` is what was copied before: whoever changed a field
@@ -24,14 +24,19 @@ export const mergeDetails = (base?: FileDetails, source?: FileDetails, target?: 
   const put = (field: string, value: unknown) => { if (value !== undefined) details[field] = value; };
   const fields = [...new Set([before, theirs, own].flatMap(Object.keys))];
   for (const field of fields) if (!MARKS[field]) put(field, decide(field));
-  for (const field of fields) if (MARKS[field]) {
-    const about = MARKS[field]!, [asTheirs, asOwn] = [theirs, own].map(side => about.every(name => sameValue(details[name], side[name])));
+  for (const [field, about] of Object.entries(MARKS)) if (fields.includes(field)) {
+    const [asTheirs, asOwn] = [theirs, own].map(side => about.every(name => sameValue(details[name], side[name])));
     // The own mark also stays when the source only adds a field to what it is about.
     const ownStays = own[field] !== undefined && !sameValue(own[field], before[field]) && about.every(name => own[name] === undefined || sameValue(details[name], own[name]));
     put(field, asTheirs && asOwn ? decide(field) : asTheirs && !ownStays ? theirs[field] : own[field]);
     // A mark that is about a value of the source, but would not be there any more.
     if (theirs[field] !== undefined && !sameValue(details[field], theirs[field]) && (!asOwn || !sameValue(theirs[field], before[field]))
       && about.some(name => theirs[name] !== undefined && sameValue(details[name], theirs[name]))) conflict = true;
+    if (field !== 'byClaude' || !details[field] || [theirs, own].some(side => [field, ...about].every(name => sameValue(side[name], before[name])))) continue;
+    // Both sides have a say, and what one of them entered by hand must not look like Claude's.
+    const byHand = (side: Record<string, unknown>) => side[field] === undefined && about.some(name => side[name] !== undefined && sameValue(details[name], side[name]));
+    if (byHand(own)) { delete details[field]; conflict = true; }
+    else if (byHand(theirs)) { for (const name of about) { delete details[name]; put(name, own[name]); } conflict = true; }
   }
   return { details: details as FileDetails, conflict };
 };
@@ -66,9 +71,13 @@ export const isAbout = (scanId: string) => (name: string) => name === scanId || 
 const isBaseOf = (scanId: string) => (name: string) => isBase(name) && isAbout(scanId)(name);
 const scanOf = (name: string) => name.split('~')[0];
 
-/** `photo` with what `source` says about its scan `name`. While its record does not name that scan, an entry there is only left over from before. */
+/** `photo` with what `source` says about its scan `name`. While its record does not name that scan, an entry there is only left over from before; what is nowhere else in it is kept. */
 export const takeDetails = (photo: Photo, name: string, fromId: string, source: FileDetails | undefined, base: FileDetails | undefined): Photo => {
-  if (!hasScan(photo, name)) return withEntries(withoutEntries(photo, isBaseOf(name)), { [name]: source });
+  if (!hasScan(photo, name)) {
+    const left = photo.fileDetails?.[name];
+    const copied = sameValue(left, source) || Object.entries(photo.fileDetails ?? {}).some(([other, details]) => isBaseOf(name)(other) && sameValue(left, details));
+    return withKept(withEntries(withoutEntries(photo, isBaseOf(name)), { [name]: source }), photo.id, copied ? [] : [[secondName(name, photo.id), left]]);
+  }
   const { details, conflict } = mergeDetails(base, source, photo.fileDetails?.[name]);
   return withKept(withEntries(photo, { [name]: details }), fromId, conflict ? [[secondName(name, fromId), source]] : []);
 };
@@ -84,11 +93,24 @@ export const copyDetails = (photo: Photo, name: string, from: Photo, scanId: str
 };
 
 const secondsOf = (photo: Photo, scanId: string) => Object.entries(photo.fileDetails ?? {}).filter(([name]) => name !== scanId && isAbout(scanId)(name) && !isBase(name));
+const renamedSeconds = (photo: Photo, scanId: string, name: string) => secondsOf(photo, scanId).map(([second, details]) => [name + second.slice(scanId.length), details] as const);
+/** Before a turn is in the record: everything about the scan is under its new name, too. */
+export const startRename = (photo: Photo, scanId: string, name: string): Photo => withEntries(photo, { ...Object.fromEntries(renamedSeconds(photo, scanId, name)), [name]: photo.fileDetails?.[scanId] });
 /** After a turn: everything about the scan goes to its new name. `copied`: what went there already. */
 export const renameDetails = (photo: Photo, scanId: string, name: string, copied: FileDetails | undefined): Photo => {
-  const source = photo.fileDetails?.[scanId], seconds = secondsOf(photo, scanId).map(([second, details]) => [name + second.slice(scanId.length), details] as const);
+  const source = photo.fileDetails?.[scanId], seconds = renamedSeconds(photo, scanId, name);
   // Without a source it is done already, and only the answer was lost.
   return withKept(withoutEntries(source ? takeDetails(photo, name, photo.id, source, copied) : photo, isAbout(scanId)), photo.id, seconds);
+};
+/** Before a scan gets a photo of its own, which will have the id `newId`. Returns `from`, and the details for that photo. */
+export const startSeparate = (from: Photo, scanId: string, newId: string): [Photo, Files | undefined] => {
+  const source = orNone(from.fileDetails?.[scanId]), files: Files = { ...Object.fromEntries(secondsOf(from, scanId)), ...(source ? { [scanId]: source, [baseName(scanId, from.id, scanId)]: source } : {}) };
+  return [withEntries(from, { [baseName(scanId, newId, scanId)]: source }), Object.keys(files).length ? files : undefined];
+};
+/** The same when an earlier try made that photo already. Returns both. */
+export const copyToSeparate = (own: Photo, from: Photo, scanId: string): [Photo, Photo] => {
+  const [taken, left] = copyDetails(own, scanId, from, scanId);
+  return [withKept(taken, from.id, secondsOf(from, scanId)), left];
 };
 /** After a separation: everything about the scan goes to its own photo. Returns `own` and what is left of `from`. */
 export const moveDetails = (own: Photo, from: Photo, scanId: string): [Photo, Photo] => {
