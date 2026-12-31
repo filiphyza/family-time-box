@@ -3,13 +3,13 @@ import { loadSource } from './metadata-files.mjs';
 
 const { downloadDetails } = await loadSource('utils/downloadDetails.ts');
 const { addPhotoPerson, createPeopleDirectory, relinker, removePhotoFaceTag, removePhotoPerson } = await loadSource('utils/personDirectory.ts');
-const { keywordParts, suggestionsFromFile } = await loadSource('utils/fileDetails.ts');
+const { keywordParts, suggestionsFromFile, toFileDetails } = await loadSource('utils/fileDetails.ts');
 
 const tree = { rootId: null, families: [], people: [{ id: 'jan', name: 'Ján Vzor (1920)', birthDate: '1920' }, { id: 'eva', name: 'Eva Vzorová' }, { id: 'ivan1', name: 'Ivan Vzor' }, { id: 'ivan2', name: 'Ivan Vzor' }] };
 const directory = createPeopleDirectory(tree, [], 'sk');
 const base = { id: 'p1', originalUrl: 'o', fileName: 'a.jpg', uploadDate: 1, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: '', isRestoring: false };
 const photoWith = ({ file, ...fields } = {}) => ({ ...base, ...fields, ...(file ? { fileDetails: { 'p1-legacy-v1': file } } : {}) });
-const made = (fields, shown = 'original') => downloadDetails(photoWith(fields), directory, shown);
+const made = (fields, shown = 'original', language = 'sk') => downloadDetails(photoWith(fields), directory, shown, language);
 const suggestion = value => ({ value, sourcePhotoIds: [], suggestedBy: 'Claude' });
 const face = (id, x, y, width, height) => ({ id, x, y, width, height, confidence: 1, embedding: [] });
 const recognition = (...faces) => ({ faceRecognition: { modelId: 'm', faces } });
@@ -128,7 +128,7 @@ test('of two people with one name, only the unsure one has the mark', () => {
 const guess = (id, personId, more = {}) => ({ id, name: 'Ivan Vzor', personId, x: 10, y: 10, aiSuggested: true, ...more });
 test('someone entered by hand stays when a suggestion had brought the same name', () => {
   const suggested = photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan2', { aiAddedPerson: true })] }), entered = addPhotoPerson(suggested, { name: 'Ivan Vzor', personId: 'ivan1' }, 5);
-  const peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  const peopleOf = photo => downloadDetails(photo, directory, 'original', 'sk').people;
   expect(peopleOf(suggested)).toEqual([]);
   expect(peopleOf(entered)).toEqual(['Ivan Vzor']);
   expect(peopleOf({ ...entered, personIds: undefined })).toEqual(['Ivan Vzor']);
@@ -139,7 +139,7 @@ test('someone entered by hand stays when a suggestion had brought the same name'
 });
 
 test('an id that the photo got when a namesake joined the tree does not confirm a suggestion', () => {
-  const [ivan1, ivan2] = tree.people.slice(2), before = tree.people.slice(0, 3), relinked = photo => relinker(before, tree.people)(photo), peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  const [ivan1, ivan2] = tree.people.slice(2), before = tree.people.slice(0, 3), relinked = photo => relinker(before, tree.people)(photo), peopleOf = photo => downloadDetails(photo, directory, 'original', 'sk').people;
   expect([ivan1.id, ivan2.id]).toEqual(['ivan1', 'ivan2']);
   const suggested = relinked(photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true })] }));
   expect(suggested.personIds).toEqual(['ivan1']);
@@ -155,14 +155,14 @@ test('who was taken off the photo leaves no trace for a later suggestion', () =>
   const entered = photoWith({ people: ['Eva Vzorová'], taggedAt: { 'name:eva vzorová': 5, 'name:oto vzor': 6 } }), removed = removePhotoPerson(entered, 'id:eva', directory.index);
   expect(removed.taggedAt).toEqual({ 'name:oto vzor': 6 });
   const again = { ...removed, people: ['Eva Vzorová'], faceTags: [{ id: 'e', name: 'Eva Vzorová', personId: 'eva', x: 10, y: 10, aiSuggested: true, aiAddedPerson: true }] };
-  expect(downloadDetails(again, directory, 'original').people).toEqual([]);
+  expect(downloadDetails(again, directory, 'original', 'sk').people).toEqual([]);
   // A namesake who stays may have been entered under the bare name.
   const both = photoWith({ people: ['Ivan Vzor'], personIds: ['ivan1', 'ivan2'], taggedAt: { 'name:ivan vzor': 5, 'id:ivan2': 6 } });
   expect(removePhotoPerson(both, 'id:ivan2', directory.index)).toMatchObject({ personIds: ['ivan1'], taggedAt: { 'name:ivan vzor': 5 } });
 });
 
 test('a name that only suggestions brought is not confirmed when the first of them is dismissed', () => {
-  const both = photoWith({ people: ['Ivan Vzor', 'Eva Vzorová'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2'), { ...guess('c', 'eva'), name: 'Eva Vzorová' }] }), peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  const both = photoWith({ people: ['Ivan Vzor', 'Eva Vzorová'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2'), { ...guess('c', 'eva'), name: 'Eva Vzorová' }] }), peopleOf = photo => downloadDetails(photo, directory, 'original', 'sk').people;
   expect(peopleOf(both)).toEqual(['Eva Vzorová']);
   const one = removePhotoFaceTag(both, 'a', directory.index);
   expect(one.faceTags).toEqual([{ ...both.faceTags[1], aiAddedPerson: true }, both.faceTags[2]]);
@@ -176,7 +176,7 @@ test('a dismissed suggestion hands nothing on when somebody entered the name, or
   const both = photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2')] });
   const entered = removePhotoFaceTag(addPhotoPerson(both, { name: 'Ivan Vzor' }, 5), 'a', directory.index);
   expect(entered.faceTags).toEqual([both.faceTags[1]]);
-  expect(downloadDetails(entered, directory, 'original').people).toEqual(['Ivan Vzor']);
+  expect(downloadDetails(entered, directory, 'original', 'sk').people).toEqual(['Ivan Vzor']);
   expect(removePhotoFaceTag(both, 'b', directory.index).faceTags).toEqual([both.faceTags[0]]);
   const confirmed = { id: 'b', name: 'Ivan Vzor', personId: 'ivan2', x: 10, y: 10 };
   expect(removePhotoFaceTag(photoWith({ ...both, faceTags: [both.faceTags[0], confirmed] }), 'a', directory.index).faceTags).toEqual([confirmed]);
@@ -280,4 +280,94 @@ test('an undated photo stays undated when it is uploaded again', () => {
   // What a camera wrote is still offered, and Claude's own files are read as before.
   expect(again({ file: { back: 'Pre babku' } }, { taken: '1989-03-05T07:08:09' }).aiMetadata.dateOfPhoto.value).toBe('1989-03-05');
   expect(suggestionsFromFile({ comment: 'Na dvore 1975\nNa rube: Eva', keywords: [APP], byClaude: true }).dateOfPhoto).toBe('1975');
+});
+
+// --- The labels are written in the language of the app and read in both.
+
+const LANGUAGES = ['sk', 'en'], IN_ENGLISH = 'Family Time Box photo: p1';
+const inEnglish = fields => made(fields, 'original', 'en');
+const FULL = {
+  description: 'Na dvore.\nEva spí.', location: 'Vzorov', people: ['Eva Vzorová', 'Ján Vzor (1920)'], series: { id: 's', name: 'Žatva' }, tags: ['leto'], unconfirmed: { location: true, people: [{ name: 'Ján Vzor (1920)', personId: 'jan' }] },
+  file: { printSize: '9 × 13,5 cm', printSizeCalculated: true, originalScan: 'img100', back: 'Pre babku', comment: 'Eva s kravou', keywords: ['voz', 'Miesto: Staré', 'Place: Old', 'Osoba: Oto Vzor', 'Person: Oto Vzor', 'Family Time Box foto: p0'] },
+};
+const unsureDate = { ...FULL, unconfirmed: { ...FULL.unconfirmed, date: true } };
+
+test('all keywords in English, and the same photo in Slovak', () => {
+  expect(inEnglish({ ...unsureDate, dateOfPhoto: '1989-07-15' }).keywords).toEqual(['Place: Vzorov?', 'Person: Eva Vzorová', 'Person: Ján Vzor?', 'Series: Žatva', 'leto', 'Print size: 9x13,5 cm (from the scan)', 'original scan: img100', 'date estimated', IN_ENGLISH, 'voz']);
+  expect(made({ ...unsureDate, dateOfPhoto: '1989-07-15' }).keywords).toEqual(['Miesto: Vzorov?', 'Osoba: Eva Vzorová', 'Osoba: Ján Vzor?', 'Séria: Žatva', 'leto', 'Formát: 9x13,5 cm (podľa skenu)', 'pôvodný sken: img100', 'dátum odhadnutý', APP, 'voz']);
+  expect(inEnglish({ file: { printSize: '9 × 13 cm' } }).keywords).toEqual(['Print size: 9x13 cm', IN_ENGLISH]);
+});
+
+for (const [dateOfPhoto, english, slovak] of [['1989-07-15', 'July 15, 1989', '15. júla 1989'], ['1989-07', 'July 1989', 'júl 1989'], ['1989', '1989', '1989'], ['', 'unknown', 'neznámy']]) test(`the whole comment in both languages: ${english}`, () => {
+  for (const [fields, mark] of [[FULL, ''], ...(dateOfPhoto ? [[unsureDate, ' (?)']] : [])]) {
+    expect(inEnglish({ ...fields, dateOfPhoto }).comment).toBe(`Na dvore.\nEva spí.\nDate: ${english}${mark}\nOn the back: Pre babku\nOriginal comment: Eva s kravou`);
+    expect(made({ ...fields, dateOfPhoto }).comment).toBe(`Na dvore.\nEva spí.\nDátum: ${slovak}${mark}\nNa rube: Pre babku\nPôvodný komentár: Eva s kravou`);
+  }
+  const byClaude = { ...FULL, dateOfPhoto, file: { ...FULL.file, byClaude: true } };
+  expect(inEnglish(byClaude).comment).toBe(`Na dvore.\nEva spí.\nDate: ${english}\nOn the back: Pre babku\nComment (added by Claude): Eva s kravou`);
+  expect(made(byClaude).comment).toBe(`Na dvore.\nEva spí.\nDátum: ${slovak}\nNa rube: Pre babku\nKomentár (doplnil Claude): Eva s kravou`);
+});
+
+test('only the labels depend on the language', () => {
+  const fields = { ...unsureDate, dateOfPhoto: '1989-07-15' }, [slovak, english] = LANGUAGES.map(language => { const { keywords: _keywords, comment: _comment, ...rest } = made(fields, 'original', language); return rest; });
+  expect(english).toStrictEqual(slovak);
+});
+
+/** The photo that an upload of this download becomes when the family confirms what the file says. */
+const uploadedAgain = ({ title, comment, keywords }, { description, dateOfPhoto, unconfirmed, series, tags, people, location }) =>
+  ({ description, dateOfPhoto, unconfirmed, series, tags, people, location, file: { ...toFileDetails({ title, comment, keywords }, 'a.jpg'), back: 'Pre babku' } });
+const meaning = ({ title, comment, keywords }) => {
+  const { other, photoId: _photoId, ...parts } = keywordParts(keywords);
+  return { ...parts, other: [...other].sort(), said: suggestionsFromFile(toFileDetails({ title, comment, keywords }, 'a.jpg')) };
+};
+for (const [first, second] of [LANGUAGES, [...LANGUAGES].reverse()]) for (const byClaude of [undefined, true]) for (const [dateOfPhoto, date] of [['1989-07-15', true], ['1989-07', false], ['1989', true], ['', false]])
+  test(`downloaded ${first}, ${second}, ${first}: the same without leftovers, ${dateOfPhoto || 'no date'}${date ? ' (?)' : ''}${byClaude ? ', comment by Claude' : ''}`, () => {
+    // Not "calculated" here: a keyword does not bring that back. Lines of the texts look like labels; without the app's keyword they are none.
+    const file = { ...FULL.file, keywords: FULL.file.keywords.slice(0, -1), printSizeCalculated: undefined, byClaude, comment: 'Eva s kravou\nDátum: 1911\nDate: 1912\nOriginal comment: x\nNa rube: y' };
+    const start = { ...FULL, description: 'Na dvore.\nPlace: Brno\nMiesto: Brno', dateOfPhoto, unconfirmed: { ...FULL.unconfirmed, date }, file };
+    const plain = (fields, language) => { const result = made(fields, 'original', language); return { ...result, imported: undefined }; };
+    const one = plain(start, first), two = plain(uploadedAgain(one, start), second), three = plain(uploadedAgain(two, start), first);
+    expect(two).toEqual(plain(start, second));
+    expect(three).toEqual(one);
+    expect(meaning(two)).toEqual(meaning(one));
+    expect(meaning(one).said.dateOfPhoto).toBe(dateOfPhoto);
+    // The original comment is complete; the space keeps its lines from being taken for labels.
+    expect(two.comment).toContain('Eva s kravou\n Dátum: 1911\n Date: 1912\n Original comment: x\n Na rube: y');
+    const lines = { sk: /^(?:Dátum|Na rube|Pôvodný komentár|Komentár \(doplnil Claude\)):/gm, en: /^(?:Date|On the back|Original comment|Comment \(added by Claude\)):/gm };
+    expect([two.comment.match(lines[second]).length, two.comment.match(lines[first])]).toEqual([3, null]);
+  });
+
+for (const language of LANGUAGES) for (const [description, dateOfPhoto] of [['Dom.\nDátum: 1950', '1975'], ['Dom.\nDate: 1950', '1975'], ['Dom.\nDate: 1950\nOn the back: 1960', ''], ['Dom.\nNa rube: 1950', '1975'], ['Dom.\nOn the back: 1950', '1975-02-03'], ['Dom.\nOriginal comment: 1930\nKomentár (doplnil Claude): 1931', '']])
+  test(`lines of the description that look like labels stay in it, ${language}: ${JSON.stringify(description)} ${dateOfPhoto}`, () => {
+    const { comment, keywords } = made({ description, dateOfPhoto }, 'original', language), said = suggestionsFromFile({ comment, keywords });
+    expect(said).toMatchObject({ dateOfPhoto, description: description.replace(/\n/g, '\n ') });
+  });
+
+test('a first line like a label of the other language belongs to the description', () => {
+  for (const [language, description] of [['sk', 'Date: 1911'], ['en', 'Dátum: 1911'], ['sk', 'On the back: 1911'], ['en', 'Pôvodný komentár: 1911']]) {
+    const { comment, keywords } = made({ description, dateOfPhoto: '1975' }, 'original', language);
+    expect(suggestionsFromFile({ comment, keywords })).toMatchObject({ dateOfPhoto: '1975', description });
+    expect(made({ description, dateOfPhoto: '1975', file: { comment, keywords } }, 'original', language).comment).toBe(comment);
+  }
+});
+
+test('a Slovak download from before the English labels is read as it was', () => {
+  const old = { comment: 'Dom.\nDate: 1950\nOriginal comment: stodola\nDátum: 1975\nPôvodný komentár: Eva\nOn the back: x', keywords: [APP] };
+  expect(suggestionsFromFile(old)).toMatchObject({ dateOfPhoto: '1975', description: 'Dom.\nDate: 1950\nOriginal comment: stodola' });
+  expect(inEnglish({ description: 'Nové.', file: old }).comment).toBe('Nové.\nDate: unknown\nOriginal comment: Eva\n On the back: x');
+});
+
+test('a tag that looks like a label is written as it is', () => {
+  for (const language of LANGUAGES) for (const tag of ['Place: Vzorov', 'Miesto: Vzorov']) {
+    const { keywords } = made({ tags: [tag] }, 'original', language);
+    expect(keywords).toContain(tag);
+    expect(keywordParts(keywords).place).toBe('Vzorov');
+  }
+});
+
+test('uploaded again, an English download gives the same date', () => {
+  for (const date of ['1989', ...months.flatMap(month => [`1989-${month}`, `1989-${month}-05`, `1989-${month}-28`])]) for (const unsure of [false, true]) {
+    const { title, comment, keywords } = inEnglish({ description: 'Dom z roku 1901.', dateOfPhoto: date, unconfirmed: { date: unsure }, file: { back: '1960' } }), said = suggestionsFromFile({ title, comment, keywords });
+    expect([said.dateOfPhoto, said.unconfirmed]).toEqual([date, unsure ? { date: true } : undefined]);
+  }
 });

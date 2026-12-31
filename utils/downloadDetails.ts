@@ -1,6 +1,6 @@
-import type { FileDetails, Photo } from '../types';
+import type { FileDetails, Language, Photo } from '../types';
 import { isAiMetadata } from './aiMetadata';
-import { BACK_LABEL, CLAUDES_LABEL, composedByApp, DATE_LABEL, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, NO_DATE, ORIGINAL_LABEL, withoutLabels, withoutYears } from './fileDetails';
+import { composedByApp, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, LABELS, labelsIn, withoutLabels, withoutYears } from './fileDetails';
 import { formatPartialDate, isPartialDate, markUnconfirmed } from './partialDates';
 import { personNameKey } from './people';
 import { idKey, isUnconfirmedPerson, nameKey, resolveFaceTag, type PeopleDirectory, type PeopleIndex, type PhotoPerson } from './personDirectory';
@@ -9,7 +9,7 @@ import { faceAt, faceCenter } from './recognizedFaces';
 import { inside, intoFrame, type Point } from './restoredFrame';
 import { foldText } from './textSearch';
 
-/** What a downloaded picture says about itself. The keywords and labels are Slovak, as in the family's scans, so that an upload understands them. */
+/** What a downloaded picture says about itself. The keywords and labels are in the language of the app; an upload understands all of them. */
 export interface DownloadDetails {
   title?: string; comment?: string; keywords: string[]; author?: string; subject?: string;
   taken?: string; // 'YYYY:MM:DD HH:mm:ss'
@@ -20,6 +20,8 @@ export interface DownloadDetails {
   imported?: { title?: string; comment?: string; keywords?: string[] };
   enhanced: boolean;
 }
+
+const FROM_SCAN: Record<Language, string> = { sk: ' (podľa skenu)', en: ' (from the scan)' };
 
 // Not after "5.", "E." or a shortened word; and only before a capital or a number.
 const sentenceEnd = /\n|(?:[!?…]+|\.{2,}|(?<!(?<![\p{L}\d])(?:\p{L}|\d{1,2}|[Ss]v|[Uu]l|[Nn]ám|[Tt]zv|[Nn]apr|[Rr]od|[Nn]ar|[Cc]ca|[Oo]br|[Ii]ng|[Mm]gr|MUDr|JUDr|[Dd]r|[Ss]t|[Mm]l))\.)["“”)»]*(?=\s+["„“(«»]?[\p{Lu}\d])/u;
@@ -44,11 +46,12 @@ const withoutSuggestedPeople = (photo: Photo, { byId, byName }: PeopleIndex): Ph
 };
 
 /** The comment the file came with. That of an earlier download holds it after a label, among texts of the app. */
-const originalComment = (details: FileDetails): { label: string; text: string } | undefined => {
-  const { comment = '', byClaude } = details, startOf = (label: string) => `\n${comment}`.indexOf(`\n${label} `);
-  if (!composedByApp(details)) return { label: byClaude ? CLAUDES_LABEL : ORIGINAL_LABEL, text: comment.trim() };
-  const [label] = [ORIGINAL_LABEL, CLAUDES_LABEL].filter(label => startOf(label) >= 0).sort((a, b) => startOf(a) - startOf(b));
-  return label ? { label, text: comment.slice(startOf(label) + label.length).trim() } : undefined;
+const originalComment = (details: FileDetails): { label: 'original' | 'claudes'; text: string } | undefined => {
+  const { comment = '', byClaude } = details, startOf = (label: string) => `\n${comment}`.indexOf(`\n${label}: `);
+  if (!composedByApp(details)) return { label: byClaude ? 'claudes' : 'original', text: comment.trim() };
+  const [first] = labelsIn(details).flatMap(labels => (['original', 'claudes'] as const).map(label => ({ label, start: startOf(labels[label]), length: labels[label].length + 1 })))
+    .filter(({ start }) => start >= 0).sort((a, b) => a.start - b.start);
+  return first && { label: first.label, text: comment.slice(first.start + first.length).trim() };
 };
 
 const facesOn = (photo: Photo, nameOf: (person: PhotoPerson) => string, directory: PeopleDirectory, enhanced: boolean): DownloadDetails['faces'] => {
@@ -65,7 +68,8 @@ const facesOn = (photo: Photo, nameOf: (person: PhotoPerson) => string, director
 };
 
 /** Only what the family entered or confirmed, and what the file itself brought. Never the notes or the path on disk. */
-export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown: 'original' | 'restored'): DownloadDetails => {
+export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown: 'original' | 'restored', language: Language): DownloadDetails => {
+  const labels = LABELS[language];
   const file = detailsOfShownScan(photo) ?? {}, parts = keywordParts(file.keywords), enhanced = shown === 'restored' && Boolean(photo.restoredUrl);
   const entered = (field: 'description' | 'location' | 'dateOfPhoto') => isAiMetadata(photo, field) ? '' : (photo[field] || '').trim();
   const written = (text = '') => isDeviceText(text) ? '' : text.trim();
@@ -82,15 +86,15 @@ export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown:
     const sameDate = said && date.startsWith(said.date) && (said.unsure || parts.estimated) === unsureDate;
     return saysAlready(held, text) || Boolean(sameDate && saysAlready(held, said.rest));
   };
-  const others = [back && `${BACK_LABEL} ${withoutLabels(back)}`, original && !isKnown(originalText) && `${original.label} ${withoutLabels(originalText)}`].filter(Boolean);
-  const saidDate = date ? markUnconfirmed(formatPartialDate(date, 'sk'), unsureDate) : description || others.length ? NO_DATE : '';
-  const comment = [withoutLabels(description), saidDate && `${DATE_LABEL} ${saidDate}`, ...others].filter(Boolean).join('\n');
+  const others = [back && `${labels.back}: ${withoutLabels(back)}`, original && !isKnown(originalText) && `${labels[original.label]}: ${withoutLabels(originalText)}`].filter(Boolean);
+  const saidDate = date ? markUnconfirmed(formatPartialDate(date, language), unsureDate) : description || others.length ? labels.noDate : '';
+  const comment = [withoutLabels(description), saidDate && `${labels.date}: ${saidDate}`, ...others].filter(Boolean).join('\n');
 
   const series = photo.series?.name ?? (photo.notInSeries?.length ? undefined : parts.series), { printSize, originalScan } = file;
   const keywords = [
-    place && `Miesto: ${place}`, ...people.map(name => `Osoba: ${name}`), series && `Séria: ${series}`, ...(photo.tags || []),
-    printSize && `Formát: ${printSize.replace(/\s*×\s*/g, 'x')}${file.printSizeCalculated ? ' (podľa skenu)' : ''}`, originalScan && `pôvodný sken: ${originalScan}`,
-    unsureDate && 'dátum odhadnutý', `Family Time Box foto: ${photo.id}`, ...parts.other,
+    place && `${labels.place}: ${place}`, ...people.map(name => `${labels.person}: ${name}`), series && `${labels.series}: ${series}`, ...(photo.tags || []),
+    printSize && `${labels.printSize}: ${printSize.replace(/\s*×\s*/g, 'x')}${file.printSizeCalculated ? FROM_SCAN[language] : ''}`, originalScan && `${labels.originalScan}: ${originalScan}`,
+    unsureDate && labels.estimated, `${labels.photoId}: ${photo.id}`, ...parts.other,
   ].flatMap(keyword => keyword ? [keyword.replace(/;/g, ',').replace(/\s+/g, ' ').trim()] : []).filter(Boolean); // Windows separates keywords with ";"
 
   const { taken, author, subject, camera, gps } = file, imported = withoutEmpty({ title: file.title, comment: file.comment, keywords: file.keywords });

@@ -2,8 +2,9 @@ import { test, expect } from '@playwright/test';
 import { ascii, loadSource, raw, tiff, windowsText } from './metadata-files.mjs';
 
 const { parseCommentDate, parsePhotoCommentDate } = await loadSource('utils/photoCommentDates.ts');
-const { detailsOfShownScan, keywordParts, namesNotOnPhoto, shownScanId, suggestionsFromFile, toFileDetails } = await loadSource('utils/fileDetails.ts');
+const { composedByApp, detailsOfShownScan, keywordParts, namesNotOnPhoto, shownScanId, suggestionsFromFile, toFileDetails, withoutLabels } = await loadSource('utils/fileDetails.ts');
 
+const { formatPartialDate, markUnconfirmed } = await loadSource('utils/partialDates.ts');
 const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
 
 const details = (metadata = {}) => toFileDetails({ keywords: [], ...metadata }, 'scan-1.tif');
@@ -238,4 +239,61 @@ test('names of the file that are not on the photo', () => {
   const file = details({ keywords: ['Osoba: Eva Vzorová', 'Osoba: Ján Vzor?', 'Osoba: Peter Vzor', 'Osoba: Mária Vzorová'] });
   expect(namesNotOnPhoto({ people: ['eva  vzorová', 'Peter Vzor (1920)'], faceTags: [{ id: 't', name: 'Mária Vzorová', x: 1, y: 1 }] }, file)).toEqual(['Ján Vzor?']);
   expect(namesNotOnPhoto({ people: ['Ján Vzor'] }, details({ keywords: ['Osoba: Ján Vzor?'] }))).toEqual([]);
+});
+
+// --- Labels in Slovak and English.
+
+for (const [slovak, english] of [
+  ['Miesto: Vzorov?', 'Place: Vzorov?'], ['Osoba: Eva Vzorová (?)', 'Person: Eva Vzorová (?)'], ['Séria: Žatva: deň 1', 'Series: Žatva: deň 1'], ['Formát: 9x13 cm', 'Print size: 9x13 cm'],
+  ['Formát: 9x13 cm (podľa skenu)', 'Print size: 9x13 cm (from the scan)'], ['pôvodný sken: img100', 'original scan: img100'], ['dátum odhadnutý', 'date estimated'], ['Family Time Box foto: abc-1', 'Family Time Box photo: abc-1'],
+]) test(`a keyword means the same in both languages: ${english}`, () => {
+  const { other, ...parts } = keywordParts([english]);
+  expect(other).toEqual([]);
+  expect({ ...parts, other }).toEqual(keywordParts([slovak]));
+  expect(keywordParts([english.toUpperCase().replace(':', ' :')]).other).toEqual([]);
+  expect(keywordParts([slovak, english])).toEqual(keywordParts([slovak]));
+});
+
+test('keywords in two languages name one place and one person', () => {
+  expect(keywordParts(['Miesto: Praha', 'place: praha?', 'Osoba: Eva', 'Person: Eva', 'Person: Ján'])).toEqual({ place: 'praha?', people: ['Eva', 'Ján'], estimated: false, other: [] });
+  expect(keywordParts(['Miesto: Praha', 'Place: Brno']).place).toBeUndefined();
+});
+
+test('keywords of other programs that resemble the labels stay as they are', () => {
+  const other = ['Date: 1999', 'Dátum: 1999', 'Format: JPEG', 'Print size: large', 'date estimated: yes', 'Original comment: x', 'unknown', 'Place', 'Family Time Box photo'];
+  expect(keywordParts(other)).toEqual({ people: [], estimated: false, other });
+  expect(keywordParts(['Format: 9x13 cm']).printSize).toBe('9 × 13 cm');
+});
+
+const KEYWORD = { sk: 'Family Time Box foto: p1', en: 'Family Time Box photo: p1' };
+for (const [language, keyword] of Object.entries(KEYWORD)) test(`a comment with English labels and the ${language} keyword is the app's own`, () => {
+  const said = (comment, more = []) => { const { dateOfPhoto, description, unconfirmed } = suggested({ comment, keywords: [keyword, ...more] }); return [dateOfPhoto, description, unconfirmed]; };
+  expect(said('Dom z roku 1901.\nDate: July 15, 1989')).toEqual(['1989-07-15', 'Dom z roku 1901.', undefined]);
+  expect(said('Dom z roku 1901.\r\nDate: July 1989 (?)\r\nOn the back: 1950')).toEqual(['1989-07', 'Dom z roku 1901.', { date: true }]);
+  expect(said('Dom z roku 1901.\nDate: 1989\nOriginal comment: 1950', ['date estimated'])).toEqual(['1989', 'Dom z roku 1901.', { date: true }]);
+  expect(said('Dom z roku 1901.\nDate: unknown\nOn the back: 1950')).toEqual(['', 'Dom z roku 1901.', undefined]);
+  expect(said('Dom z roku 1901.\nComment (added by Claude): 1950')).toEqual(['', 'Dom z roku 1901.', undefined]);
+  // One line of each language.
+  expect(said('Dom z roku 1901.\nDátum: 1989\nOn the back: 1950')).toEqual(['1989', 'Dom z roku 1901.', undefined]);
+  expect(said('Dom z roku 1901.\nDate: 1989\nNa rube: 1950')).toEqual(['1989', 'Dom z roku 1901.', undefined]);
+});
+
+test('which files the app has written', () => {
+  for (const line of ['Dátum: 1989', 'Date: 1989', 'Na rube: x', 'On the back: x', 'Pôvodný komentár: x', 'Original comment: x', 'Komentár (doplnil Claude): x', 'Comment (added by Claude): x']) for (const keyword of Object.values(KEYWORD)) {
+    const file = { comment: `Dom.\n${line}`, keywords: [keyword] };
+    expect(composedByApp(file)).toBe(true);
+    for (const other of [{ ...file, keywords: ['voz'] }, { ...file, keywords: undefined }, { ...file, byClaude: true }, { ...file, comment: `Dom, ${line}` }]) expect(composedByApp(other)).toBe(false);
+    expect(withoutLabels(`${line}\n${line}`)).toBe(`${line}\n ${line}`);
+  }
+  // Another program's comment is read as before.
+  expect(suggested({ comment: 'Dom z roku 1901.\nDate: 1989' }).dateOfPhoto).toBe('');
+  expect(suggested({ comment: 'Na dvore\nDate: 1989' })).toMatchObject({ dateOfPhoto: '1989', description: 'Na dvore' });
+});
+
+for (const language of ['sk', 'en']) test(`every date that a download writes is read back: ${language}`, () => {
+  const months = Array.from({ length: 12 }, (_, index) => String(index + 1).padStart(2, '0'));
+  for (const date of ['1900', '1989', ...months.flatMap(month => [`1989-${month}`, `1989-${month}-01`, `1989-${month}-12`, `1989-${month}-28`])]) for (const unsure of [false, true]) {
+    const written = markUnconfirmed(formatPartialDate(date, language), unsure);
+    expect({ written, ...parseCommentDate(written) }).toEqual({ written, date, unsure, rest: '' });
+  }
 });

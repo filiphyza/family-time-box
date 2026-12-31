@@ -78,13 +78,13 @@ test('both versions download with their own details, and with the extension of t
   const enhanced = await download(page);
   expect(enhanced.name).toBe('family-time-box-cloud-1.png');
   expect(await pixels(page, enhanced.data)).toEqual(await pixels(page, png));
-  expect(enhanced.said).toMatchObject({ title: 'Memory', comment: 'Memory\nDátum: 1960', keywords: ['Osoba: Ján Vzor', 'Family Time Box foto: cloud-1'] });
+  expect(enhanced.said).toMatchObject({ title: 'Memory', comment: 'Memory\nDate: 1960', keywords: ['Person: Ján Vzor', 'Family Time Box photo: cloud-1'] });
   expect(enhanced.bytes.toString('utf8')).toContain('compositeWithTrainedAlgorithmicMedia');
   await toggle(page).click();
   const original = await download(page), areaOf = ({ bytes }) => bytes.toString('utf8').match(/stArea:x="([^"]*)"/)[1];
   expect(original.name).toBe('family-time-box-cloud-1.jpg');
   expect(await pixels(page, original.data)).toEqual(await pixels(page, jpeg));
-  expect(original.said).toMatchObject({ title: 'Memory', comment: 'Memory\nDátum: 1960' });
+  expect(original.said).toMatchObject({ title: 'Memory', comment: 'Memory\nDate: 1960' });
   expect(original.bytes.toString('utf8')).not.toContain('compositeWithTrainedAlgorithmicMedia');
   expect(Number(areaOf(original))).toBeCloseTo(0.6, 2);
   expect(Number(areaOf(enhanced))).not.toBeCloseTo(0.6, 2);
@@ -114,7 +114,7 @@ test('a text that is still being typed is in the download', async ({ page }) => 
   await back.fill('Pre Evu');
   const second = await download(page, pressed);
   await expect(back).toBeFocused();
-  expect(second.said.comment).toContain('Na rube: Pre Evu');
+  expect(second.said.comment).toContain('On the back: Pre Evu');
   // It is stored as well, before anything else could have saved it.
   await expect.poll(() => page.evaluate(async () => {
     const [{ description, fileDetails }] = await (await import('/services/storageService.ts')).storageService.loadPhotos();
@@ -264,4 +264,16 @@ for (const unavailable of [false, true]) test(`an editor whose file details ${un
   expect([file.said.title, file.said.author]).toEqual(['Garden', unavailable ? undefined : 'Eva Vzorová']);
   await expect(link(page)).toHaveAttribute('aria-busy', 'false');
   await expect(message(page)).toHaveCount(unavailable ? 1 : 0);
+});
+
+test('the labels are in the language of the app at the click, also when it is changed while the editor is open', async ({ page }) => {
+  await seed(page, { location: 'Vzorov', dateOfPhoto: '1989-07-15' });
+  const english = await download(page);
+  expect(english.said).toMatchObject({ comment: 'Memory\nDate: July 15, 1989', keywords: ['Place: Vzorov', 'Family Time Box photo: cloud-1'] });
+  // The settings are behind the editor, so not with the mouse.
+  await page.getByRole('button', { name: 'Settings', exact: true, includeHidden: true }).evaluate(element => element.click());
+  await page.getByRole('button', { name: 'Slovenský', exact: true, includeHidden: true }).evaluate(element => element.click());
+  await expect(link(page)).toHaveAttribute('title', 'Stiahnuť');
+  const slovak = await download(page, () => link(page).evaluate(element => element.click()));
+  expect(slovak.said).toMatchObject({ comment: 'Memory\nDátum: 15. júla 1989', keywords: ['Miesto: Vzorov', 'Family Time Box foto: cloud-1'] });
 });
