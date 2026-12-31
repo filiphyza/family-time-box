@@ -73,7 +73,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 
 | Tool | What it does | Where the family reviews it |
 |---|---|---|
-| `suggest_photo_details` | Date, place and/or description (caption) for a photo | Photo editor: violet "AI suggested" box with Confirm |
+| `suggest_photo_details` | Date, place and/or description (caption) for a photo, or for up to 50 with `photos`: then the answer has a line for each | Photo editor: violet "AI suggested" box with Confirm |
 | `suggest_face_name` | Who a face is (a detected face from `get_photo`, or x/y) | Photo editor: dashed name chip with Confirm, or × to remove |
 | `suggest_relative` | Add a parent, spouse or child (new or existing person) | Family tree: **Suggestions** button → Confirm / Dismiss |
 | `suggest_person_details` | Birth/death dates, places, maiden name, gender | Family tree: **Suggestions** button → Confirm / Dismiss |
@@ -83,11 +83,17 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 
 | Tool | What it does |
 |---|---|
-| `add_photo_notes` | Adds a paragraph to a photo's internal notes |
+| `add_photo_notes` | Adds a paragraph to a photo's internal notes, under the heading "Poznámka (Claude, 22. 12. 2026):" |
+| `edit_photo_note` | Replaces one paragraph that Claude wrote, or removes it with `remove: true` |
+| `update_file_details` | Path, original scan, print size and text on the back, for the scan that is shown; an empty text removes a detail |
+| `set_needs_rescan` | Sets or clears "Needs rescanning" on up to 50 photos |
 | `mark_photo_unconfirmed` | Marks a photo's date, place or people as something the family is not sure about |
 
-These save at once, without a review step, so they can only add: notes are never rewritten or shortened, and a mark can be set but
-not cleared. The family edits notes and clears marks in the app.
+- These save at once, without a review step. The mark of a guess can be set but not cleared: the family does that in the app.
+- A paragraph of the notes counts as Claude's when its first line names Claude and a date in brackets. All others are refused. An
+  empty line ends a paragraph, so Claude's text is stored without empty lines. The date is the day in Slovakia.
+- The file's own texts (title, comment, keywords…) cannot be changed.
+- File data belongs in `update_file_details`, not in notes.
 
 | Tool | What it does |
 |---|---|

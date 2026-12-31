@@ -70,7 +70,7 @@ describe('what a relative gets', () => {
     expect(await edit('get_document', { documentId: 'd1' })).toContain('Secret letter');
     await edit('add_photo_notes', { photoId: 'p1', text: 'More' });
     await edit('update_document', { documentId: 'd1', notes: 'Read', replace: true });
-    expect(records['photoNotes/p1']).toEqual({ notes: 'Secret photo\n\nMore', ...signed });
+    expect(records['photoNotes/p1']).toEqual({ notes: expect.stringMatching(/^Secret photo\n\nPoznámka \(Claude, .*\):\nMore$/), ...signed });
     expect(records['documentNotes/d1']).toEqual({ notes: 'Read', ...signed });
     expect([records['photos/p1'], records['documents/d1']].some(record => 'notes' in record)).toBe(false);
   });
@@ -92,7 +92,8 @@ describe('what a relative gets', () => {
     const records = archive(), before = structuredClone(records), call = await connect(records, 'relative');
     for (const [name, args] of [['suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' }], ['add_photo_notes', { photoId: 'p3', text: 'x' }],
       ['update_document', { documentId: 'd1', name: 'x' }], ['suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' }], ['withdraw_suggestion', { photoId: 'p3', field: 'date' }],
-      ['create_series', { name: 'Vzorov', photoIds: ['p3'] }], ['update_series', { series: 'Vzorov', name: 'x' }], ['dissolve_series', { series: 'Vzorov' }]] as const)
+      ['create_series', { name: 'Vzorov', photoIds: ['p3'] }], ['update_series', { series: 'Vzorov', name: 'x' }], ['dissolve_series', { series: 'Vzorov' }], ['suggest_photo_details', { photos: [{ photoId: 'p3', date: '1975' }] }],
+      ['set_needs_rescan', { photoIds: ['p3'], needsRescan: true }], ['update_file_details', { photoId: 'p3', back: 'x' }], ['edit_photo_note', { photoId: 'p3', paragraph: 'x', remove: true }]] as const)
       expect(await call(name, args)).toContain('“Suggest a correction” in the app');
     expect(await call('list_tree_suggestions')).toContain('“Suggest a correction” in the app');
     expect(records).toEqual(before);
@@ -114,7 +115,10 @@ describe('file details in the hosted form', () => {
 
   it('that cannot be read leave the photos readable, but nothing is changed', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), records = archive(), before = structuredClone(records), call = await connect(records, 'editor', [], 'photoFiles');
-    expect(JSON.parse(await call('get_photo', { photoId: 'p1' }))).toMatchObject({ id: 'p1', notes: 'Private p1' });
+    expect(JSON.parse(await call('get_photo', { photoId: 'p1' }))).toMatchObject({ id: 'p1', notes: 'Private p1', note: expect.stringContaining('File details could not be read just now') });
+    expect(await call('search_photos', {})).toContain('File details could not be read just now');
+    const relative = await connect(records, 'relative', [], 'photoFiles');
+    expect(await relative('get_photo', { photoId: 'p1' }) + await relative('search_photos', {})).not.toMatch(/file details/i);
     expect(await call('suggest_photo_details', { photoId: 'p3', date: '1975' })).toContain('file details of this photo cannot be read');
     expect(records).toEqual(before);
     warn.mockRestore();

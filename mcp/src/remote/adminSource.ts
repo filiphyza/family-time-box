@@ -48,7 +48,7 @@ export class AdminSource implements ArchiveSource {
       this.loadPrivate(PHOTO_FILES).catch(withoutDetails),
     ]);
     const byId = new Map(indexes.docs.map(doc => [doc.id, doc.data()]));
-    return snapshot.docs.map(doc => toArchivePhoto(withFiles(withNotes(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id)), notes.get(doc.id)), files?.get(doc.id))));
+    return snapshot.docs.map(doc => toArchivePhoto({ ...withFiles(withNotes(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id)), notes.get(doc.id)), files?.get(doc.id)), ...(files ? {} : { detailsUnread: true }) }));
   }
 
   async loadDocuments(): Promise<ArchiveDocument[]> {

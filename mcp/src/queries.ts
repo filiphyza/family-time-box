@@ -197,6 +197,8 @@ export interface PhotoSearch {
   offset?: number;
 }
 
+const DETAILS_UNREAD = 'File details could not be read just now';
+
 export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, search: PhotoSearch) => {
   const resolver = personResolver(tree);
   const from = parseDateFilter(search.dateFrom, 'dateFrom');
@@ -242,6 +244,7 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   const page = matches.slice(offset, offset + limit);
   const notes = [
     ...(person && !('id' in person) ? [`"${search.person}" is not in the family tree; matched photo tags by name only.`] : []),
+    ...(photos.some(photo => photo.detailsUnread) ? [`${DETAILS_UNREAD}, so nothing was searched in them.`] : []),
   ];
   return {
     total: matches.length,
@@ -291,6 +294,7 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     tags: photo.tags,
     ...(photo.series ? { series: seriesOf(photo.series) } : {}),
     needsRescan: Boolean(photo.needsRescan),
+    ...(photo.detailsUnread ? { note: `${DETAILS_UNREAD}. This does not mean that there are none; try again later.` } : {}),
     ...detailsOf(shownScanId(photo)),
     // Never their addresses, which carry access tokens.
     ...(photo.otherScans?.length ? { otherScans: photo.otherScans.map(({ id, fileName, width, height, needsRescan }) => ({ scanId: id, fileName, width, height, needsRescan: Boolean(needsRescan), ...detailsOf(id) })) } : {}),

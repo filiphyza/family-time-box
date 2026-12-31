@@ -6,6 +6,8 @@ export const MAX_PHOTOS = 50;
 /** After so many photos in a row that could not be saved, the archive is out of reach. */
 const MOST_FAILURES = 3;
 
+/** The archive for one call: its photos, how to change them, and how to read them again. */
+export interface OpenArchive { photos: ArchivePhoto[]; writer: SuggestionWriter; reread: () => Promise<ArchivePhoto[]> }
 export interface PhotoResult { photoId: string; done: boolean; reason?: string }
 type Plan = (photo: ArchivePhoto) => FieldPatch | null;
 /** refused: by the plan. gone: not in the archive any more. failed: not saved; or `unsure`: it was sent, but no answer came. */
@@ -75,3 +77,17 @@ export class PhotoSaver {
     }
   }
 }
+
+/** One change for each photo. The same call again finishes what was interrupted, because a plan gives null for what is done. */
+export const saveEach = async ({ photos, writer, reread }: OpenArchive, plans: Map<string, Plan>, savedNote: string): Promise<{ saved: boolean | 'unknown'; results: PhotoResult[]; note?: string }> => {
+  const saver = new PhotoSaver(writer), known = new Set(photos.map(({ id }) => id));
+  for (const [id, plan] of plans) if (known.has(id)) await saver.save(id, plan); else saver.refuse(id, 'No photo with this id.');
+  // When no answer came to a save, the archive says whether it went through. If it cannot be read either, that stays unknown.
+  const now = saver.unsure ? await reread().catch(() => undefined) : undefined;
+  if (now) saver.recheck(new Map(now.map(photo => [photo.id, photo])));
+  const note = [
+    saver.incomplete ? 'Not everything is saved. To finish it, send the same call again: what is done already stays as it is.' : '',
+    saver.written ? savedNote : saver.results.every(({ done }) => done) ? 'Everything was already as asked, so nothing was written.' : '',
+  ].filter(Boolean).join(' ');
+  return { saved: saver.written || (saver.unsure ? 'unknown' : false), results: saver.results, ...(note ? { note } : {}) };
+};

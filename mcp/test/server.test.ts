@@ -46,7 +46,7 @@ describe('MCP server', () => {
     const { tools } = await client.listTools();
     const readTools = ['archive_overview', 'get_document', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'list_series', 'list_tree_suggestions', 'search_documents', 'search_photos', 'view_document', 'view_photo'];
     const suggestionTools = ['suggest_face_name', 'suggest_person_details', 'suggest_photo_details', 'suggest_relative', 'withdraw_suggestion'];
-    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools, 'add_document_pages', 'add_photo_notes', 'create_document', 'create_series', 'dissolve_series', 'mark_photo_unconfirmed', 'update_document', 'update_series', 'upload_photos'].sort());
+    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools, 'add_document_pages', 'add_photo_notes', 'create_document', 'create_series', 'dissolve_series', 'edit_photo_note', 'mark_photo_unconfirmed', 'set_needs_rescan', 'update_document', 'update_file_details', 'update_series', 'upload_photos'].sort());
     for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(readTools.includes(tool.name));
     for (const tool of tools) if (tool.name.startsWith('suggest_')) expect(tool.annotations?.destructiveHint).toBe(false);
     expect(client.getInstructions()).toContain('only ever suggestions');
@@ -57,6 +57,15 @@ describe('MCP server', () => {
     const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
     for (const tool of ['create_series', 'update_series', 'dissolve_series']) expect(about(tool)).toContain('"saved" says whether this call changed anything');
     for (const tool of ['update_series', 'dissolve_series']) expect(about(tool)).toContain('with the id of the series');
+  });
+
+  it('says that the direct edits save at once, and where file data belongs', async () => {
+    const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
+    for (const tool of ['set_needs_rescan', 'update_file_details', 'edit_photo_note']) {
+      expect(about(tool)).toMatch(/at once \(no review\), so only when the user asked for this change; then say what was saved/);
+      expect(client.getInstructions()).toContain(tool);
+    }
+    for (const tool of ['suggest_photo_details', 'add_photo_notes', 'update_file_details']) expect(about(tool)).toMatch(/File data .*belongs? in|File data .*belongs here/);
   });
 
   it('says that its uploads keep no file details', async () => {

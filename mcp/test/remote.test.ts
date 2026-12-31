@@ -307,6 +307,25 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await client.close();
   });
 
+  it('saves details, marks and notes of Claude\'s', async () => {
+    const { client } = await authorizeAndConnect(), record = async (path: string) => (await db.doc(path).get()).data();
+    const before = await record('photos/p4');
+    expect((await call(client, 'set_needs_rescan', { photoIds: ['p4', 'nope'], needsRescan: true })).data).toMatchObject({ saved: true, results: [{ done: true }, { done: false }] });
+    expect(await record('photos/p4')).toMatchObject({ needsRescan: true });
+    await call(client, 'set_needs_rescan', { photoIds: ['p4'], needsRescan: false });
+    expect(await record('photos/p4')).toEqual({ ...before, needsRescan: false, changedBy: MEMBER, changedVia: 'claude' });
+    expect((await call(client, 'update_file_details', { photoId: 'p4', back: 'Ján Vzor', path: 'Vzorov\\img4.tif' })).data.saved).toBe(true);
+    await call(client, 'update_file_details', { photoId: 'p4', path: '' });
+    expect((await record('photoFiles/p4'))!.scans).toEqual({ 'p4-legacy-v1': { back: 'Ján Vzor' } });
+    const { notes } = (await call(client, 'add_photo_notes', { photoId: 'p4', text: 'Dvor' })).data;
+    expect((await call(client, 'edit_photo_note', { photoId: 'p4', paragraph: notes, replacement: 'Záhrada' })).data.notes).toMatch(/^Poznámka \(Claude, \d+\. \d+\. \d{4}\):\nZáhrada$/);
+    const { data } = await call(client, 'suggest_photo_details', { photos: [{ photoId: 'p4', location: 'Vzorov' }, { photoId: 'p3', location: 'Vzorov' }] });
+    expect(data.results).toMatchObject([{ done: false }, { done: true, suggested: ['place'] }]);
+    await call(client, 'withdraw_suggestion', { photoId: 'p3', field: 'location' });
+    await Promise.all(['photoFiles/p4', 'photoNotes/p4'].map(path => db.doc(path).delete()));
+    await client.close();
+  });
+
   it('the local connector writes them under the real rules, and notices a change of any record it read', async () => {
     const home = process.env.FTB_MCP_HOME = await mkdtemp(path.join(os.tmpdir(), 'ftb-remote-'));
     const token = await idTokenFor(MEMBER), real = fetch, scan = '7b.x`y\\-1', files = db.doc('photoFiles/p1');

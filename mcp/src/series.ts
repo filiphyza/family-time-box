@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Photo } from '../../types';
 import { collectSeries, editSeries, putInSeries, seriesDates, type PhotoSeries } from '../../utils/photoSeries';
-import type { ArchivePhoto, SuggestionWriter } from './archive';
-import { MAX_PHOTOS, PhotoSaver, type PhotoResult } from './photoSaver';
+import type { ArchivePhoto } from './archive';
+import { MAX_PHOTOS, PhotoSaver, type OpenArchive, type PhotoResult } from './photoSaver';
 import { confirmedValue, findSeries, fold, seriesCalled } from './queries';
 import type { PhotoPatch } from './suggestions';
 
@@ -53,8 +53,6 @@ export const listSeries = (photos: ArchivePhoto[], text = '') => {
   })) };
 };
 
-/** The archive for one call: its photos, how to change them, and how to read them again. */
-export interface SeriesArchive { photos: ArchivePhoto[]; writer: SuggestionWriter; reread: () => Promise<ArchivePhoto[]> }
 /** `saved`: whether this call changed something. */
 export interface SeriesAnswer { saved: boolean | 'unknown'; series: { id: string; name: string; photos: number } | null; results: PhotoResult[]; note?: string }
 
@@ -67,7 +65,7 @@ const cleanName = (name: string) => {
 const byId = (photos: ArchivePhoto[]) => new Map(inAppOrder(photos).map(photo => [photo.id, photo]));
 
 /** The archive as this call finds and changes it. */
-const open = ({ photos, writer, reread }: SeriesArchive) => {
+const open = ({ photos, writer, reread }: OpenArchive) => {
   const loaded = byId(photos), saver = new PhotoSaver(writer);
   let now = new Map(loaded);
   const all = () => collectSeries([...now.values()] as Photo[]), before = all();
@@ -122,7 +120,7 @@ const finish = (archive: Open, id: string, again: string) => !archive.find(id) ?
 
 export interface CreateSeries { name: string; photoIds: string[]; coverPhotoId?: string; move?: boolean }
 
-export const createSeries = async (source: SeriesArchive, input: CreateSeries): Promise<SeriesAnswer> => {
+export const createSeries = async (source: OpenArchive, input: CreateSeries): Promise<SeriesAnswer> => {
   const archive = open(source), { saver } = archive, name = cleanName(input.name), ids = [...new Set(input.photoIds)], { coverPhotoId, move = false } = input;
   if (!ids.length) throw new Error('A series needs at least one photo.');
   if (ids.length > MAX_PHOTOS) throw new Error(`Give at most ${MAX_PHOTOS} photos in one call; add the others with update_series.`);
@@ -164,7 +162,7 @@ export const createSeries = async (source: SeriesArchive, input: CreateSeries): 
 
 export interface UpdateSeries { series: string; name?: string; coverPhotoId?: string; addPhotoIds?: string[]; removePhotoIds?: string[]; move?: boolean }
 
-export const updateSeries = async (source: SeriesArchive, input: UpdateSeries): Promise<SeriesAnswer> => {
+export const updateSeries = async (source: OpenArchive, input: UpdateSeries): Promise<SeriesAnswer> => {
   const archive = open(source), { saver, save, put, settle, photo: photoNow } = archive, { coverPhotoId, move = false } = input;
   const newName = input.name === undefined ? undefined : cleanName(input.name);
   const adding = [...new Set(input.addPhotoIds)], removing = [...new Set(input.removePhotoIds)];
@@ -220,7 +218,7 @@ export const updateSeries = async (source: SeriesArchive, input: UpdateSeries): 
     `send the same call again with series "${id}"${without(leave, noCover)}${moving ? ', and with move: true, only when the user wants to take photos out of another series' : ''}`));
 };
 
-export const dissolveSeries = async (source: SeriesArchive, reference: string): Promise<SeriesAnswer> => {
+export const dissolveSeries = async (source: OpenArchive, reference: string): Promise<SeriesAnswer> => {
   const archive = open(source), { id, name, photos: members } = findSeries(source.photos, reference);
   for (const photo of members) await archive.save(photo.id, stored => planEditSeries(stored, id, null));
   await archive.settle();

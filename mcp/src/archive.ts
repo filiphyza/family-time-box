@@ -13,6 +13,7 @@ export interface DetectedFaceBox { id: string; x: number; y: number; width: numb
 export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'duplicateCheck' | 'isRestoring'> & {
   detectedFaceCount?: number; // Faces the on-device detector found, named or not.
   detectedFaces?: DetectedFaceBox[]; // Their boxes; the embeddings are dropped.
+  detailsUnread?: true; // The file details could not be read, so nobody knows whether there are any.
 };
 
 export type ImageVariant = 'thumbnail' | 'restored' | 'original';
@@ -56,7 +57,7 @@ export const detailsUnreadable = (cause: unknown): never => {
   const { message, code } = cause as Error & { code?: unknown };
   throw Object.assign(new Error(`The file details of this photo cannot be read, so nothing was changed. ${message}`, { cause }), code === undefined ? {} : { code });
 };
-/** For reading, the photos are worth more than their file details. */
+/** For reading, the photos are worth more than their file details; they are marked with `detailsUnread`. */
 export const withoutDetails = (error: unknown): undefined => { console.warn('The file details cannot be read. The photos are shown without them.', (error as Error).message); };
 
 /** There is no such photo, or no longer. */

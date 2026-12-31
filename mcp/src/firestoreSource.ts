@@ -296,7 +296,7 @@ export class FirestoreSource implements ArchiveSource {
     ]);
     return [...records].map(([id, fields]) => {
       fields.id ||= id;
-      return toArchivePhoto(withFiles(withNotes(withIndexes(fields, indexes.get(id)), notes.get(id)), files?.get(id)));
+      return toArchivePhoto({ ...withFiles(withNotes(withIndexes(fields, indexes.get(id)), notes.get(id)), files?.get(id)), ...(files ? {} : { detailsUnread: true }) });
     });
   }
 

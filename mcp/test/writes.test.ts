@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CachedArchive, type SuggestionWriter } from '../src/archive';
@@ -95,6 +95,7 @@ let firestore: FakeFirestore;
 let client: Client;
 let writer: SuggestionWriter;
 
+afterEach(() => { vi.useRealTimers(); });
 beforeAll(async () => {
   home = await mkdtemp(nodePath.join(os.tmpdir(), 'ftb-mcp-home-'));
   process.env.FTB_MCP_HOME = home;
@@ -237,16 +238,18 @@ describe('suggestion tools against Firestore', () => {
   });
 
   it('adds to internal notes and never replaces them', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T23:30:00Z') }); // in Slovakia it is the next day
+    const HEAD = 'Poznámka (Claude, 1. 1. 2027):\n', first = `${HEAD}Album 3, strana 2`;
     const before = firestore.get('photos/p1')!;
-    expect((await call('add_photo_notes', { photoId: 'p1', text: '  Album 3, strana 2 ' })).data).toEqual({ saved: true, photoId: 'p1', notes: 'Album 3, strana 2' });
+    expect((await call('add_photo_notes', { photoId: 'p1', text: '  Album 3, strana 2 ' })).data).toEqual({ saved: true, photoId: 'p1', notes: first });
     // They are kept apart from the photo, which relatives can read.
     expect(firestore.get('photos/p1')).toEqual({ ...before, ...SIGNED });
-    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3, strana 2', ...SIGNED });
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: first, ...SIGNED });
     // Someone writes in the app between the connector's read and write: both texts are kept.
     let raced = false;
-    firestore.beforePatch = path => { if (!raced && path === 'photoNotes/p1') { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: 'Album 3, strana 2\n\nPísala babka' }); } };
+    firestore.beforePatch = path => { if (!raced && path === 'photoNotes/p1') { raced = true; firestore.put(path, { ...firestore.get(path)!, notes: `${first}\n\nPísala babka` }); } };
     await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' });
-    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3, strana 2\n\nPísala babka\n\nFotil dedo', ...SIGNED });
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: `${first}\n\nPísala babka\n\n${HEAD}Fotil dedo`, ...SIGNED });
     const writes = firestore.requests.filter(request => request.method !== 'GET').length;
     expect((await call('add_photo_notes', { photoId: 'p1', text: 'Fotil dedo' })).text).toContain('already contain');
     expect((await call('add_photo_notes', { photoId: 'p1', text: '   ' })).text).toContain('empty');
@@ -256,9 +259,9 @@ describe('suggestion tools against Firestore', () => {
 
   it('moves notes that the photo still carries when it adds to them', async () => {
     firestore.put('photos/p1', { ...firestore.get('photos/p1')!, notes: 'Old' });
-    expect((await call('add_photo_notes', { photoId: 'p1', text: 'New' })).data.notes).toBe('Old\n\nNew');
+    expect((await call('add_photo_notes', { photoId: 'p1', text: 'New' })).data.notes).toMatch(/^Old\n\nPoznámka \(Claude, .*\):\nNew$/);
     expect(firestore.get('photos/p1')).not.toHaveProperty('notes');
-    expect(firestore.get('photoNotes/p1')!.notes).toBe('Old\n\nNew');
+    expect(firestore.get('photoNotes/p1')!.notes).toMatch(/^Old\n\n.*\nNew$/);
   });
 
   it('marks details as unconfirmed, keeping values and earlier marks', async () => {
@@ -377,9 +380,10 @@ describe('file details against Firestore', () => {
     await call('add_photo_notes', { photoId: 'p1', text: 'Album 3' });
     expect(firestore.get('photoFiles/p1')).toEqual(files);
     await writer.updatePhoto('p1', () => ({ [path('back')]: 'x' }));
-    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3', ...SIGNED });
+    const { notes } = firestore.get('photoNotes/p1')!;
+    expect(notes).toMatch(/\nAlbum 3$/);
     await writer.updatePhoto('p1', ({ notes }) => ({ notes: `${notes}!`, location: 'Vzorov', [path('back')]: 'y' }));
-    expect([firestore.get('photoNotes/p1')!.notes, firestore.get('photos/p1')!.location, firestore.get('photoFiles/p1')!.scans[scan]]).toEqual(['Album 3!', 'Vzorov', { comment: 'Vzorov', back: 'y' }]);
+    expect([firestore.get('photoNotes/p1')!.notes, firestore.get('photos/p1')!.location, firestore.get('photoFiles/p1')!.scans[scan]]).toEqual([`${notes}!`, 'Vzorov', { comment: 'Vzorov', back: 'y' }]);
   });
 
   it.each(['photos', 'photoNotes', 'photoFiles', 'photoIndexes'])('plans again when only the record in %s changed meanwhile, whatever is written', async collection => {
@@ -403,7 +407,10 @@ describe('file details against Firestore', () => {
   it('changes nothing while the details cannot be read, which does not mean that there are none', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     firestore.refused = 'photoFiles';
-    expect((await call('get_photo', { photoId: 'p3' })).data).not.toHaveProperty('fileDetails');
+    const { data } = await call('get_photo', { photoId: 'p3' });
+    expect(data).not.toHaveProperty('fileDetails');
+    expect(data.note).toContain('File details could not be read just now');
+    expect((await call('search_photos', { text: 'nothing' })).data.note).toContain('File details could not be read just now');
     const refused = await call('suggest_photo_details', { photoId: 'p3', date: '1975' });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('file details of this photo cannot be read');
@@ -414,5 +421,141 @@ describe('file details against Firestore', () => {
   it('refuses a path that does not name a scan and a field', async () => {
     for (const wrong of ['fileDetails', 'fileDetails.x', 'fileDetails..back', 'fileDetails.x.']) await expect(writer.updatePhoto('p1', () => ({ [wrong]: 'x' }))).rejects.toThrow('fileDetails.<scanId>.<field>');
     expect(firestore.requests.every(({ method }) => method === 'GET')).toBe(true);
+  });
+});
+
+describe('many photos at once, details and Claude\'s own notes', () => {
+  const ids = Array.from({ length: 50 }, (_, at) => `m${at}`);
+  const many = () => { for (const id of ids) firestore.put(`photos/${id}`, { ...structuredClone(rawPhotos[2]), id }); };
+  const commits = () => firestore.requests.filter(({ url }) => url.endsWith(':commit')).length;
+  /** From the commit with this number on, `lost` answers do not arrive, though the change is made. */
+  const loseAnswers = (from: number, lost = 1, reading = () => true) => {
+    let count = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!init?.method && count >= from && !reading()) throw new TypeError('fetch failed');
+      const answer = await firestore.handle(url, init);
+      if (url.endsWith(':commit') && ++count >= from && count < from + lost) throw new TypeError('fetch failed');
+      return answer;
+    }));
+  };
+
+  it('suggests for 50, and one that the family has dated does not stop the others', async () => {
+    many();
+    firestore.put('photos/m7', { ...firestore.get('photos/m7')!, dateOfPhoto: '1980' });
+    const { data } = await call('suggest_photo_details', { photos: ids.map(photoId => ({ photoId, date: '1975', reason: 'Same coats' })) });
+    expect(data.saved).toBe(true);
+    expect(data.results).toHaveLength(50);
+    expect(data.results[7]).toEqual({ photoId: 'm7', done: false, reason: expect.stringContaining('already has a date the family entered ("1980")') });
+    expect(data.results.filter((line: any) => line.done)).toHaveLength(49);
+    expect(data.results[0]).toEqual({ photoId: 'm0', done: true, suggested: ['date'] });
+    expect(firestore.get('photos/m49')).toMatchObject({ dateOfPhoto: '1975', aiMetadata: { dateOfPhoto: { suggestedBy: 'Claude', reason: 'Same coats' } } });
+    expect(firestore.get('photos/m7')).toMatchObject({ dateOfPhoto: '1980' });
+  });
+
+  it('gives every photo its own line, whatever is wrong with it', async () => {
+    const { data } = await call('suggest_photo_details', { photos: [{ photoId: 'nope', date: '1975' }, { photoId: 'p3', date: 'summer' }, { photoId: 'p1' }, { photoId: 'p2', description: 'x'.repeat(2001) }, { photoId: 'p4', location: 'x' }] });
+    expect(data.saved).toBe(false);
+    expect(data.results.map(({ done, reason }: any) => [done, reason])).toEqual([[false, expect.stringContaining('No photo')], [false, expect.stringContaining('YYYY')], [false, expect.stringContaining('at least one')], [false, expect.stringContaining('2000')], [false, expect.stringContaining('already has a place')]]);
+    expect(commits()).toBe(0);
+  });
+
+  it('takes one photo or a list, not both, and no photo twice', async () => {
+    for (const args of [{}, { date: '1975' }, { photoId: 'p3', photos: [{ photoId: 'p3', date: '1975' }] }, { reason: 'x', photos: [{ photoId: 'p3', date: '1975' }] }]) expect((await call('suggest_photo_details', args)).text).toContain('either photoId');
+    expect((await call('suggest_photo_details', { photos: [{ photoId: 'p3', date: '1975' }, { photoId: 'p3', location: 'Vzorov' }] })).text).toMatch(/Nothing was saved.*p3/);
+    expect((await call('suggest_photo_details', { photos: Array.from({ length: 51 }, (_, at) => ({ photoId: `x${at}`, date: '1975' })) })).isError).toBe(true);
+    expect(commits()).toBe(0);
+  });
+
+  it('the form for one photo answers as before', async () => {
+    expect((await call('suggest_photo_details', { photoId: 'p3', date: '1975' })).data).toEqual({ saved: true, photoId: 'p3', suggested: ['date'], note: 'It now waits for the family to confirm or dismiss it in the app (reload the app to see it).' });
+    expect((await call('suggest_photo_details', { photoId: 'p3', date: '1975' })).text).toBe('These values are already suggested on this photo.');
+    expect((await call('suggest_photo_details', { photoId: 'nope', date: '1975' })).text).toBe('No photo with id "nope".');
+  });
+
+  it('a suggestion whose answer was lost counts as made, and the same call again only finishes the rest', async () => {
+    many();
+    loseAnswers(2);
+    const photos = ids.slice(0, 4).map(photoId => ({ photoId, date: '1975' })), { data } = await call('suggest_photo_details', { photos });
+    expect(data.saved).toBe(true);
+    expect(data.results).toEqual(photos.map(({ photoId }) => ({ photoId, done: true, suggested: ['date'] })));
+    const count = commits(), again = (await call('suggest_photo_details', { photos })).data;
+    expect(again.saved).toBe(false);
+    expect(again.results[1]).toEqual({ photoId: 'm1', done: true, reason: 'These values are already suggested on this photo.' });
+    expect(commits()).toBe(count);
+  });
+
+  it('a connection that breaks in the middle: the answer says which are done, and the same call finishes', async () => {
+    many();
+    let up = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!up) throw new TypeError('fetch failed');
+      const answer = await firestore.handle(url, init);
+      if (commits() === 20) up = false;
+      return answer;
+    }));
+    const { data } = await call('set_needs_rescan', { photoIds: ids, needsRescan: true });
+    expect(data.results.filter((line: any) => line.done).map((line: any) => line.photoId)).toEqual(ids.slice(0, 20));
+    expect(data.results).toHaveLength(50);
+    expect(data.note).toContain('same call again');
+    up = true;
+    vi.stubGlobal('fetch', vi.fn(firestore.handle));
+    const again = (await call('set_needs_rescan', { photoIds: ids, needsRescan: true })).data;
+    expect(again.results.every((line: any) => line.done)).toBe(true);
+    expect(commits()).toBe(50);
+  });
+
+  it('says that it does not know when the archive cannot be read again either', async () => {
+    loseAnswers(1, 1, () => false);
+    const { data } = await call('set_needs_rescan', { photoIds: ['p1'], needsRescan: true });
+    expect(data).toMatchObject({ saved: 'unknown', results: [{ photoId: 'p1', done: false, reason: expect.stringContaining('not known whether') }] });
+    expect(data.note).toContain('same call again');
+  });
+
+  it('sets and clears the rescan mark', async () => {
+    expect((await call('set_needs_rescan', { photoIds: ['p1', 'nope', 'p2', 'p1'], needsRescan: true })).data).toMatchObject({ saved: true, needsRescan: true, results: [{ photoId: 'p1', done: true }, { photoId: 'nope', done: false }, { photoId: 'p2', done: true }] });
+    expect(firestore.get('photos/p1')).toMatchObject({ needsRescan: true, ...SIGNED });
+    expect((await call('search_photos', { needsRescan: true })).data.total).toBe(2);
+    expect((await call('set_needs_rescan', { photoIds: ['p1'], needsRescan: false })).data.saved).toBe(true);
+    expect(firestore.get('photos/p1')!.needsRescan).toBe(false);
+    expect((await call('set_needs_rescan', { photoIds: ['p1'], needsRescan: false })).data).toMatchObject({ saved: false, note: expect.stringContaining('already as asked') });
+  });
+
+  it('writes file details of the scan that is shown when it is saved', async () => {
+    firestore.put('photoFiles/p1', { scans: { 'p1-legacy-v1': { comment: 'Vzorov', printSize: '9 × 13 cm', printSizeCalculated: true, back: 'Eva' } } });
+    const { data } = await call('update_file_details', { photoId: 'p1', printSize: '10 × 15 cm', back: '' });
+    expect(data).toMatchObject({ saved: true, photoId: 'p1', now: { printSize: '10 × 15 cm', back: null }, before: { printSize: '9 × 13 cm', back: 'Eva' } });
+    expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { comment: 'Vzorov', printSize: '10 × 15 cm' } }, ...SIGNED });
+    const count = commits();
+    expect((await call('update_file_details', { photoId: 'p1', back: '' })).data).toMatchObject({ saved: false });
+    expect(commits()).toBe(count);
+    // The scans are joined between the read and the write: another one is shown now.
+    let raced = false;
+    firestore.beforePatch = path => { if (!raced && path === 'photos/p1') { raced = true; firestore.put(path, { ...firestore.get(path)!, originalRevision: 'rev.2', otherScans: [{ id: 'p1-legacy-v1' }] }); } };
+    await call('update_file_details', { photoId: 'p1', back: 'Ján Vzor' });
+    expect(firestore.get('photoFiles/p1')!.scans).toEqual({ 'p1-legacy-v1': { comment: 'Vzorov', printSize: '10 × 15 cm' }, 'rev.2': { back: 'Ján Vzor' } });
+  });
+
+  it('refuses to change the file\'s own texts, also together with others', async () => {
+    const refused = await call('update_file_details', { photoId: 'p1', back: 'x', comment: 'y' }).catch(error => ({ isError: true, text: String(error) }));
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('comment');
+    expect(commits()).toBe(0);
+  });
+
+  it('replaces and removes a paragraph of Claude\'s, but not by a forgotten argument', async () => {
+    const own = 'Poznámka (Claude, 22. 12. 2026):\nDvor';
+    firestore.put('photoNotes/p1', { notes: `Babka\n\n${own}` });
+    for (const args of [{}, { replacement: null }, { remove: false }, { remove: true, replacement: 'x' }]) expect((await call('edit_photo_note', { photoId: 'p1', paragraph: own, ...args })).text).toContain('remove: true');
+    expect(commits()).toBe(0);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T23:30:00Z') });
+    const { data } = await call('edit_photo_note', { photoId: 'p1', paragraph: own, replacement: 'Záhrada' }), next = 'Poznámka (Claude, 1. 1. 2027):\nZáhrada';
+    expect(data).toEqual({ saved: true, photoId: 'p1', notes: `Babka\n\n${next}` });
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: `Babka\n\n${next}`, ...SIGNED });
+    // Somebody edits it between the read and the write.
+    let raced = false;
+    firestore.beforePatch = path => { if (!raced && path === 'photoNotes/p1') { raced = true; firestore.put(path, { notes: `Babka\n\n${next}, vraví Eva` }); } };
+    expect((await call('edit_photo_note', { photoId: 'p1', paragraph: next, remove: true })).text).toContain('no such paragraph');
+    expect(firestore.get('photoNotes/p1')!.notes).toBe(`Babka\n\n${next}, vraví Eva`);
+    expect((await call('edit_photo_note', { photoId: 'p1', paragraph: `${next}, vraví Eva`, remove: true })).data.notes).toBe('Babka');
   });
 });

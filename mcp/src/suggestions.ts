@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions } from '../../types';
-import { FROM_FILE } from '../../utils/fileSource';
+import type { FaceTag, FamilyTreeData, FamilyTreeSuggestion, FamilyTreeSuggestionDetails, FamilyTreeSuggestions, Photo } from '../../types';
+import { EDITABLE, withDetail, type EditableDetail } from '../../utils/fileDetails';
+import { FROM_FILE, MOST_LETTERS, shownScanId } from '../../utils/fileSource';
 import { isPartialDate } from '../../utils/partialDates';
 import { normalizePersonName, personLabel, personNameKey } from '../../utils/people';
 import { idKey, isUnconfirmedPerson, nameKey, setUnconfirmedPerson } from '../../utils/personDirectory';
@@ -20,6 +21,7 @@ import { fold, isSuggestedValue, personResolver, type SuggestableField } from '.
 export const SUGGESTED_BY = 'Claude';
 export const MAX_DESCRIPTION = 2000;
 export const MAX_REASON = 500;
+export const MAX_EVIDENCE = 20;
 const MAX_PENDING_TREE_SUGGESTIONS = 200;
 
 /** Firestore-style field paths to new values; `undefined` deletes the field. */
@@ -35,7 +37,10 @@ const FIELD_LABEL: Record<SuggestableField, string> = { dateOfPhoto: 'date', loc
 
 export interface PhotoDetailsInput { date?: string; location?: string; description?: string; reason?: string; basedOnPhotoIds?: string[] }
 
-export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, knownPhotoIds: Set<string>): { patch: PhotoPatch; changed: string[] } => {
+export const ALREADY_SUGGESTED = 'These values are already suggested on this photo.';
+
+/** What the suggestion changes; nothing when all of it is suggested already, as when this very suggestion was saved but no answer came. */
+export const suggestedDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, knownPhotoIds: Set<string>): { patch: PhotoPatch; changed: string[] } => {
   const values: Partial<Record<SuggestableField, string>> = {};
   if (input.date !== undefined) {
     const date = input.date.trim();
@@ -54,6 +59,7 @@ export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
   }
   if (!Object.keys(values).length) throw new Error('Give at least one of date, location or description.');
   const sources = [...new Set(input.basedOnPhotoIds || [])];
+  if (sources.length > MAX_EVIDENCE) throw new Error(`Give at most ${MAX_EVIDENCE} basedOnPhotoIds.`);
   const unknown = sources.filter(id => !knownPhotoIds.has(id) || id === photo.id);
   if (unknown.length) throw new Error(`basedOnPhotoIds must be other photos in the archive: ${unknown.join(', ')}.`);
   const reason = reasonText(input.reason);
@@ -73,23 +79,115 @@ export const planPhotoDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
     patch[`aiMetadata.${field}`] = { value, sourcePhotoIds: sources, suggestedBy: SUGGESTED_BY, ...(reason ? { reason } : {}) };
     changed.push(FIELD_LABEL[field]);
   }
-  if (!changed.length) throw new Error('These values are already suggested on this photo.');
   return { patch, changed };
 };
 
+export const planPhotoDetails: typeof suggestedDetails = (photo, input, knownPhotoIds) => {
+  const plan = suggestedDetails(photo, input, knownPhotoIds);
+  if (!plan.changed.length) throw new Error(ALREADY_SUGGESTED);
+  return plan;
+};
+
 // ---------- direct edits ----------
-// These two save without a review step. They can only add: notes are appended to, never rewritten,
-// and a mark can be set but not cleared, because only the family can say that something is certain.
+// These save without a review step. Of the notes, only paragraphs that Claude wrote can be changed or removed. The mark
+// of a guess can be set but not cleared, because only the family can say that something is certain.
+
+/** What people can change about the file of the shown scan, by the app's own rule. '' removes a detail; an empty patch: it is all so already. */
+export const planFileDetails = (photo: ArchivePhoto, input: Partial<Record<EditableDetail, string>>): PhotoPatch => {
+  const others = Object.keys(input).filter(field => !EDITABLE.includes(field as EditableDetail));
+  if (others.length) throw new Error(`Only ${EDITABLE.join(', ')} can be changed. The file's own texts stay as they are (${others.join(', ')}).`);
+  const given = EDITABLE.filter(field => input[field] !== undefined), scanId = shownScanId(photo);
+  if (!given.length) throw new Error(`Give at least one of ${EDITABLE.join(', ')}.`);
+  let after = photo as Photo;
+  for (const field of given) {
+    const value = input[field]!.trim();
+    if (value.length > MOST_LETTERS) throw new Error(`Keep ${field} under ${MOST_LETTERS} characters.`);
+    after = withDetail(after, scanId, field, value);
+  }
+  const stored = photo.fileDetails?.[scanId], next = after.fileDetails![scanId]!;
+  return Object.fromEntries([...EDITABLE, 'printSizeCalculated' as const].filter(field => stored?.[field] !== next[field]).map(field => [`fileDetails.${scanId}.${field}`, next[field]]));
+};
+
+/** Cleared it is false, as in the app, and not removed: without a value the check of new uploads may set the mark again. */
+export const planNeedsRescan = (photo: ArchivePhoto, needsRescan: boolean): PhotoPatch | null => photo.needsRescan === needsRescan ? null : { needsRescan };
 
 export const MAX_NOTE = 4000;
 
-export const planAddNotes = (photo: ArchivePhoto, text: string): { patch: PhotoPatch; notes: string } => {
-  const addition = text.trim();
-  if (!addition) throw new Error('The note is empty.');
-  if (addition.length > MAX_NOTE) throw new Error(`Keep the note under ${MAX_NOTE} characters.`);
-  const current = photo.notes || '';
-  if (current.includes(addition)) throw new Error('These notes already contain that text.');
+/** The day in Slovakia as the notes write it, "22. 12. 2026"; the hosted connector runs in UTC. */
+export const slovakToday = (now = new Date()): string => {
+  const parts = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Bratislava', day: 'numeric', month: 'numeric', year: 'numeric' }).formatToParts(now);
+  return ['day', 'month', 'year'].map(wanted => parts.find(({ type }) => type === wanted)!.value).join('. ');
+};
+
+const LINE_END = /\r\n|\r(?!\n)|\n/g, EMPTY_LINES = /(?:\r\n|\r(?!\n)|\n)(?:[^\S\r\n]*(?:\r\n|\r(?!\n)|\n))+/g;
+const CLAUDE = /(?<![\p{L}\p{N}_])Claude(?![\p{L}\p{N}_])/u, DAY = /(?<!\d)(?:0?[1-9]|[12]\d|3[01])\.\s*(?:0?[1-9]|1[0-2])\.\s*\d{4}(?!\d)/;
+const sameLines = (text: string) => text.replace(LINE_END, '\n').trim();
+/** Without empty lines: what comes after one is a paragraph of its own, has no heading, and would count as a person's. */
+const oneParagraph = (text: string) => sameLines(text).replace(EMPTY_LINES, '\n');
+
+/** The brackets in the first line that name Claude and a date. */
+const claudesMark = (paragraph: string) => [...paragraph.split(LINE_END)[0].matchAll(/\([^()]*\)/g)].find(([text]) => CLAUDE.test(text) && DAY.test(text));
+export const isClaudesParagraph = (paragraph: string): boolean => Boolean(claudesMark(paragraph.trim()));
+
+const headingOf = (today: string) => `Poznámka (Claude, ${today}):`;
+/** A paragraph of Claude's as heading, the space after it, and text. Brackets that only follow a sentence are no heading, so it has none. */
+const partsOf = (paragraph: string): { heading: string; gap: string; text: string } => {
+  const whole = paragraph.trim(), mark = claudesMark(whole);
+  if (!mark) return { heading: '', gap: '', text: whole };
+  const end = mark.index + mark[0].length, [, colon = '', gap] = /^([^\S\r\n]*:)?(\s*)/.exec(whole.slice(end))!, text = whole.slice(end + colon.length + gap.length);
+  if (colon || !mark.index || /[\r\n]/.test(gap)) return { heading: whole.slice(0, end) + colon, gap, text };
+  return { heading: '', gap: '', text: text ? whole : whole.slice(0, mark.index).trimEnd() };
+};
+
+/** New text of Claude's as one paragraph; a heading that names Claude without a date gets one. */
+const claudesText = (text: string, today: string) => {
+  const paragraph = oneParagraph(text);
+  if (paragraph.length > MAX_NOTE) throw new Error(`Keep the note under ${MAX_NOTE} characters.`);
+  const whole = paragraph.replace(/^([^\n()]*\((?:doplnil )?Claude)(?=\)[^\S\n]*:)/, (_, start) => `${start}, ${today}`), body = partsOf(whole).text;
+  if (!body) throw new Error('The text of the note is empty.');
+  return { whole, body };
+};
+
+export const planAddNotes = (photo: ArchivePhoto, text: string, today: string): { patch: PhotoPatch; notes: string } => {
+  const { whole, body } = claudesText(text, today), current = photo.notes || '';
+  // Without its heading, which may be of another day or, in older notes, not there.
+  if (oneParagraph(current).includes(body)) throw new Error('These notes already contain that text.');
+  const addition = isClaudesParagraph(whole) ? whole : `${headingOf(today)}\n${whole}`;
   const notes = current.trim() ? `${current.trimEnd()}\n\n${addition}` : addition;
+  return { patch: { notes }, notes };
+};
+
+/** The paragraphs with their places in the notes. */
+const paragraphsOf = (notes: string) => {
+  const gaps = [...notes.matchAll(EMPTY_LINES)], starts = [0, ...gaps.map(gap => gap.index + gap[0].length)], ends = [...gaps.map(gap => gap.index), notes.length];
+  return starts.map((start, at) => ({ start, end: ends[at], text: notes.slice(start, ends[at]) })).filter(({ text }) => text.trim());
+};
+
+/** Changes one paragraph that Claude wrote, or removes it (null). Everything else in the notes stays character for character. */
+export const planEditNote = (photo: ArchivePhoto, { paragraph, replacement, today }: { paragraph: string; replacement: string | null; today: string }): { patch: PhotoPatch; notes: string } => {
+  const current = photo.notes || '', wanted = sameLines(paragraph), all = paragraphsOf(current), found = all.filter(({ text }) => sameLines(text) === wanted);
+  if (!wanted) throw new Error('The paragraph is empty.');
+  if (paragraphsOf(wanted).length > 1) throw new Error('Give one paragraph only. An empty line ends a paragraph.');
+  const next = replacement === null ? undefined : claudesText(replacement, today);
+  if (!found.length) {
+    if (next && all.some(({ text }) => isClaudesParagraph(text) && sameLines(partsOf(text).text) === next.body)) throw new Error('Nothing was changed: that paragraph is not in the notes, but the new text is already there, perhaps from an earlier call.');
+    throw new Error('There is no such paragraph in the notes. Give the whole paragraph with its heading, exactly as get_photo has it now. If somebody edited it meanwhile, it is not only Claude\'s any more: ask the user.');
+  }
+  if (!isClaudesParagraph(wanted)) throw new Error('This paragraph does not count as Claude\'s, so only the family changes it, in the app. Claude\'s is one whose first line names Claude and a date in brackets, such as "Poznámka (Claude, 22. 12. 2026):". What stands after an empty line is a paragraph of its own, also below such a heading, because a person may have written it.');
+  if (found.length > 1) throw new Error(`This paragraph is in the notes ${found.length} times, so it is not clear which one is meant. The family can change it in the app.`);
+
+  const [{ start, end, text }] = found;
+  if (next) {
+    const { heading, gap, text: old } = partsOf(text);
+    if (sameLines(old) === next.body) throw new Error('The paragraph says that already.');
+    const from = start + text.indexOf(text.trim()), dated = heading ? heading.replace(/\([^()]*\)/g, mark => CLAUDE.test(mark) ? mark.replace(DAY, () => today) : mark) : headingOf(today);
+    const notes = `${current.slice(0, from)}${dated}${gap || '\n'}${next.body}${current.slice(from + text.trim().length)}`;
+    return { patch: { notes }, notes };
+  }
+  const at = all.indexOf(found[0]), before = all[at - 1], after = all[at + 1];
+  // Of the two gaps around it the smaller one stays.
+  const [gap] = before && after ? [current.slice(before.end, start), current.slice(end, after.start)].sort((a, b) => a.length - b.length) : [''];
+  const notes = `${before ? current.slice(0, before.end) : ''}${gap}${after ? current.slice(after.start) : ''}`;
   return { patch: { notes }, notes };
 };
 

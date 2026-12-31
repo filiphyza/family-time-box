@@ -6,11 +6,13 @@ import { CachedArchive, imageReference, type ImageVariant } from './archive';
 import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
-import { MAX_PHOTOS } from './photoSaver';
+import { MAX_PHOTOS, saveEach, type OpenArchive } from './photoSaver';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
-import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries, type SeriesAnswer, type SeriesArchive } from './series';
-import { MAX_NOTE, planAddNotes, planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
+import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries } from './series';
+import { ALREADY_SUGGESTED, MAX_DESCRIPTION, MAX_EVIDENCE, MAX_NOTE, MAX_REASON, planAddNotes, planEditNote, planFaceName, planFileDetails, planMarkUnconfirmed, planNeedsRescan, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, slovakToday, suggestedDetails, type PhotoPatch } from './suggestions';
+import { EDITABLE } from '../../utils/fileDetails';
+import { MOST_LETTERS, shownScanId } from '../../utils/fileSource';
 import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
 
 /**
@@ -34,7 +36,8 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
 - Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
-- Two tools save at once, without review: add_photo_notes adds text to a photo's internal notes, and mark_photo_unconfirmed marks a date, place or person as a guess. Use them only when the user asked for that change, and say what you saved. Neither can remove anything: editing notes and clearing a mark is done by the family in the app.
+- These tools save at once, without review: add_photo_notes adds a paragraph to a photo's internal notes, edit_photo_note replaces or removes one that Claude wrote, mark_photo_unconfirmed marks a date, place or person as a guess, update_file_details sets path, original scan, print size and text on the back, and set_needs_rescan sets or clears the mark for a better scan. Use them only when the user asked for that change, and say what you saved. What people wrote in the notes is edited, and the mark of a guess cleared, only by the family in the app.
+- File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes.
 - Photo series (one event: a wedding, a trip) are not suggestions either: create_series, update_series and dissolve_series save at once, without review. Use them only when the user asked for that change, and say what you saved, also for which photos it was not ("results" has a line for each). A photo is in one series at most: move: true takes it out of another one, so pass it only when the user wants that.
 - People may share a full name. What must be unique is the combination of full name, maiden name and birth date. So the same name does not mean the same person: compare maiden names and birth dates, use ids when a name is shared, and give the birthDate and maidenName you know for a new person.
 - The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "?" stands for an unknown year, as in "(1960 - ?)" or "(? - ?)", and a single year, "(1960)", means the family confirmed that the person still lives ("living": true). Never conclude from a missing date of death that someone lives. A tagged name without years has no card in the family tree, or is shared by several people and nobody chose which one. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
@@ -297,6 +300,18 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     source.invalidate(); // Plan against fresh data.
     return { source, writer };
   };
+  /** For changes of several photos: they are read fresh, also for the tools called next. */
+  const savingPhotos = async (change: (archive: OpenArchive) => Promise<object>) => {
+    try {
+      const { source, writer } = await writerFor();
+      const reread = () => { source.invalidate(); return source.loadPhotos(); };
+      try { return json(await change({ photos: await source.loadPhotos(), writer, reread })); }
+      finally { source.invalidate(); }
+    } catch (error) { return failure(error); }
+  };
+  const onlyWhenAsked = 'Saves at once (no review), so only when the user asked for this change; then say what was saved.';
+  const lineForEach = '"results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything, or "unknown" when the connection was lost; "note" says how to finish what is not done.';
+  const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
   const pendingNote = 'It now waits for the family to confirm or dismiss it in the app (reload the app to see it).';
   const detailsShape = {
     birthDate: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD.'),
@@ -312,21 +327,42 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_photo_details', {
     title: 'Suggest photo date, place or description',
-    description: 'Proposes a date, place and/or description (caption) for a photo. Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Descriptions should follow the archive\'s language (usually Slovak) and use people\'s caption names (nameUsedInCaptions from get_person).',
+    description: `Proposes a date, place and/or description (caption) for a photo, or for up to ${MAX_PHOTOS} different photos at once with "photos". Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Descriptions should follow the archive's language (usually Slovak) and use people's caption names (nameUsedInCaptions from get_person). File data (path, original scan, print size, text on the back) belongs in update_file_details, not here. With "photos", ${lineForEach}`,
     inputSchema: {
-      photoId: z.string(),
+      photoId: z.string().optional().describe('One photo, with the values beside it.'),
       date: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD; as precise as the evidence allows.'),
       location: z.string().optional(),
-      description: z.string().max(2000).optional(),
+      description: z.string().max(MAX_DESCRIPTION).optional(),
       ...evidenceShape,
+      // Limits are checked for each photo, so that one that is too long does not stop the others.
+      photos: z.array(z.object({
+        photoId: z.string(), date: z.string().optional(), location: z.string().optional(), description: z.string().optional().describe(`At most ${MAX_DESCRIPTION} characters.`),
+        reason: z.string().optional().describe(`At most ${MAX_REASON} characters.`), basedOnPhotoIds: z.array(z.string()).optional().describe(`At most ${MAX_EVIDENCE}.`),
+      })).min(1).max(MAX_PHOTOS).optional().describe('Instead of photoId and all values beside it: several photos, each once with its own values.'),
     },
     annotations: suggests,
-  }, async ({ photoId, date, location, description, reason, basedOnPhotoIds }) => {
+  }, async ({ photos, photoId, date, location, description, reason, basedOnPhotoIds }) => {
     try {
+      const beside = [photoId, date, location, description, reason, basedOnPhotoIds].some(value => value !== undefined);
+      if (photos ? beside : photoId === undefined) throw new Error('Nothing was saved. Give either photoId with its values, or photos with the values of each, not both.');
+      if (photos) {
+        const twice = [...new Set(photos.map(item => item.photoId).filter((id, at, ids) => ids.indexOf(id) !== at))];
+        if (twice.length) throw new Error(`Nothing was saved. More than once in this call: ${twice.join(', ')}. Give each photo once, with all its values.`);
+        return await savingPhotos(async archive => {
+          const known = new Set(archive.photos.map(photo => photo.id)), suggested = new Map<string, string[]>();
+          const answer = await saveEach(archive, new Map(photos.map(({ photoId: id, ...input }) => [id, photo => {
+            const { patch, changed } = suggestedDetails(photo, input, known);
+            if (!changed.length) return null;
+            suggested.set(id, changed);
+            return patch;
+          }])), 'The suggestions now wait for the family to confirm or dismiss them in the app (reload the app to see them).');
+          return { ...answer, results: answer.results.map(line => !line.done ? line : suggested.has(line.photoId) ? { ...line, suggested: suggested.get(line.photoId) } : { ...line, reason: ALREADY_SUGGESTED }) };
+        });
+      }
       const { source, writer } = await writerFor();
       const known = new Set((await source.loadPhotos()).map(photo => photo.id));
       let changed: string[] = [];
-      await writer.updatePhoto(photoId, photo => {
+      await writer.updatePhoto(photoId!, photo => {
         const plan = planPhotoDetails(photo, { date, location, description, reason, basedOnPhotoIds }, known);
         changed = plan.changed;
         return plan.patch;
@@ -341,7 +377,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('add_photo_notes', {
     title: 'Add to a photo\'s internal notes',
-    description: 'Adds a paragraph to the end of a photo\'s internal notes and saves it at once (no review). Existing notes are kept. Notes are for the family only: shown in the photo editor, not in the viewer or slideshow, found by search, and used as background when AI writes a description. Use the archive\'s language (usually Slovak). For a caption use suggest_photo_details instead.',
+    description: 'Adds a paragraph to the end of a photo\'s internal notes and saves it at once (no review), so only when the user asked for it; then say what was saved. Existing notes are kept. It gets the heading "Poznámka (Claude, <today>):", unless the text begins with a heading that names Claude and a date in brackets, and stays one paragraph: an empty line in it becomes a line break. File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes. To change such a paragraph later use edit_photo_note. Notes are for the family only: shown in the photo editor, not in the viewer or slideshow, found by search, and used as background when AI writes a description. Use the archive\'s language (usually Slovak). For a caption use suggest_photo_details instead.',
     inputSchema: { photoId: z.string(), text: z.string().max(MAX_NOTE).describe('The text to add.') },
     annotations: edits,
   }, async ({ photoId, text }) => {
@@ -349,7 +385,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const { source, writer } = await writerFor();
       let notes = '';
       await writer.updatePhoto(photoId, photo => {
-        const plan = planAddNotes(photo, text);
+        const plan = planAddNotes(photo, text, slovakToday());
         notes = plan.notes;
         return plan.patch;
       });
@@ -383,16 +419,71 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     } catch (error) { return failure(error); }
   });
 
-  const seriesTool = async (change: (archive: SeriesArchive) => Promise<SeriesAnswer>) => {
+  server.registerTool('edit_photo_note', {
+    title: 'Edit Claude\'s own note on a photo',
+    description: `Replaces or removes one paragraph of a photo's internal notes that Claude wrote. ${onlyWhenAsked} Claude's is only a paragraph whose first line names Claude and a date in brackets, e.g. "Poznámka (Claude, 22. 12. 2026):"; all others are refused, also a part of Claude's text that stands after an empty line. The other paragraphs stay as they are. A replacement keeps the heading and gets today's date in it. Returns the notes as they are now.`,
+    inputSchema: {
+      photoId: z.string(),
+      paragraph: z.string().describe('The whole paragraph with its heading, exactly as in "notes" of get_photo. Paragraphs are separated by empty lines.'),
+      replacement: z.string().max(MAX_NOTE).nullish().describe('The new text, without a heading. It stays one paragraph: an empty line in it becomes a line break.'),
+      remove: z.boolean().optional().describe('true, without replacement: removes the paragraph.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ photoId, paragraph, replacement, remove = false }) => {
+    try {
+      // Removing has to be said, so that a forgotten replacement removes nothing.
+      if (remove === (typeof replacement === 'string')) throw new Error('Nothing was changed. Give either the replacement, or remove: true to remove the paragraph.');
+      const { source, writer } = await writerFor();
+      let notes = '';
+      await writer.updatePhoto(photoId, photo => {
+        const plan = planEditNote(photo, { paragraph, replacement: replacement ?? null, today: slovakToday() });
+        notes = plan.notes;
+        return plan.patch;
+      });
+      source.invalidate();
+      return json({ saved: true, photoId, notes });
+    } catch (error) { return failure(error); }
+  });
+
+  const detail = z.string().max(MOST_LETTERS).optional();
+  server.registerTool('update_file_details', {
+    title: 'Edit the file details of a photo',
+    description: `Sets what is known about the file and the print of the scan that is shown: path, original scan, print size and text on the back. ${onlyWhenAsked} File data belongs here, not in notes. Only the given details change; a value that is there is replaced, and an empty text removes it, so look at get_photo first. The file's own texts (title, comment, keywords…) cannot be changed. "before" and "now" have the given details as they were and as they are.`,
+    // Strict, so that a text of the file is refused and not silently left out.
+    inputSchema: z.strictObject({
+      photoId: z.string(),
+      path: detail.describe('Where the file is on the family\'s disk.'),
+      originalScan: detail.describe('Name of the scan this file was made from, e.g. "img100".'),
+      printSize: detail.describe('Size of the paper print, e.g. "9 × 13 cm".'),
+      back: detail.describe('Text on the back of the print, word for word.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ photoId, ...input }) => {
     try {
       const { source, writer } = await writerFor();
-      const reread = () => { source.invalidate(); return source.loadPhotos(); };
-      try { return json(await change({ photos: await source.loadPhotos(), writer, reread })); }
-      finally { source.invalidate(); }
+      let sent: PhotoPatch | undefined, before = {}, now = {};
+      await writer.updatePhoto(photoId, photo => {
+        const patch = planFileDetails(photo, input), scanId = shownScanId(photo), stored = photo.fileDetails?.[scanId], given = EDITABLE.filter(field => input[field] !== undefined);
+        now = Object.fromEntries(given.map(field => [field, input[field]!.trim() || null]));
+        // The plan runs again when no answer came to a save that went through: then this is what was there before it.
+        if (!Object.keys(patch).length && sent) return null;
+        before = Object.fromEntries(given.map(field => [field, stored?.[field] ?? null]));
+        if (!Object.keys(patch).length) return null;
+        return sent = patch;
+      });
+      source.invalidate();
+      return json({ saved: Boolean(sent), photoId, before, now, note: sent ? 'Reload the app to see the change.' : 'Everything was already as asked, so nothing was written.' });
     } catch (error) { return failure(error); }
-  };
-  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything, or "unknown" when the connection was lost; "note" says how to finish what is not done.';
-  const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
+  });
+
+  server.registerTool('set_needs_rescan', {
+    title: 'Mark photos for a better scan',
+    description: `Sets or clears the mark "Needs rescanning" on up to ${MAX_PHOTOS} photos, for a scan that is damaged or breaks off. ${onlyWhenAsked} ${lineForEach} The marked ones: search_photos with needsRescan.`,
+    inputSchema: { photoIds: photoIdList.min(1).describe(`Up to ${MAX_PHOTOS}.`), needsRescan: z.boolean().describe('true sets the mark, false clears it.') },
+    annotations: edits,
+  }, ({ photoIds, needsRescan }) => savingPhotos(async archive => ({ needsRescan, ...await saveEach(archive, new Map(photoIds.map(id => [id, photo => planNeedsRescan(photo, needsRescan)])), 'Reload the app to see the change.') })));
+
+  const savesAtOnce = `${onlyWhenAsked} ${lineForEach}`;
   const moveShape = z.boolean().optional().describe('true: also take photos out of another series they are in. Only when the user wants that; otherwise they are refused.');
 
   server.registerTool('create_series', {
@@ -405,7 +496,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, input => seriesTool(archive => createSeries(archive, input)));
+  }, input => savingPhotos(archive => createSeries(archive, input)));
 
   server.registerTool('update_series', {
     title: 'Change a photo series',
@@ -419,14 +510,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, input => seriesTool(archive => updateSeries(archive, input)));
+  }, input => savingPhotos(archive => updateSeries(archive, input)));
 
   server.registerTool('dissolve_series', {
     title: 'Dissolve a photo series',
     description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption send the call again with the id of the series.`,
     inputSchema: { series: z.string().describe('Id or whole name, from list_series.') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, ({ series }) => seriesTool(archive => dissolveSeries(archive, series)));
+  }, ({ series }) => savingPhotos(archive => dissolveSeries(archive, series)));
 
   server.registerTool('suggest_face_name', {
     title: 'Suggest who a face is',
