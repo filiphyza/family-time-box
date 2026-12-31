@@ -140,22 +140,17 @@ const oldParts = (packet: Packet, details: DownloadDetails, alsoGoes: (part: Par
   return partsThat(packet, goes);
 };
 
-/** The packet without these parts, and with `added` at the end of its properties. */
-const rewritten = ({ xml, root, rdf }: Packet, removed: Part[], added = '') => {
+/** A part that goes, or what stands in its place `now`. */
+interface Change { start: number; end: number; now?: string }
+/** The root element with these changes, in the order of their places, and with `added` at the end of its properties. */
+const withChanges = ({ xml, root, rdf }: Packet, changes: Change[], added = '') => {
   let written = '', at = root.start;
-  for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
-  written += xml.slice(at, rdf.contentEnd).trimEnd() + added + xml.slice(rdf.contentEnd, root.end);
-  return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
+  for (const { start, end, now } of changes) { const before = xml.slice(at, start); written += now === undefined ? before.trimEnd() : before + now; at = end; }
+  return written + xml.slice(at, rdf.contentEnd).trimEnd() + added + xml.slice(rdf.contentEnd, root.end);
 };
-
-/** The packet without these parts, and with these properties in a description of their own. */
-const withProperties = (old: Packet, removed: Part[], properties: string) => {
-  if (!properties) return rewritten(old, removed);
-  const isAbout = ({ name }: Part) => name === `{${RDF}}about` || name === '{}about';
-  const about = descriptionsOf(old).flatMap(({ attributes }) => attributes).find(isAbout)?.value ?? '""';
-  const used = Object.entries(NAMESPACES).filter(([prefix]) => properties.includes(`${prefix}:`)), names = used.map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
-  return rewritten(old, removed, `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${names}>${properties}</rdf:Description>`);
-};
+const wrapped = (root: string) => `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${root}<?xpacket end="w"?>`;
+/** The packet without these parts, and with `added` at the end of its properties. */
+const rewritten = (packet: Packet, removed: Part[], added = '') => wrapped(withChanges(packet, removed, added));
 
 const propertiesOf = (details: DownloadDetails, pixels?: StoredPixels) => [
   inLanguages('dc:title', details.title),
@@ -184,7 +179,13 @@ export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels
     ...details.enhanced ? ['Iptc4xmpExt:DigitalSourceType'] : [],
     ...details.imported ? ['ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords'] : [],
   ].map(fullName));
-  return withProperties(old, oldParts(old, details, ({ name }) => replaced.has(name)), propertiesOf(details, pixels));
+  const removed = oldParts(old, details, ({ name }) => replaced.has(name)), properties = propertiesOf(details, pixels);
+  if (!properties) return rewritten(old, removed);
+
+  const isAbout = ({ name }: Part) => name === `{${RDF}}about` || name === '{}about';
+  const about = descriptionsOf(old).flatMap(({ attributes }) => attributes).find(isAbout)?.value ?? '""';
+  const used = Object.entries(NAMESPACES).filter(([prefix]) => properties.includes(`${prefix}:`)), names = used.map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
+  return rewritten(old, removed, `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${names}>${properties}</rdf:Description>`);
 };
 
 /** For a packet that gets no new texts: only what contradicts the details goes. null: it is damaged, or nothing is left. */
@@ -203,19 +204,30 @@ const OF_OLD_PIXELS = [
   '{http://ns.acdsee.com/regions/}', '{http://ns.adobe.com/hdr-gain-map/', ...['container/', 'depthmap/', 'image/', 'panorama/', 'camera/}MotionPhoto', 'camera/}MicroVideo'].map(name => `{http://ns.google.com/photos/1.0/${name}`),
 ];
 
-/** The packet for the same picture turned upright, as `turnedExif`. null: it is damaged, or nothing is left. */
-export const turnedXmp = (packet: string, { width, height }: { width: number; height: number }, sideways: boolean): string | null => {
+/**
+ * The packet for the same picture turned upright, as `turnedExif`, in at most `limit` bytes: new values stand where the old ones did. When
+ * they do not fit, the outdated ones only go, which never makes it longer. null: it is damaged, or nothing is left.
+ */
+export const turnedXmp = (packet: string, { width, height }: { width: number; height: number }, sideways: boolean, limit: number): string | null => {
   const old = read(packet);
   if (!old) return null;
   const parts = descriptionsOf(old).flatMap(({ attributes, children }) => [...attributes, ...children]);
   const numberOf = (name: string) => { const part = parts.find(part => part.name === fullName(name)); return part && /\d+(?:\/\d+)?/.exec(textOf(part))?.[0]; };
   const x = numberOf('tiff:XResolution'), y = numberOf('tiff:YResolution');
-  const now = {
+  const now = new Map(Object.entries({
     'tiff:Orientation': '1', 'tiff:ImageWidth': `${width}`, 'tiff:ImageLength': `${height}`, 'exif:PixelXDimension': `${width}`, 'exif:PixelYDimension': `${height}`, 'exif:ColorSpace': '1',
     ...sideways && x && y ? { 'tiff:XResolution': y, 'tiff:YResolution': x } : {},
-  };
-  const changed = Object.entries(now).filter(([name]) => parts.some(part => part.name === fullName(name))), names = new Set(changed.map(([name]) => fullName(name)));
-  const removed = partsThat(old, ({ name }) => names.has(name) || OF_OLD_PIXELS.some(start => name.startsWith(start)));
-  if (!changed.length && old.rdf.children.every(child => removed.includes(child))) return null;
-  return withProperties(old, removed, changed.map(([name, value]) => property(name, value)).join(''));
+  }).map(([name, value]) => [fullName(name), value]));
+  const removed = partsThat(old, ({ name }) => OF_OLD_PIXELS.some(start => name.startsWith(start)));
+  if (old.rdf.children.every(child => removed.includes(child))) return null;
+  const outdated = parts.filter(({ name }) => now.has(name));
+  const replaced = outdated.map((part): Change => {
+    const value = now.get(part.name)!, { start, end } = part, whole = old.xml.slice(start, end);
+    if (!('contentEnd' in part)) return { start, end, now: `${whole.slice(0, -part.value.length)}"${value}"` };
+    START.lastIndex = start;
+    const [tag] = START.exec(old.xml)!, { contentEnd } = part as Element;
+    return contentEnd < 0 ? { start, end } : { start, end, now: `${tag}${value}${old.xml.slice(contentEnd, end)}` };
+  });
+  const changed = (changes: Change[]) => withChanges(old, [...removed, ...changes].sort((a, b) => a.start - b.start)), turned = changed(replaced);
+  return [wrapped(turned), turned, changed(outdated.map(({ start, end }) => ({ start, end })))].find(text => new TextEncoder().encode(text).length <= limit) ?? null;
 };

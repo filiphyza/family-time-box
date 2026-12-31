@@ -441,6 +441,28 @@ test('turned: XMP keeps its texts, with the new size and without old areas, prev
   expect(xmpOf(back).length).toBe(xmpOf(once).length);
 });
 
+test('turned: XMP that almost fills its segment is never lost', () => {
+  const all = 'tiff:Orientation="6" tiff:XResolution="300/1" tiff:YResolution="200/1" tiff:ImageWidth="60" tiff:ImageLength="40" exif:PixelXDimension="60" exif:PixelYDimension="40" exif:ColorSpace="65535"';
+  const texts = `${xmpList('dc:title', 'Alt', 'Žatva')}${xmpList('dc:subject', 'Bag', 'leto', 'voz')}`, bare = packet => Buffer.from(packet.toString().replace(/<\?xpacket.*?\?>\s*/g, ''));
+  const most = 65_533 - XMP.length, names = ['tiff:Orientation', 'tiff:ImageWidth', 'tiff:XResolution', 'exif:PixelYDimension'];
+  for (const [properties, wrapped] of [['tiff:Orientation="6"', true], [all, true], [all, false], [all.replace('ImageWidth="60"', 'ImageWidth="6"'), false], ['', false]]) {
+    const make = length => { const packet = xmp(`${texts}<xmp:Label>${'x'.repeat(length)}</xmp:Label>`, `${TIFF_NAMES} ${properties}`); return wrapped ? packet : bare(packet); }, empty = make(0).length;
+    for (let length = 65_100; length <= most; length++) {
+      const text = xmpOf(carried(jpeg({ xmp: make(length - empty) }))), read = readXmp(text ?? '');
+      expect([read.get('dc:title'), read.get('dc:subject'), read.get('xmp:Label')?.[0].length], `${length}`).toEqual([['Žatva'], ['leto', 'voz'], length - empty]);
+      // Right, or not said at all.
+      names.forEach((name, index) => expect([undefined, ['1', '40', '200/1', '60'][index]], `${length} ${name}`).toContain(read.get(name)?.[0]));
+      if (properties && !properties.includes('Width="6"')) expect(read.get('tiff:Orientation')).toEqual(['1']);
+    }
+  }
+  // The app fills packets to the last byte itself.
+  for (const properties of ['', 'tiff:Orientation="1"', all]) {
+    const long = written(jpeg({ xmp: xmp('', `${TIFF_NAMES} ${properties}`) }), { ...details, comment: 'Dlhý popis. '.repeat(9000) }), before = readXmp(xmpOf(long)), after = readXmp(xmpOf(carried(long)));
+    expect(Buffer.byteLength(xmpOf(long))).toBeGreaterThan(65_450);
+    for (const name of ['dc:title', 'dc:description', 'dc:subject', 'Iptc4xmpExt:PersonInImage']) expect(after.get(name), name).toEqual(before.get(name));
+  }
+});
+
 test('turned: IPTC, comments and the resolution are carried; colour profile, picture list, previews and other segments are not', () => {
   const resource = (id, ...parts) => { const value = Buffer.concat(parts.map(part => Buffer.from(part, 'latin1'))), length = Buffer.alloc(4); length.writeUInt32BE(value.length); return Buffer.concat([Buffer.from([0x38, 0x42, 0x49, 0x4d, id >> 8, id & 255, 0, 0]), length, value, Buffer.alloc(value.length % 2)]); };
   const records = iptc(IPTC_UTF8, [2, 5, 'Žatva'], [2, 90, 'Vzorov']), across = Buffer.from([1, 44, 0, 0, 0, 1, 0, 1]), down = Buffer.from([0, 200, 0, 0, 0, 1, 0, 1]);
@@ -460,8 +482,9 @@ test('turned: IPTC, comments and the resolution are carried; colour profile, pic
 test('turned: a PNG keeps its texts and resolution, but no hidden EXIF of another program', () => {
   const chunk = (type, body) => { const named = Buffer.from(type + body, 'latin1'), bytes = Buffer.alloc(named.length + 8); bytes.writeUInt32BE(named.length - 4); named.copy(bytes, 4); bytes.writeUInt32BE(crc32(named), named.length + 4); return bytes; };
   const metres = Buffer.from([0, 0, 0x20, 0, 0, 0, 0x10, 0, 1]).toString('latin1'), plain = png();
-  const from = Buffer.concat([plain.subarray(0, 33), chunk('iCCP', 'a\0\0x'), chunk('pHYs', metres), chunk('tEXt', 'Title\0Zatva'), chunk('tEXt', 'Raw profile type exif\0abc'), plain.subarray(33)]), after = carried(from, png(SIDEWAYS)), chunks = chunksOf(after);
-  expect(chunks.map(bytes => bytes.toString('latin1', 4, 8))).toEqual(['IHDR', 'pHYs', 'tEXt', 'IDAT', 'IEND']);
+  const from = Buffer.concat([plain.subarray(0, 33), chunk('iCCP', 'a\0\0x'), chunk('pHYs', metres), chunk('tEXt', 'Title\0Zatva'), ...['exif', 'APP1', 'xmp', 'icc', 'icm', 'iptc'].map(name => chunk('tEXt', `Raw profile type ${name}\0abc`)), plain.subarray(33)]), after = carried(from, png(SIDEWAYS)), chunks = chunksOf(after);
+  expect(chunks.map(bytes => bytes.toString('latin1', 4, 8))).toEqual(['IHDR', 'pHYs', 'tEXt', 'tEXt', 'IDAT', 'IEND']);
+  expect(chunks[3].includes('Raw profile type iptc')).toBe(true);
   expect([chunks[1].readUInt32BE(8), chunks[1].readUInt32BE(12)]).toEqual([0x1000, 0x2000]);
   for (const bytes of chunks) expect(bytes.readUInt32BE(bytes.length - 4)).toBe(crc32(bytes.subarray(4, -4)));
 });

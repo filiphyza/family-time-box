@@ -240,6 +240,20 @@ test('damaged metadata do not stop a turn, and none are invented', async ({ page
   expect(await look(page, await turnedByApp(page, url, 1))).toEqual({ width: 200, height: 300, x: 80, y: 90 });
 });
 
+test('when the code that keeps the metadata cannot be loaded, nothing is turned', async ({ page }) => {
+  await page.goto('/');
+  await seed(page, { originalUrl: await drawn(page, 'image/jpeg', { exif: tiff(CAMERA) }), restoredUrl: undefined, restoredFrame: undefined });
+  const editor = await openPhoto(page), before = await stored(page);
+  await page.route('**/utils/writeMetadata.ts*', route => route.abort());
+  await rotate(editor, '90° right');
+  await expect(editor.getByRole('alert').filter({ hasText: 'could not be rotated' })).toBeVisible();
+  expect(await stored(page)).toEqual(before);
+  await page.unroute('**/utils/writeMetadata.ts*');
+  await rotate(await openPhoto(page), '90° right');
+  await expect.poll(async () => (await stored(page)).originalRevision).not.toBe(before.originalRevision);
+  expect(readFileMetadata(await bytesOf(page, (await stored(page)).originalUrl)).camera).toEqual({ make: 'Vymyslená', model: 'Model 1' });
+});
+
 test('a WebP becomes a JPEG with its details', async ({ page }) => {
   await page.goto('/');
   const url = await page.evaluate(() => { const canvas = Object.assign(document.createElement('canvas'), { width: 300, height: 200 }); canvas.getContext('2d').fillRect(0, 0, 300, 200); return canvas.toDataURL('image/webp', 0.9); });

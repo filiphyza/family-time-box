@@ -322,6 +322,7 @@ const writeWebp = (picture: Uint8Array, details: Given, pixels: { width: number;
 
 // ---- A turned picture
 
+const HIDDEN = ['exif', 'APP1', 'xmp', 'icc', 'icm'];
 /** What a turned picture gets from the one it was made of. Colour profiles, lists of further pictures and everything unknown stay behind. */
 interface Carried { blocks: ExifBlock[]; packets: (string | null)[]; photoshop?: Segment[]; comments?: Uint8Array[]; density?: Uint8Array; texts?: Chunk[]; perMetre?: Uint8Array }
 const carriedFrom = (picture: Uint8Array): Carried | undefined => {
@@ -337,8 +338,8 @@ const carriedFrom = (picture: Uint8Array): Carried | undefined => {
     const { chunks } = pngChunks(picture);
     return {
       blocks: blocksOf(chunks.filter(({ type }) => type === 'eXIf')), packets: [pngXmp(chunks)], perMetre: chunks.find(({ type, body }) => type === 'pHYs' && body.length === 9)?.body,
-      // Some programs hide EXIF, with its orientation, or a colour profile in a text.
-      texts: chunks.filter(chunk => isPngText(chunk) && !isPngXmp(chunk) && !startsWith(chunk.body, 'Raw profile type')),
+      // Some programs hide EXIF or XMP, with the orientation, or a colour profile in a text.
+      texts: chunks.filter(chunk => isPngText(chunk) && !isPngXmp(chunk) && !HIDDEN.some(name => startsWith(chunk.body, `Raw profile type ${name}\0`))),
     };
   }
   if (!isWebp(picture)) return undefined;
@@ -369,8 +370,9 @@ export const carryMetadata = (from: Uint8Array, to: Uint8Array, size: { width: n
     const carried = carriedFrom(from);
     if (!carried) return to;
     const { pixels, dpi } = readFileMetadata(from), sideways = size.width !== size.height && pixels?.width === size.height && pixels.height === size.width;
+    const mostXmp = startsWith(to, PNG) ? Infinity : MOST_IN_SEGMENT - XMP_HEADER.length;
     const blocks = carried.blocks.flatMap(block => attempt(() => turnedExif(block, size, sideways)) ?? []);
-    const packets = carried.packets.flatMap(packet => { const turned = packet && attempt(() => turnedXmp(packet, size, sideways)); return turned ? new TextEncoder().encode(turned) : []; });
+    const packets = carried.packets.flatMap(packet => { const turned = packet && attempt(() => turnedXmp(packet, size, sideways, mostXmp)); return turned ? new TextEncoder().encode(turned) : []; });
 
     if (startsWith(to, PNG)) {
       const { chunks, end } = pngChunks(to), { texts = [], perMetre } = carried, [header, ...others] = chunks;
@@ -386,7 +388,7 @@ export const carryMetadata = (from: Uint8Array, to: Uint8Array, size: { width: n
     if (!startsWith(to, JPEG)) return to;
     const { head, picture, whole } = jpegSegments(to);
     if (!whole) return to;
-    const exif = blocks.flatMap(carriedExif), xmp = packets.filter(packet => packet.length <= MOST_IN_SEGMENT - XMP_HEADER.length).map(packet => jpegSegment(0xe1, latin(XMP_HEADER), packet));
+    const exif = blocks.flatMap(carriedExif), xmp = packets.map(packet => jpegSegment(0xe1, latin(XMP_HEADER), packet));
     const photoshop = attempt(() => photoshopSegments(carriedPhotoshop(carried.photoshop ?? [], sideways))) ?? [];
     const written = dpi && [dpi.x, dpi.y].map(Math.round), perInch = written?.every(value => value > 0 && value < 65_536) ? joined(new Uint8Array([1]), ...written.map(value => bigBytes(value, 2))) : undefined;
     const old = carried.density ?? perInch, density = old && sideways ? joined(old.subarray(0, 1), swapped(old.subarray(1), 2)) : old;
