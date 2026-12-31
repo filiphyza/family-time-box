@@ -40,6 +40,13 @@ export const moveTexts = (fromId: string, toId?: string) => {
   put(fromId, NONE);
 };
 
+/** `photo` was joined with `into`, maybe on another device. What was typed in it and is not to be seen there waits beside it. `saved`: `photo` as it was last stored. */
+export const keepJoinedTexts = (into: Photo, saved: Photo, photo: Photo) => {
+  for (const [scanId, details] of Object.entries(photo.fileDetails ?? {})) for (const field of EDITABLE) {
+    const value = details?.[field];
+    if (value && value !== saved.fileDetails?.[scanId]?.[field] && !Object.entries(into.fileDetails ?? {}).some(([name, there]) => hasScan(into, name) && there?.[field] === value)) keepText(into.id, { scanId, field, value });
+  }
+};
 /** Keeps what `photo` says about scans that `latest` does not have any more, except what is saved already. */
 export const keepGoneTexts = (latest: Photo, saved: Photo, photo: Photo) => {
   for (const [scanId, details] of Object.entries(photo.fileDetails ?? {})) if (!hasScan(latest, scanId)) for (const field of EDITABLE) {

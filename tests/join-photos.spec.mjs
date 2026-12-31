@@ -383,8 +383,9 @@ test('a mark of Claude that would be dropped keeps both sides, unless somebody t
   const claude = { title: 'Lake', byClaude: true };
   expect(await merge(null, claude, { comment: 'By hand' })).toEqual({ details: { title: 'Lake', comment: 'By hand' }, conflict: true });
   expect(await merge(null, claude, { title: 'Lake', comment: 'By hand' })).toMatchObject({ conflict: true });
-  // The kept photo's own mark stays, and what has none does not come under it.
-  expect(await merge(null, { title: 'Lake', comment: 'By hand' }, claude)).toEqual({ details: claude, conflict: true });
+  // What has none does not come under the kept photo's own mark: it is shown, and the mark goes.
+  expect(await merge(null, { title: 'Lake', comment: 'By hand' }, claude)).toEqual({ details: { title: 'Lake', comment: 'By hand' }, conflict: false });
+  expect(await merge(null, { title: 'Lake' }, { ...claude, comment: 'Pier' })).toEqual({ details: { ...claude, comment: 'Pier' }, conflict: true });
   expect(await merge(claude, claude, { title: 'By hand' })).toEqual({ details: { title: 'By hand' }, conflict: false });
   expect(await merge(null, claude, null)).toEqual({ details: claude, conflict: false });
 });
@@ -397,13 +398,17 @@ test('a title or comment that is not by Claude never gets that mark', async ({ p
     [null, { ...title, ...byClaude }, title, title],
     [null, { ...title, ...comment, ...byClaude }, title, { ...title, ...comment }],
     [null, title, { ...title, ...byClaude }, { ...title, ...byClaude }],
-    [null, comment, { ...title, ...byClaude }, { ...title, ...byClaude }],
-    [{ ...title, ...byClaude }, { ...title, ...comment }, { title: 'Sea', ...byClaude }, { title: 'Sea', ...byClaude }],
+    [null, { title: 'Sea', ...comment }, { ...title, ...byClaude }, { ...title, ...comment }],
   ]) expect(await merge(base, source, target), JSON.stringify([source, target])).toEqual({ details, conflict: true });
+  // Both texts are shown, so nothing has to be kept beside them.
+  for (const [base, source, target, details] of [
+    [null, comment, { ...title, ...byClaude }, { ...title, ...comment }], [null, title, { ...comment, ...byClaude }, { ...title, ...comment }],
+    [{ ...title, ...byClaude }, { ...title, ...comment }, { title: 'Sea', ...byClaude }, { title: 'Sea', ...comment }],
+  ]) expect(await merge(base, source, target), JSON.stringify([source, target])).toEqual({ details, conflict: false });
   // Only one side changed: that is how it is now. The other fields are not held up.
   expect(await merge(title, { ...title, ...comment, ...byClaude }, title)).toEqual({ details: { ...title, ...comment, ...byClaude }, conflict: false });
   expect(await merge(title, title, { ...title, ...byClaude })).toEqual({ details: { ...title, ...byClaude }, conflict: false });
-  expect(await merge(null, { ...comment, back: '1975' }, { ...title, ...byClaude })).toEqual({ details: { ...title, ...byClaude, back: '1975' }, conflict: true });
+  expect(await merge(null, { ...comment, back: '1975' }, { ...title, ...byClaude })).toEqual({ details: { ...title, ...comment, back: '1975' }, conflict: false });
 });
 
 test('what was copied is trusted only for the same two entries, and only while both photos know it', async ({ page }) => {

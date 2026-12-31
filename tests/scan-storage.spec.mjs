@@ -838,6 +838,7 @@ const act = (page, work, fail) => page.evaluate(({ work, fail, match }) => {
 }, { work, fail, match: SAME });
 const JOIN = "storage.joinPhotos(archiveKey, shown('a'), shown('b'), match, { fields: {}, faces: {} }, async () => {})";
 const TURN = "storage.rotatePhoto(shown('b'), 1)";
+const DELETE = "storage.deleteScan(archiveKey, shown('a'), 'x-1')";
 const SEPARATE = "storage.separateScan(archiveKey, shown('b'), 'x-1', 'own', match)";
 const warningsOf = page => {
   const warnings = [];
@@ -992,10 +993,62 @@ for (const kind of KINDS) {
     });
   }
 
+  test(`what describes the print stays with the photo when a scan is deleted (${kind})`, async ({ page }) => {
+    const own = { ...FILES.a, printSize: '9 × 13 cm' }, calculated = { ...own, printSizeCalculated: true };
+    // The shown scan, the deleted one, what another photo said about that, and the shown one afterwards.
+    const cases = [
+      [undefined, { ...FILES.x, path: 'c/x.tif', originalScan: 'x', back: 'Pier', printSize: '10 × 15 cm' }, undefined, { back: 'Pier', printSize: '10 × 15 cm' }],
+      [own, { back: 'Pier\n1975', printSize: '10 × 15 cm' }, undefined, { ...own, back: 'To Eva\nPier\n1975' }],
+      [own, { back: 'To Eva' }, { back: 'Lake', printSize: '10 × 15 cm' }, { ...own, back: 'To Eva\nLake' }],
+      [calculated, { printSize: '10 × 15 cm' }, undefined, { ...own, printSize: '10 × 15 cm' }],
+      [FILES.a, { printSize: '10 × 15 cm', printSizeCalculated: true }, undefined, FILES.a],
+    ];
+    await open(page, kind, Object.fromEntries(cases.map(([shown, gone, second], n) => [`a${n}`, withFiles({ fileDetails: { ...(shown ? { [`a${n}-legacy-v1`]: shown } : {}), 'x-1': gone, ...(second ? { 'x-1~c': second } : {}) } }).a])));
+    for (const [n, [, , , expected]] of cases.entries()) {
+      expect(await act(page, `storage.deleteScan(archiveKey, shown('a${n}'), 'x-1')`)).toBe('done');
+      expect([await shownFiles(page, `a${n}`), await detailsOf(page, `a${n}`)], `case ${n}`).toEqual(Array(2).fill({ [`a${n}-legacy-v1`]: expected }));
+    }
+  });
+
+  for (const fail of [['changeFileDetails', 'before'], ['changeFileDetails', 'after'], ['saveResult', 'before'], ['saveResult', 'after'], ['changeFileDetails', 'before', 1], ['changeFileDetails', 'after', 1]]) {
+    test(`deleting a scan that fails at ${fail.join(' ')} loses no text on the back, and has it once (${kind})`, async ({ page }) => {
+      await open(page, kind, withFiles({ fileDetails: { [A]: FILES.a, 'x-1': { ...FILES.x, back: 'Pier' } } }));
+      const remove = "storage.deleteScan(archiveKey, shown('a'), 'x-1')", backs = details => Object.values(details).map(({ back }) => back);
+      expect(await act(page, remove, fail)).toBe(fail[2] ? 'done' : 'Test failure');
+      let { a } = await look(page);
+      expect(a.otherScans || a.fileDetails[A].back === 'To Eva\nPier').toBeTruthy();
+      expect(backs(a.fileDetails).join('\n')).toContain('Pier');
+      if (a.otherScans) { expect(await act(page, remove)).toBe('done'); ({ a } = await look(page)); expect(a.fileDetails).toEqual({ [A]: { ...FILES.a, back: 'To Eva\nPier' } }); }
+      expect(a.fileDetails[A]).toEqual({ ...FILES.a, back: 'To Eva\nPier' });
+      if (fail[2]) expect(await shownFiles(page, 'a')).toMatchObject({ [A]: { back: 'To Eva\nPier' } });
+    });
+  }
+
+  test(`a text on the back typed elsewhere while its scan is deleted goes over, too, and a corrected one is not doubled (${kind})`, async ({ page }) => {
+    const photos = () => withFiles({ fileDetails: { [A]: FILES.a, 'x-1': { back: 'Pier' } } });
+    await open(page, kind, photos());
+    const typing = (id, files) => page.evaluate(({ id, files }) => {
+      const { adapter } = storage, { saveResult } = adapter;
+      adapter.saveResult = async (...args) => {
+        let writes = false;
+        const [, , decide] = args;
+        args[2] = (record, images) => { const next = decide(record, images); writes = next !== record; return record; };
+        await saveResult.apply(adapter, args);
+        args[2] = decide;
+        if (writes) { adapter.saveResult = saveResult; await elsewhere(id, {}, files); }
+        return saveResult.apply(adapter, args);
+      };
+      return outcome(() => storage.deleteScan(archiveKey, shown(id), 'x-1'));
+    }, { id, files });
+    expect(await typing('a', { [A]: { back: 'To Eva, pier' }, 'x-1': { back: 'Pier', printSize: '10 × 15 cm' } })).toBe('done');
+    const expected = { [A]: { ...FILES.a, back: 'To Eva, pier', printSize: '10 × 15 cm' } };
+    expect([await shownFiles(page, 'a'), await detailsOf(page, 'a')]).toEqual([expected, expected]);
+  });
+
   test(`a scan is deleted also when its file details cannot be removed (${kind})`, async ({ page }) => {
     const warnings = warningsOf(page);
     await open(page, kind, withFiles());
-    expect(await act(page, "storage.deleteScan(archiveKey, shown('a'), 'x-1')", ['changeFileDetails', 'before'])).toBe('done');
+    expect(await act(page, "storage.deleteScan(archiveKey, shown('a'), 'x-1')", ['changeFileDetails', 'before', 1])).toBe('done');
     const { a } = await look(page);
     expect(a.otherScans ?? []).toEqual([]);
     expect(a.fileDetails).toEqual({ [A]: FILES.a, 'x-1': FILES.x });
@@ -1116,7 +1169,7 @@ for (const kind of KINDS) {
   });
 }
 
-for (const [what, work] of [['turning', TURN], ['joining', JOIN], ['separating', SEPARATE]]) {
+for (const [what, work] of [['turning', TURN], ['joining', JOIN], ['separating', SEPARATE], ['deleting', DELETE]]) {
   for (const list of ['cut', 'read']) test(`cloud: ${what} stops before anything is changed when the file details cannot be reached (their list was ${list})`, async ({ page }) => {
     const { server, records } = await open(page, 'cloud', withTinyScan());
     if (list === 'cut') { server.listed = collection => collection === 'photoFiles'; await page.evaluate(() => storage.loadPhotos()); server.listed = null; expect(await page.evaluate(() => storage.fileDetailsUnavailable())).toBe(true); }
@@ -1128,7 +1181,8 @@ for (const [what, work] of [['turning', TURN], ['joining', JOIN], ['separating',
     expect(server.written.slice(written)).toEqual([]);
     server.cutRecords.length = 0;
     expect(await act(page, work)).toBe('done');
-    expect(Object.values(records.photoFiles[{ turning: 'b', joining: 'a', separating: 'own' }[what]].scans)).toContainEqual(what === 'separating' ? FILES.bx : FILES.b);
+    if (what === 'deleting') expect(records.photoFiles.a.scans).toEqual({ [A]: FILES.a });
+    else expect(Object.values(records.photoFiles[{ turning: 'b', joining: 'a', separating: 'own' }[what]].scans)).toContainEqual(what === 'separating' ? FILES.bx : FILES.b);
   });
 
   test(`cloud: ${what} goes on without file details when the rules refuse them`, async ({ page }) => {
@@ -1173,6 +1227,22 @@ test('cloud: file details typed just before the deletion stop a join, too, when 
   expect(await act(page, JOIN)).toBe('done');
   expect(records.photoFiles.a.scans[B]).toEqual({ ...FILES.b, back: 'Just now' });
   expect(records.photoFiles.b).toBeUndefined();
+});
+
+for (const kind of KINDS) test(`a photo that is gone stops everything while something typed in it is not saved (${kind})`, async ({ page }) => {
+  await open(page, kind, withFiles());
+  const join = more => page.evaluate(({ more, B, match }) => outcome(async () => {
+    const known = window.b, typed = more.back ? { ...known, fileDetails: { ...known.fileDetails, [B]: { ...known.fileDetails[B], back: more.back } } } : { ...known, ...more };
+    await storage.joinPhotos(archiveKey, shown('a'), typed, match, { fields: {}, faces: {} }, async () => {}, [shown('a'), known]).catch(error => { window.unsaved = Boolean(error.unsaved); throw error; });
+  }), { more, B, match: SAME });
+  await page.evaluate(() => { window.b = shown('b'); window.unsaved = undefined; });
+  expect(await act(page, JOIN)).toBe('done'); // as on another device
+  const before = await look(page);
+  expect([await join({ back: 'Typed' }), await page.evaluate(() => unsaved)]).toEqual(['PhotoChangedElsewhere', false]);
+  // What is no file text waits nowhere, so the page has to know.
+  expect([await join({ description: 'Typed' }), await page.evaluate(() => unsaved)]).toEqual(['PhotoChangedElsewhere', true]);
+  expect(await join({})).toBe('done');
+  expect(await look(page)).toEqual(before);
 });
 
 test('browser: what is typed just now is not taken for the same words at another scan', async ({ page }) => {

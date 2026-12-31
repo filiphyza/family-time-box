@@ -1,5 +1,5 @@
 import type { FileDetails, Photo } from '../types';
-import { hasScan } from './fileSource';
+import { hasScan, shownScanId } from './fileSource';
 import { sameValue } from './photoChanges';
 
 // File details that go to another name or photo together with their scan. scanStorage.ts says when.
@@ -36,7 +36,8 @@ export const mergeDetails = (base?: FileDetails, source?: FileDetails, target?: 
     // Both sides have a say, and what one of them entered by hand must not look like Claude's.
     const byHand = (side: Record<string, unknown>) => side[field] === undefined && about.some(name => side[name] !== undefined && sameValue(details[name], side[name]));
     if (byHand(own)) { delete details[field]; conflict = true; }
-    else if (byHand(theirs)) { for (const name of about) { delete details[name]; put(name, own[name]); } conflict = true; }
+    // A text by hand is shown rather than the mark. Where both say the same, the own mark stays.
+    else if (byHand(theirs)) { if (about.some(name => !sameValue(details[name], own[name]))) delete details[field]; else conflict = true; }
   }
   return { details: details as FileDetails, conflict };
 };
@@ -101,6 +102,26 @@ export const renameDetails = (photo: Photo, scanId: string, name: string, copied
   const source = photo.fileDetails?.[scanId], seconds = renamedSeconds(photo, scanId, name);
   // Without a source it is done already, and only the answer was lost.
   return withKept(withoutEntries(source ? takeDetails(photo, name, photo.id, source, copied) : photo, isAbout(scanId)), photo.id, seconds);
+};
+/** With `text` on a line of its own, unless it is there already. */
+export const addText = (present: string | undefined, text: string): string =>
+  !present?.trim() || text.startsWith(`${present}\n`) ? text : `\n${present}\n`.includes(`\n${text}\n`) ? present : `${present}\n${text}`;
+/**
+ * Before and after a scan is deleted: the text on the back and a print size that somebody gave are about the print, so the shown scan
+ * gets them, also what another photo said. Only a calculated size gives way. `copied`: the details as they went over before; what is the same since is not added again.
+ */
+export const keepPrint = (photo: Photo, scanId: string, copied?: Files): Photo => {
+  const shown = shownScanId(photo);
+  if (shown === scanId) return photo;
+  const own = { ...photo.fileDetails?.[shown] };
+  for (const [name, details] of [[scanId, photo.fileDetails?.[scanId]] as const, ...secondsOf(photo, scanId)]) {
+    const { back, printSize, printSizeCalculated } = details ?? {}, before = copied?.[name];
+    if (back?.trim() && back !== before?.back) own.back = addText(own.back, back);
+    if (!printSize || printSizeCalculated || printSize === before?.printSize && !before.printSizeCalculated || own.printSize && !own.printSizeCalculated) continue;
+    own.printSize = printSize;
+    delete own.printSizeCalculated;
+  }
+  return withEntries(photo, { [shown]: own });
 };
 /** Before a scan gets a photo of its own, which will have the id `newId`. Returns `from`, and the details for that photo. */
 export const startSeparate = (from: Photo, scanId: string, newId: string): [Photo, Files | undefined] => {

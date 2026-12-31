@@ -10,6 +10,8 @@ export const findLostText = ({ rules, hasScan, shownScanId }, { seeds, first = 1
 
 class Stopped extends Error {}
 const FIELDS = ['title', 'comment', 'back'];
+/** A text on the back can have several, each typed at another scan. */
+const linesOf = (value = '') => value.split('\n');
 const scansOf = photo => [{ id: photo.originalRevision, picture: photo.picture }, ...photo.otherScans];
 
 const play = (rules, hasScan, shownScanId, seed) => {
@@ -22,7 +24,7 @@ const play = (rules, hasScan, shownScanId, seed) => {
 
   const type = (photo, scanId, field, clear = false) => {
     const details = { ...photo.fileDetails?.[scanId] };
-    alive.delete(details[field]);
+    linesOf(details[field]).forEach(text => alive.delete(text));
     if (clear) delete details[field]; else alive.add(details[field] = `t${texts++}`);
     photos.set(photo.id, rules.withEntries(photo, { [scanId]: details }));
     log.push(`${clear ? 'clear' : `type ${details[field]} in`} ${photo.id}.${scanId}.${field}`);
@@ -33,7 +35,7 @@ const play = (rules, hasScan, shownScanId, seed) => {
   const record = (id, work) => photos.set(id, { ...photos.get(id), ...work(photos.get(id)) });
   const losing = () => [...alive].find(text => ![...photos.values()].some(photo => Object.entries(photo.fileDetails ?? {}).some(([name, details]) =>
     // After an interruption a text can also wait under a name that the photo does not show, until the scan comes back.
-    !rules.isBase(name) && Object.values(details).includes(text) && (wasStopped || hasScan(photo, name.split('~')[0])))));
+    !rules.isBase(name) && Object.values(details).flatMap(linesOf).includes(text) && (wasStopped || hasScan(photo, name.split('~')[0])))));
 
   for (const id of ['a', 'b', 'c']) {
     const names = ['x', 'y'].filter(() => random() < 0.6), shown = names.length ? pick(names) : 'x';
@@ -84,10 +86,12 @@ const play = (rules, hasScan, shownScanId, seed) => {
   };
   const show = (photo, scan) => record(photo.id, ({ originalRevision, picture, otherScans }) => ({ originalRevision: scan.id, picture: scan.picture, otherScans: [...otherScans.filter(item => item.id !== scan.id), { id: originalRevision, picture }] }));
   const remove = (photo, scan, step) => {
-    step();
-    record(photo.id, ({ otherScans }) => ({ otherScans: otherScans.filter(item => item.id !== scan.id) }));
-    for (const [name, details] of Object.entries(photos.get(photo.id).fileDetails ?? {})) if (rules.isAbout(scan.id)(name)) Object.values(details).forEach(text => alive.delete(text));
-    step(); change([photo.id], item => [rules.withoutEntries(item, rules.isAbout(scan.id))]);
+    let copied;
+    step(); change([photo.id], item => { copied = item.fileDetails; return [rules.keepPrint(item, scan.id)]; });
+    step(); record(photo.id, ({ otherScans }) => ({ otherScans: otherScans.filter(item => item.id !== scan.id) }));
+    // The text on the back is about the print, not the scan.
+    for (const [name, { back: _back, ...details }] of Object.entries(photos.get(photo.id).fileDetails ?? {})) if (rules.isAbout(scan.id)(name)) Object.values(details).forEach(text => alive.delete(text));
+    step(); change([photo.id], item => [rules.withoutEntries(rules.keepPrint(item, scan.id, copied), rules.isAbout(scan.id))]);
   };
 
   for (let round = 3 + Math.floor(random() * 8); round; round--) {

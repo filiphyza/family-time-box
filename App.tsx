@@ -891,13 +891,14 @@ const App: React.FC = () => {
         const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')), known);
         if (version !== loadVersion.current) return;
         showSaved(kept, photo);
-        takeOffPage(removed.id, kept.id);
+        await takeJoined(removed.id, photo);
       });
     } catch (error) {
       if (version !== loadVersion.current) throw error;
       const there = await checkPair({ first: kept, second: removed });
       // It was finished after all: only the answer did not arrive, or another device did it.
-      if (there[0] && !there[1] && getCurrentPhoto(kept.id)?.mergedIds?.includes(removed.id)) return takeOffPage(removed.id, kept.id);
+      const into = getCurrentPhoto(kept.id);
+      if (there[0] && !there[1] && into?.mergedIds?.includes(removed.id) && !(error as { unsaved?: boolean }).unsaved) return takeJoined(removed.id, into);
       throw error;
     }
   });
@@ -957,6 +958,16 @@ const App: React.FC = () => {
     if (loadedArchive.current === archive) showChanges(new Map([[source.id, changes]]));
   };
 
+  /** After a join. When the texts that were not saved cannot be kept, the photo stays on the page. */
+  const takeJoined = async (id: string, into: Photo) => {
+    const photo = photosRef.current.find(item => item.id === id), saved = committedPhotos.current.get(id), version = loadVersion.current;
+    if (photo && saved && !sameValue(saved.fileDetails, photo.fileDetails)) {
+      const texts = await loadKeptTexts();
+      if (version !== loadVersion.current) return;
+      texts.keepJoinedTexts(into, saved, photo);
+    }
+    takeOffPage(id, into.id);
+  };
   /** The archive does not have it any more. `joinedId`: the photo that has its scans now. */
   const takeOffPage = (id: string, joinedId?: string) => {
     const removed = photosRef.current.find(photo => photo.id === id);

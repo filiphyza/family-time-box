@@ -1,7 +1,7 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
-import { shownScanId } from '../utils/fileSource';
+import { hasScan, shownScanId } from '../utils/fileSource';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
-import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
+import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, keepPrint, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
 import { turnPositions } from '../utils/restoredFrame';
@@ -45,12 +45,16 @@ const readStored = async (adapter: StorageAdapter, id: string): Promise<Photo | 
 const loadLatest = ({ adapter, photos }: OpenArchive, shown: Photo): Promise<Photo | null> => adapter.loadPhoto(photos().find(({ id }) => id === shown.id) ?? shown);
 /** What the person changed in the photo since it was last stored: typed just now, or a save that failed. `known`: how the page knew it as stored when it showed `shown`; what the archive got since is not undone. */
 const pendingChanges = (known: Photo, shown: Photo) => photoChanges(withoutIndexes(known) as Photo, withoutIndexes(shown) as Photo).filter(({ path }) => !NOT_COMPARED.has(path[0]));
+/** An error of it is `unsaved` when more than texts about a file could not be saved: those can wait elsewhere, the rest only in its photo. */
 const savePending = async (open: OpenArchive, shown: Photo, known: Photo | undefined): Promise<void> => {
-  const pending = known ? pendingChanges(known, shown) : [], before = pending.length ? await loadLatest(open, shown) : null;
-  if (!before) return;
-  if (shownScanId(before) !== shownScanId(shown)) throw new PhotoChangedElsewhere();
-  const edited = applyPhotoChanges(before, pending);
-  if (photoChanges(before, edited).length) await open.adapter.savePhoto(edited, false, before);
+  const pending = known ? pendingChanges(known, shown) : [];
+  if (!pending.length) return;
+  try {
+    const before = await loadLatest(open, shown);
+    if (!before || shownScanId(before) !== shownScanId(shown)) throw new PhotoChangedElsewhere();
+    const edited = applyPhotoChanges(before, pending);
+    if (photoChanges(before, edited).length) await open.adapter.savePhoto(edited, false, before);
+  } catch (error) { throw pending.some(({ path }) => path[0] !== 'fileDetails') ? Object.assign(error as Error, { unsaved: true }) : error; }
 };
 /** The photo that is on screen, as the page and as the archive have it; fails when it is not that any more. What is not saved yet is saved first. */
 const readShown = async (open: OpenArchive, shown: Photo, known: Photo | undefined): Promise<{ latest: Photo; stored: Photo }> => {
@@ -378,10 +382,18 @@ const removeScan = (open: OpenArchive, shown: { latest: Photo; stored: Photo }, 
 export const deleteScan = (turn: ScanTurn, photo: Photo, known: Photo | undefined, scanId: string): Promise<Photo> => turn(async open => {
   const shown = await readShown(open, photo, known);
   scanIn(shown.stored, scanId);
-  const { adapter, remember } = open, left = await removeScan(open, shown, scanId);
-  const details = await tidyDetails(async () => await takesDetails(adapter, photo.id) ? changeDetailsOf(adapter, photo.id, item => withoutEntries(item, isAbout(scanId))) : undefined);
-  const result = withStored(left, details);
-  if (details) remember(result);
+  const { adapter, remember } = open, takes = await takesDetails(adapter, photo.id);
+  let copied: Photo['fileDetails'];
+  const before = takes ? await changeDetailsOf(adapter, photo.id, item => {
+    if (!hasScan(item, scanId)) throw new PhotoChangedElsewhere();
+    copied = item.fileDetails;
+    return keepPrint(item, scanId);
+  }) : undefined;
+  const left = await removeScan(open, shown, scanId);
+  if (!takes) return left;
+  const after = await tidyDetails(() => changeDetailsOf(adapter, photo.id, item => withoutEntries(keepPrint(item, scanId, copied), isAbout(scanId))));
+  const result = withStored(left, after ?? before);
+  remember(result);
   return result;
 });
 

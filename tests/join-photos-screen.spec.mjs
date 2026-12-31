@@ -359,6 +359,57 @@ test('a text whose save had failed is saved before two photos are joined, or the
   expect(Object.values(photos[other].fileDetails)).toEqual([{ back: 'Pre Evu' }]);
 });
 
+/** The page has something in `b` that could not be saved, and another device joins the two photos. */
+const typedThenJoinedElsewhere = async (page, type) => {
+  await start(page, { address: '?page=photos&edit' });
+  await tile(page, 'b').click();
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto } = adapter;
+    adapter.savePhoto = async () => { throw new Error('Test failure'); };
+    window.online = () => { adapter.savePhoto = savePhoto; };
+  });
+  await type();
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+  await editorOf(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+  await startJoining(page);
+  await page.evaluate(async () => {
+    online();
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { joinPhotos } = await import('/services/scanStorage.ts');
+    const photos = new Map((await adapter.loadPhotos()).map(photo => [photo.id, photo])), [a, b] = ['a', 'b'].map(id => photos.get(id));
+    await joinPhotos(work => work({ adapter, photos: () => [...photos.values()], remember: () => {}, forget: () => {} }), a, b, [a, b], null, { fields: {}, faces: {} }, async () => {});
+  });
+  await button(joining(page), 'Join photos').click();
+};
+test('a file text that was not saved waits at the kept photo when another device joined the two', async ({ page }) => {
+  await typedThenJoinedElsewhere(page, async () => {
+    await editorOf(page).getByRole('button', { name: 'File details', exact: true }).click();
+    const back = editorOf(page).getByRole('textbox', { name: 'Text on the back', exact: true });
+    await back.fill('Pre Evu');
+    await back.blur();
+  });
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  expect(Object.keys(await stored(page))).toEqual(['a']);
+  await button(dialog(page), 'Close').last().click();
+  await expect(tile(page, 'b')).toHaveCount(0);
+  await tile(page, 'a').click();
+  await expect(editorOf(page).getByRole('list', { name: 'Texts that were not saved', exact: true })).toContainText('Pre Evu');
+  await button(editorOf(page), 'Use here').click();
+  await expect.poll(async () => Object.values((await stored(page)).a.fileDetails ?? {}).map(({ back }) => back).filter(Boolean)).toEqual(['Pre Evu']);
+});
+test('another text that was not saved keeps its photo on the page when another device joined the two', async ({ page }) => {
+  await typedThenJoinedElsewhere(page, async () => {
+    const description = editorOf(page).getByRole('textbox', { name: 'Description', exact: true });
+    await description.fill('Typed description');
+    await description.blur();
+  });
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  await button(dialog(page), 'Close').last().click();
+  await tile(page, 'b').click();
+  await expect(editorOf(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Typed description');
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+});
+
 test('what is read again while the joining is still loading is not undone by it', async ({ page }) => {
   await start(page);
   let load, asked;
