@@ -320,6 +320,42 @@ test.describe('joining', () => {
       await expect(joining(page).getByRole('radio', { name: /a\.png/ })).toBeChecked();
     });
 
+    test('gives only the picture: every answer of the old photo is preselected, and can be changed', async ({ page }) => {
+      const trip = { id: 't', name: 'Výlet', cover: true }, person = (name, face) => ({ people: [name], faceTags: [tag(name, name, middle(face))] });
+      await rescanned(page, { apart: false, changes: {} });
+      await elsewhere(page, 'a', { dateOfPhoto: '1974', location: 'Vzorov', description: 'Dvor', series: trip });
+      const [face] = (await stored(page)).a.faceTags;
+      await elsewhere(page, 'b', { dateOfPhoto: '1975', unconfirmed: { date: true }, location: 'Dolný Vzorov', description: 'Dom', series: { id: 'w', name: 'Svadba' } });
+      expect(face.name).toBe('Anna');
+      await page.reload();
+      await open(page);
+      const group = name => joining(page).getByRole('group', { name, exact: true });
+      await expect(joining(page).getByRole('radio', { name: /b\.png/ })).toBeChecked();
+      const preselected = async () => { for (const [name, value] of [['Date Taken', /1974/], ['Location', /^Vzorov$/], ['Description', /Dvor/], ['Series', /Výlet/]]) await expect(group(name).getByRole('radio', { name: value })).toBeChecked(); };
+      await preselected();
+      await choose(page, /a\.png/);
+      await preselected();
+      await choose(page, /b\.png/);
+      await group('Location').getByRole('radio', { name: /Dolný/ }).check();
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { a, b } = await stored(page);
+      expect(a).toBeUndefined();
+      expect(b).toMatchObject({ mergedIds: ['a'], dateOfPhoto: '1974', location: 'Dolný Vzorov', description: 'Dvor', series: trip, people: ['Anna'] });
+      expect(b.unconfirmed?.date).toBeUndefined();
+    });
+
+    test('leaves the name of a face as it was, unless another one is chosen', async ({ page }) => {
+      await start(page, { matches: {}, changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] }, b: { rescanOf: 'a', people: ['Eva'], faceTags: [tag('t2', 'Eva', middle(faces.b[1]))] } }) });
+      await open(page);
+      await expect(joining(page).getByRole('group', { name: 'Who is this?', exact: true }).getByRole('radio', { name: /Anna/ })).toBeChecked();
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { b } = await stored(page);
+      expect(b.faceTags.map(({ name }) => name)).toEqual(['Anna']);
+      expect(b.people.sort()).toEqual(['Anna', 'Eva']);
+    });
+
     /** Another job keeps the queue, as when its download stands still. */
     const blocked = async page => {
       await page.evaluate(async () => { const { runImageInference } = await import('/services/inferenceScheduler.ts'); void runImageInference(() => new Promise(resolve => { window.goOn = resolve; }), { priority: 100 }); });

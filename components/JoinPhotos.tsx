@@ -5,7 +5,7 @@ import { useScan } from '../hooks/useScan';
 import { PhotoChangedElsewhere, PictureUnavailable } from '../services/storageService';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
 import type { DuplicatePair } from '../utils/duplicatePairs';
-import { joinQuestions, preselected, type FaceConflict, type JoinChoices, type JoinField } from '../utils/joinPhotos';
+import { joinQuestions, oldPhoto, preselected, type FaceConflict, type JoinChoices, type JoinField } from '../utils/joinPhotos';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import { flipMatch, holds } from '../utils/scanPlacement';
@@ -55,7 +55,7 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
   const idOf = (side?: 'kept' | 'removed' | 'both') => side === 'both' ? BOTH : side === 'removed' ? removed.id : kept.id;
   const sideOf = (id: string) => id === kept.id ? 'kept' : 'removed';
   const fieldAnswer = (field: JoinField) => answers.fields[field] ?? idOf(preset[field]);
-  const faceAnswer = (face: FaceConflict) => answers.faces[faceKey(face)] ?? kept.id;
+  const faceAnswer = (face: FaceConflict) => answers.faces[faceKey(face)] ?? (oldPhoto(kept, removed) ?? kept).id;
 
   const join = async () => {
     if (saving || !ready) return;

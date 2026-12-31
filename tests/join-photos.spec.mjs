@@ -346,6 +346,73 @@ test('what a photo is a better scan of: gone between the two once they are one, 
   expect((await join(page, photo('a'), photo('b', { rescanOf: 'a' }))).result).not.toHaveProperty('rescanOf');
 });
 
+test.describe('a better scan decides only which picture is shown', () => {
+  const trip = { id: 't', name: 'Výlet', cover: true }, wedding = { id: 'w', name: 'Svadba' };
+  const family = { dateOfPhoto: '1974', location: 'Vzorov', description: 'Dvor', notes: 'Album', series: trip };
+  const file = { dateOfPhoto: '1974-06', location: 'Vzorov, Dolná', description: 'Dvor a dom', notes: 'Zo súboru', series: wedding, unconfirmed: { date: true } };
+  const old = more => photo('a', { ...family, ...more }), better = more => photo('b', { ...file, rescanOf: 'a', ...more });
+  /** Joins with what is preselected, once with each of the two as the shown one. */
+  const both = async (page, one, other) => {
+    const results = [];
+    for (const [kept, removed] of [[one, other], [other, one]]) {
+      const { answers } = await join(page, kept, removed);
+      results.push({ answers, id: kept.id, ...(await join(page, kept, removed, { choices: { fields: answers, faces: {} } })) });
+    }
+    return results;
+  };
+
+  test('the old photo has the preselected answer to every question, whichever scan is shown', async ({ page }) => {
+    for (const { answers, questions, result, id } of await both(page, old(), better())) {
+      const side = id === 'a' ? 'kept' : 'removed';
+      expect(questions.fields).toEqual(['dateOfPhoto', 'location', 'description', 'notes', 'series']);
+      expect(answers).toEqual({ dateOfPhoto: side, location: side, description: side, notes: 'both', series: side });
+      expect(result).toMatchObject({ id, dateOfPhoto: '1974', location: 'Vzorov', description: 'Dvor', series: trip }); // still the cover
+      expect(result).not.toHaveProperty('unconfirmed');
+      for (const text of ['Album', 'Zo súboru']) expect(result.notes).toContain(text);
+    }
+    // The same photos without the mark: as always.
+    const [kept] = await both(page, old(), better({ rescanOf: undefined }));
+    expect(kept.answers).toEqual({ dateOfPhoto: 'removed', location: 'kept', description: 'both', notes: 'both', series: 'kept' });
+  });
+
+  test('also of a photo that the old one was joined into, and not of a third one', async ({ page }) => {
+    const date = async (kept, removed) => (await join(page, kept, removed)).answers.dateOfPhoto;
+    expect(await date(better({ rescanOf: 'm' }), old({ mergedIds: ['m'] }))).toBe('removed');
+    expect(await date(better({ rescanOf: 'x' }), old())).toBe('kept');
+  });
+
+  test('a value that the family is not sure about goes before a guess of the file, and keeps its mark', async ({ page }) => {
+    const unsure = { unconfirmed: { date: true, location: true } };
+    for (const { result } of await both(page, old(unsure), better({ unconfirmed: undefined }))) expect(result).toMatchObject({ dateOfPhoto: '1974', ...unsure });
+    // Both say the same, so nothing is asked.
+    const same = { dateOfPhoto: '1974', location: 'Vzorov' };
+    for (const { questions, result } of await both(page, old(unsure), better({ ...same, unconfirmed: undefined }))) {
+      expect(questions.fields).not.toContain('dateOfPhoto');
+      expect(result).toMatchObject({ ...same, ...unsure });
+    }
+    for (const { result } of await both(page, old(), better({ ...same, ...unsure }))) expect(result).not.toHaveProperty('unconfirmed');
+  });
+
+  test('fills what the old photo does not have', async ({ page }) => {
+    for (const { questions, result } of await both(page, photo('a'), better())) {
+      expect(questions.fields).toEqual([]);
+      expect(result).toMatchObject(file);
+    }
+  });
+
+  test('a person keeps the name that the old photo has for the same tree id', async ({ page }) => {
+    const named = name => ({ people: [name], personIds: ['p1'], faceTags: [tag(name, name, 50, 50, { personId: 'p1' })] });
+    for (const { result } of await both(page, old(named('Eva Vzorová')), better(named('Eva Nová')))) expect([result.people, names(result)]).toEqual([['Eva Vzorová'], ['Eva Vzorová']]);
+  });
+
+  test('an interrupted join that has everything is not asked again', async ({ page }) => {
+    const named = name => ({ people: [name], personIds: ['p1'], faceTags: [tag(name, name, 50, 50, { personId: 'p1' })] }), same = { ...family, unconfirmed: undefined };
+    const one = old({ ...named('Eva Vzorová'), unconfirmed: { date: true }, notFromSeries: { date: '1970' } }), other = better({ ...same, ...named('Eva Nová'), notFromSeries: { date: '1971' } });
+    for (const { id, result } of await both(page, one, other))
+      expect(await page.evaluate(async ({ result, removed, match }) => (await import('/utils/joinPhotos.ts')).missesDetails(result, removed, match), { result, removed: id === 'a' ? other : one, match: SAME })).toBe(false);
+  });
+});
+
 test('a tag id that both photos use stays unique', async ({ page }) => {
   // A scan that was made a photo of its own took the tags with it.
   const { result } = await join(page, photo('a', { faceTags: [tag('t', 'Anna', 20, 20)] }), photo('b', { faceTags: [tag('t', 'Anna', 80, 80)] }));
