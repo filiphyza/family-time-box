@@ -121,12 +121,14 @@ const isIn = (notes: string, text: string) => {
   const values = parts(notes).flatMap(block => [block, ...parseBlock(block).items.map(({ value }) => value), ...block.split('\n').flatMap(line => [line, line.replace(/^\s*[–-] /, ''), line.replace(/^[^:„]*:/, '')])]);
   return [...values, ...[...notes.matchAll(/„([^„“”"]*)["“”]/g)].map(([, quoted]) => quoted)].some(value => plain(value) === words);
 };
+/** What the scan said before, in Claude's block but not Claude's words. No label of its own: such a line always stays. */
+const ORIGINAL = /Text na rube \/ pôvodný komentár:([^]*)/;
 /** What the notes say about who wrote the file's title and comment. */
 const authorsIn = (notes: string, { title, comment }: FileDetails) => {
   const blocks = blocksOf(notes), comments = blocks.flatMap(({ items }) => items.filter(({ label }) => label === COMMENT));
   const confirmed = comments.some(({ value }) => same(claudesText(value), comment));
   // Claude's own title and description in such a block may repeat what Claude wrote.
-  const others = (confirmed ? [...parts(notes).filter(block => !parseBlock(block).kind), ...comments.map(({ value }) => value)].join('\n\n') : notes).replace(CLAUDES_ANYWHERE, '');
+  const others = (confirmed ? [...parts(notes).filter(block => !parseBlock(block).kind), ...comments.map(({ value }) => value), ...blocks.flatMap(({ heading, items }) => [heading, ...items.map(({ text }) => text)]).flatMap(text => ORIGINAL.exec(text)?.[1].trim() ?? [])].join('\n\n') : notes).replace(CLAUDES_ANYWHERE, '');
   return {
     confirmed, quoted: Boolean(comment && plain(comment)) && isIn(others, comment!),
     familyTitle: Boolean(title && plain(title)) && parts(notes).some(block => !/claude/i.test(block) && same(block, title)),

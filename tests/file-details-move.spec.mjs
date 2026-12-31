@@ -90,6 +90,21 @@ test('notes that quote a comment as the family’s and also say that Claude wrot
   // A mark that the archive has stays, and so do the lines.
   expect(plan(block([family, claudes]), file, { comment: 'U babky', byClaude: true })).toMatchObject({ notes: block([family, claudes]), details: { byClaude: true } });
 });
+test('an original comment on the back that Claude is also said to have written keeps both lines', () => {
+  const claudes = text => `Komentár zo súboru: žiadny (krátky popis doplnil Claude: „${text}“)`, original = text => `Text na rube / pôvodný komentár: ${text}`;
+  for (const text of ['U babky', 'Eva a Ján na dvore u babky']) for (const byClaude of [true, undefined]) for (const [notes, after] of [
+    [block([original(text), claudes(text), 'Miesto: neuvedené']), block([original(text), claudes(text)])],
+    [`${block([claudes(text)])}\n\n${block([original(`„${text}“`)], CONTEXT)}`, `${block([claudes(text)])}\n\n${block([original(`„${text}“`)], CONTEXT)}`],
+    [`${block([claudes(text)])}\n\n${oneLine([`Miesto: Vzorov – ${original(text)}`])}`, undefined],
+  ]) {
+    const file = { ...fromFile, comment: text, byClaude }, first = plan(notes, file), second = plan(first.notes, file, first.details);
+    if (after) expect(first.notes).toBe(after);
+    for (const line of [original(''), claudes(text)]) expect(first.notes).toContain(line);
+    expect([first.details.byClaude, second.details.byClaude, second.notes]).toEqual([undefined, undefined, first.notes]);
+  }
+  // Another text there says nothing about who wrote the comment.
+  expect(plan(block([original('1975'), claudes('U babky')]), { ...fromFile, comment: 'U babky' })).toMatchObject({ notes: block([original('1975')]), details: { byClaude: true } });
+});
 test('a mark that the archive has already keeps the line that denies it', () => {
   const notes = block(['Komentár zo súboru: „U babky“', 'Miesto: neuvedené']), { title } = fromFile;
   expect(plan(notes, { ...fromFile, comment: 'U babky' }, { title, comment: 'U babky', byClaude: true })).toMatchObject({ notes: block(['Komentár zo súboru: „U babky“']), details: { byClaude: true } });
