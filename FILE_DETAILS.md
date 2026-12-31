@@ -8,20 +8,20 @@ The file of a scan says more than its date: a title, a comment, a place, names, 
 |---|---|
 | File name | the name at upload |
 | Path on disk | typed by hand, or filled by the move below. A browser does not tell it |
-| Original scan | the keyword "pôvodný sken: …", or typed |
+| Earlier scan number | the keyword "pôvodný sken: …", or typed |
 | Print size | the keyword "Formát: …", otherwise pixels and resolution from 150 dpi ("about 9 × 13 cm"), or typed |
 | Title, comment, subject, keywords, author | the Windows tags, XMP, IPTC and EXIF of the file |
 | Taken, camera, GPS position | EXIF, only when it names a camera maker: a scanner's date is not the photo's |
 | Title and comment added by Claude | the file's software tag says "metadata by Claude" |
 | Text on the back | typed, or filled by the move |
 
-TIFF, JPEG, PNG and WebP are read (`utils/fileMetadata.ts`), a TIFF before it is converted. The file's own texts stay as they were. Path, original scan, print size and text on the back can be changed.
+TIFF, JPEG, PNG and WebP are read (`utils/fileMetadata.ts`), a TIFF before it is converted. The file's own texts stay as they were. A text is kept up to 8,000 letters. Path, earlier scan number, print size and text on the back can be changed.
 
 **Who sees them:** editors and the owner, like the internal notes. A relative's page does not ask for them and does not show the section. In the cloud each photo has a record of its own, `photoFiles/<photo id>`, apart from the notes, so that a page which replaces the notes record cannot erase them. Changes are in the change history. In folder and browser storage they are part of the photo.
 
 ## In the photo editor
 
-**The section** is below the internal notes and closed at first. It is about the scan that is shown. Empty texts from the file are left out, and so is a comment that only repeats the title; the four fields that can be changed are always there. Names in the file that are not on the photo are listed with **Add to photo**.
+**The section** is below the internal notes and closed at first. It is about the scan that is shown. Empty texts from the file are left out, and so is a comment that only repeats the title; the four fields that can be changed are always there. While the shown scan has no text on the back but another scan of the photo has one, that is shown, too, as **Text on the back (another scan)**; it can be changed while its scan is shown. Names in the file that are not on the photo are listed with **Add to photo**. A name with a "?" is added without it and marked unconfirmed.
 
 **At upload** the file fills in the photo, with suggestions set to manual or automatic:
 
@@ -32,7 +32,7 @@ TIFF, JPEG, PNG and WebP are read (`utils/fileMetadata.ts`), a TIFF before it is
 | a camera's date, when neither gives one | a suggested date |
 | "Miesto: …" | a suggested place, unsure with a "?"; none when two places differ |
 | a title, otherwise the comment without its date | a suggested description |
-| exactly one "Osoba: …" who is exactly one person in the tree, and exactly one face found | a suggested name for that face, once the faces are known |
+| exactly one "Osoba: …" who is exactly one person in the tree, and exactly one face found | a suggested name for that face, once the faces are known; unconfirmed with a "?" |
 
 Texts that scanners and cameras write on their own are not used. A comment from the plain EXIF description field, where scanners write too, gives a date only when it is nothing but the date. Suggestions say **From the file**, are confirmed or dismissed like the others and count in Review. A scan added to a photo that exists keeps its details but suggests nothing and changes no date.
 
@@ -40,7 +40,7 @@ Texts that scanners and cameras write on their own are not used. A comment from 
 
 **A text that could not be saved**, because the picture was changed meanwhile (turned on another device, for example), is listed above the section. **Use here** puts it on the scan that is shown now; when that field says something else, the button is **Replace** and both texts are shown, and text on the back is added below what is there. **Discard** drops it. The list lasts as long as the page is open; closing it, signing out or opening another archive asks first.
 
-**Search** finds the texts of all scans of a photo for those who see them: file name, path, original scan, print size, text on the back, title, comment, subject, keywords, author and camera. Not the time taken or the GPS position.
+**Search** finds the texts of all scans of a photo for those who see them: file name, path, earlier scan number, print size, text on the back, title, comment, subject, keywords, author and camera. Not the time taken or the GPS position.
 
 **When the details cannot be read** (the access rules do not know them yet, or there is no connection and no copy), the photos load without them and the section says so. A photo uploaded then is saved without its details, and they are not read later.
 
@@ -52,9 +52,10 @@ The details belong to a scan, not to the photo (`utils/movedDetails.ts`, `servic
 - **Added or shown:** each scan keeps its own.
 - **Joined:** the details of the other photo's scans go to the kept photo before that photo is deleted.
 - **Separated:** they go to the scan's own photo.
-- **Scan or photo deleted:** they are deleted.
+- **Scan deleted:** its details are deleted. What describes the print, not the file, goes to the shown scan first: a text on the back into the empty field, or on a line of its own below another text, and a print size that was typed or came from a keyword, unless the shown scan has one. A size that was only calculated gives way to it. Path, earlier scan number and the texts of the file go with the scan. To delete the shown scan, show another one first.
+- **Photo deleted:** all of its details are deleted, the text on the back as well.
 
-When the two sides say different things about one scan and it cannot be told which is newer, the kept or target entry stays as it is and the other one is saved beside it as `<scan>~<photo>`, the photo it came from. Nobody sees such a second entry in the app and search does not look at it, but it goes wherever its scan goes, and the change history has it. While copying, both photos also hold `…~base` entries: what was copied, so that a second try knows who changed what. They are removed when the work is done.
+When the two sides say different things about one scan and it cannot be told which is newer, the kept or target entry stays as it is (when only the mark "added by Claude" is in doubt, the text is shown without it) and the other one is saved beside it as `<scan>~<photo>`, the photo it came from. Nobody sees such a second entry in the app and search does not look at it, but it goes wherever its scan goes, and the change history has it. While copying, both photos also hold `…~base` entries: what was copied, so that a second try knows who changed what. They are removed when the work is done.
 
 ## The move out of the notes
 
@@ -73,9 +74,9 @@ node scripts/move-file-details.mjs --key E:\keys\key.json --restore E:\keys\file
 - **Report:** the whole plan, and beside it a `.txt` with totals, 20 photos before and after, titles to judge and every line that stays. Read it before `--apply`. `--part 1/6` does one part of a long run, and `--new` reads the archive again.
 - **`--family-titles`** (with the report): where the file's title is also a paragraph of the notes, title and comment are not marked as added by Claude.
 - **`--apply`** first saves all notes and file details next to the key. It leaves a photo alone when its notes or details changed since the report. It can be stopped and run again.
-- **`--restore`** puts back what the moves changed, except where something changed since. Take the newest backup: it holds the moves of all runs.
+- **`--restore`** puts back what the moves changed, except where something changed since or the move is not in place any more. It says once per photo what became of it. Take the newest backup: it holds the moves of all runs of this project. A damaged earlier backup stops `--apply` before anything is written, and is named.
 
-It never changes a scan file, makes no suggestion, changes no date, place or person, replaces no detail that is stored already, and removes no line that it does not recognise. It skips a photo when it is not certain which file or scan is meant, when somebody edited its details by hand, or when a line would be lost.
+It never changes a scan file, makes no suggestion, changes no date, place or person, replaces no detail that is stored already, and removes no line that it does not recognise. When the notes say both that the family wrote a comment and that Claude did, both lines stay and nothing is marked. It skips a photo when it is not certain which file or scan is meant, when somebody edited its details by hand, or when a line would be lost.
 
 **Check against Windows.** `scripts/check-file-details.mjs` compares title, comment, keywords, author and subject as the app reads them with what Windows shows. It runs on Windows, only reads the scans, prints numbers and ends with PASS or NOT PASS. The texts go to `--out`, outside any repository.
 
@@ -89,7 +90,7 @@ node scripts/check-file-details.mjs --folder E:\Scans --out E:\reports\check
 
 In this order:
 
-1. **Access rules.** Without them the app cannot read or save file details, and what an upload reads is lost.
+1. **Access rules.** Without them the app cannot read or save file details, and what an upload reads is lost. The change history does not open for editors either: the app asks for the entries about file details, and the old rules refuse the whole list.
    ```powershell
    npx firebase-tools deploy --only firestore:rules --project <projectId>
    ```
@@ -97,8 +98,8 @@ In this order:
    ```powershell
    npx firebase-tools deploy --project <projectId> --only "functions:analysis:analyzeNewPhoto,functions:analysis:analyzeArchive,functions:analysis:checkHistory,functions:analysis:historyOfPhotos,functions:analysis:historyOfDocuments,functions:analysis:historyOfPhotoNotes,functions:analysis:historyOfDocumentNotes,functions:analysis:historyOfPhotoFiles,functions:analysis:historyOfArchive,functions:analysis:historyOfMembers,functions:analysis:historyOfSuggestions"
    ```
-3. **App.** Merging to `main` publishes it. Then reload the app on every own device: a page from before does not take the details along when it turns or joins a scan. Rebuild a local connector with `npm run mcp:build`.
-4. **The move**, last: only the new app shows what leaves the notes.
+3. **App.** Merging to `main` publishes it. Then the app has to be reloaded on every device, the phones and tablets of the editors as well as your own: a page from before does not take the details along when it turns or joins a scan, and leaves the text on the back behind when it deletes one. Rebuild a local connector with `npm run mcp:build`.
+4. **The move**, last: only the new app shows what leaves the notes. The connector does not see the lines that were moved before its own release, so the move is best made after that one. It adds about two entries per photo to the change history, one for the notes and one for the file details.
 
 The hosted connector is published only with the later connector release. Until then it can replace a suggestion from a file with its own, and name a face before the name in the file was used.
 
