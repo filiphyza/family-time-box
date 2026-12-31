@@ -1,6 +1,6 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
 import { hasScan, shownScanId } from '../utils/fileSource';
-import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
+import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, withoutOwnRescan, type JoinChoices } from '../utils/joinPhotos';
 import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, keepPrint, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
@@ -190,6 +190,15 @@ const joinDetails = (adapter: StorageAdapter, keptId: string, otherId: string, n
   return kept && other ? copyAllDetails(kept, other, names) : [kept];
 });
 
+/** Takes the mark "a better scan of the other photo" from the joined one. If that fails it says nothing any more, as a photo is no pair with itself. */
+const endRescan = async (open: OpenArchive, kept: Photo, removed: Photo): Promise<void> => {
+  if (withoutOwnRescan(kept, removed) === kept) return;
+  try {
+    const stored = await readStored(open.adapter, kept.id), latest = await loadLatest(open, kept);
+    if (stored && latest) await saveChange(open, { latest, stored }, now => withoutOwnRescan(now, removed));
+  } catch (error) { console.warn('A joined photo is still marked as a better scan of the other one.', error); }
+};
+
 /** `known`: of both photos. */
 export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, known: (Photo | undefined)[], match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> => {
   if (kept.id === removed.id) throw new Error('A photo cannot be joined with itself.');
@@ -287,6 +296,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, kn
     // Only now, as another try would need to know what was copied.
     const tidied = await tidyDetails(async () => (other ? readsFiles : await takesDetails(adapter, kept.id)) ? changeDetailsOf(adapter, kept.id, item => withoutEntries(item, isBaseFrom(removed.id))) : undefined);
     if (tidied) remember(withStored(present(), tidied));
+    await endRescan(open, present(), removed);
     return present();
   });
 };
@@ -430,7 +440,7 @@ export const separateScan = (turn: ScanTurn, photo: Photo, known: Photo | undefi
     const pages = await withPageAddresses(adapter, copy);
     let fileDetails: Photo['fileDetails'];
     if (takes) await changeDetailsOf(adapter, photo.id, item => { const [from, own] = startSeparate(item, scanId, newId); fileDetails = own; return from; });
-    const { otherScans: _scans, mergedIds: _merged, fileDetails: _files, series, ...details } = withoutScan(withoutIndexes(shown.latest) as Photo);
+    const { otherScans: _scans, mergedIds: _merged, rescanOf: _rescan, fileDetails: _files, series, ...details } = withoutScan(withoutIndexes(shown.latest) as Photo);
     const made: Photo = {
       ...details, ...movedToScan(details as Photo, match), id: newId, ...copy, originalRevision: scan.id, fileName: scan.fileName,
       // One photo stands for a series.

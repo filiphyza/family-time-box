@@ -304,8 +304,12 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
   if (declined.location === texts.location) delete declined.location;
   const otherScans = unique([...(kept.otherScans || []), ...scans], scan => scan.id);
 
+  // A mark that names the other photo stays until that one is deleted (withoutOwnRescan): a join that broke off is found by it.
+  const inKept = new Set([kept.id, ...kept.mergedIds || []]), nowJoined = new Set([...inKept, removed.id, ...removed.mergedIds || []]);
+  const rescanOf = kept.rescanOf && !inKept.has(kept.rescanOf) ? kept.rescanOf : removed.rescanOf && !nowJoined.has(removed.rescanOf) ? removed.rescanOf : undefined;
+
   // Everything about the shown scan stays the kept photo's: images, file name, revision, enhanced version, needsRescan, and what was computed from it.
-  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, notInSeries: _notIn, notWith: _notWith, notFromSeries: _notFrom, ...own } = kept;
+  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, notInSeries: _notIn, notWith: _notWith, notFromSeries: _notFrom, rescanOf: _rescan, ...own } = kept;
   return {
     ...own, ...texts, ...people, faceTags,
     ...(kept.rejectedFaces || rejectedFaces.length ? { rejectedFaces } : {}),
@@ -314,8 +318,16 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
     mergedIds: unique([...(kept.mergedIds || []), ...(removed.mergedIds || []), removed.id]).filter(id => id !== kept.id),
     ...(series ? { series } : {}), ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
     ...(notInSeries.length ? { notInSeries } : {}), ...(notWith.length ? { notWith } : {}), ...(Object.keys(declined).length ? { notFromSeries: declined } : {}),
-    ...(separateFrom.length ? { separateFrom } : {}), ...(otherScans.length ? { otherScans } : {}),
+    ...(separateFrom.length ? { separateFrom } : {}), ...(rescanOf ? { rescanOf } : {}), ...(otherScans.length ? { otherScans } : {}),
   };
+};
+
+/** The joined photo once `removed` is gone: it is no better scan of itself, but may be one of a third photo that `removed` named. */
+export const withoutOwnRescan = (photo: Photo, removed: Photo): Photo => {
+  const joined = new Set([photo.id, ...photo.mergedIds || [], removed.id]);
+  if (!photo.rescanOf || !joined.has(photo.rescanOf)) return photo;
+  const { rescanOf: _, ...rest } = photo;
+  return removed.rescanOf && !joined.has(removed.rescanOf) ? { ...rest, rescanOf: removed.rescanOf } : rest;
 };
 
 /** Whether the kept value says everything that the removed one does. */

@@ -876,7 +876,7 @@ const App: React.FC = () => {
   /** `pair` as the owner saw it: if one of them is not that any more, nothing is joined. */
   const handleJoin = ({ first, second, match }: DuplicatePair, keptId: string, choices: JoinChoices) => trackWork(async () => {
     const archive = loadedArchive.current, version = loadVersion.current, keepsFirst = keptId === first.id;
-    const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst ? match : flipMatch(match);
+    const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst || !match ? match : flipMatch(match);
     if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
     const known = [kept, removed].map(({ id }) => committedPhotos.current.get(id));
     try {
@@ -1160,7 +1160,8 @@ const App: React.FC = () => {
     if (!there) setGoneIds(current => new Set([...current, id]));
     return there;
   }));
-  const duplicatePairs = useMemo(() => can.edit ? waitingPairs(photos).filter(({ first, second }) => !goneIds.has(first.id) && !goneIds.has(second.id)) : [], [photos, can.edit, goneIds]);
+  // While the search data is on its way, nobody knows how the two scans of a pair lie on each other.
+  const duplicatePairs = useMemo(() => can.edit ? waitingPairs(photos).filter(({ first, second, match }) => (match || !indexesLoading) && !goneIds.has(first.id) && !goneIds.has(second.id)) : [], [photos, can.edit, goneIds, indexesLoading]);
   const openPhotoId = selectedPhoto?.id;
   useEffect(() => { if (openPhotoId && !presenting) void refreshPhoto(openPhotoId); }, [openPhotoId, presenting]);
 

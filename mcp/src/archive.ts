@@ -83,7 +83,8 @@ export interface SuggestionWriter {
  */
 export interface ArchiveUploader {
   uploadImage(objectPath: string, bytes: Buffer, contentType: string): Promise<string>;
-  createPhoto(record: Record<string, unknown>): Promise<void>;
+  /** With its file details, if it has some. False: stored without them, as they cannot be saved. */
+  createPhoto(record: Record<string, unknown>): Promise<boolean>;
   createDocument(record: ArchiveDocument): Promise<void>;
 }
 

@@ -258,9 +258,22 @@ export class FirestoreSource implements ArchiveSource {
       if (!token) throw new Error('Firebase Storage returned no download token.');
       return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
     },
-    createPhoto: record => this.createRecord('photos', PHOTO_NOTES, record),
+    createPhoto: record => this.createPhoto(record),
     createDocument: record => this.createRecord('documents', DOCUMENT_NOTES, { ...record }),
   };
+
+  /** The photo and its file details, which are a record of their own, at once or not at all. */
+  private async createPhoto({ fileDetails, ...record }: Record<string, any>): Promise<boolean> {
+    const id = String(record.id);
+    // Like the app: where the details are refused or cannot be reached, the photo is worth more than they are.
+    const takes = !fileDetails || await this.read(`${PHOTO_FILES}/${id}`).then(() => true, () => false);
+    // The name in them will never come then.
+    if (!takes && record.autoSuggestions?.file) record.autoSuggestions = { ...record.autoSuggestions, file: false };
+    const stored = { ...record, ...(takes && fileDetails ? { fileDetails } : {}) };
+    await appendBackup({ target: `photos/${id}`, fields: Object.keys(stored), before: null, after: stored });
+    await this.commit([{ path: `photos/${id}`, values: valuesOf(record) }, ...(takes && fileDetails ? [{ path: `${PHOTO_FILES}/${id}`, values: [[['scans'], fileDetails]] as FieldValues }] : [])]);
+    return takes;
+  }
 
   private async createRecord(collection: string, notesCollection: string, record: Record<string, unknown>) {
     const id = String(record.id);

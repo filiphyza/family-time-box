@@ -328,6 +328,24 @@ test('the earlier upload date, the ids of both and the separate shots of both', 
   expect((await join(page, photo('a', { separateFrom: ['b'] }), photo('b'))).result).not.toHaveProperty('separateFrom');
 });
 
+test('what a photo is a better scan of: gone between the two once they are one, and kept towards others', async ({ page }) => {
+  const mark = async (kept, removed) => {
+    const { result } = await join(page, photo('a', kept), photo('b', removed));
+    const done = await page.evaluate(async ({ result, removed }) => (await import('/utils/joinPhotos.ts')).withoutOwnRescan(result, removed), { result, removed: photo('b', removed) });
+    return [result.rescanOf, done.rescanOf];
+  };
+  expect(await mark({}, { rescanOf: 'a' })).toEqual([undefined, undefined]);
+  // It is needed until the other photo is gone: a join that broke off is found by it.
+  expect(await mark({ rescanOf: 'b' }, {})).toEqual(['b', undefined]);
+  expect(await mark({ rescanOf: 'm' }, { mergedIds: ['m'] })).toEqual(['m', undefined]);
+  expect(await mark({ mergedIds: ['m'] }, { rescanOf: 'm' })).toEqual([undefined, undefined]);
+  expect(await mark({ rescanOf: 'x' }, {})).toEqual(['x', 'x']);
+  expect(await mark({}, { rescanOf: 'x' })).toEqual(['x', 'x']);
+  expect(await mark({ rescanOf: 'x' }, { rescanOf: 'a' })).toEqual(['x', 'x']);
+  expect(await mark({ rescanOf: 'b' }, { rescanOf: 'x' })).toEqual(['b', 'x']);
+  expect((await join(page, photo('a'), photo('b', { rescanOf: 'a' }))).result).not.toHaveProperty('rescanOf');
+});
+
 test('a tag id that both photos use stays unique', async ({ page }) => {
   // A scan that was made a photo of its own took the tags with it.
   const { result } = await join(page, photo('a', { faceTags: [tag('t', 'Anna', 20, 20)] }), photo('b', { faceTags: [tag('t', 'Anna', 80, 80)] }));

@@ -116,12 +116,14 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 
 | Tool | What it does |
 |---|---|
-| `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, like the app's **Upload** button, but without [file details](../FILE_DETAILS.md) |
+| `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, like the app's **Upload** button, with their [file details](../FILE_DETAILS.md) |
 
 It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free part is `utils/imageUploadCore.ts`):
-- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`, and dated from its Windows comment when it has one, without marking a guessed date as unsure.
-- Unlike the app, it keeps no file details and suggests nothing from the file.
-- The image goes to `photos/<id>/original` in Storage, then the photo record is created with no description, place, people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
+- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`.
+- What the file says is read by the app's own functions (`utils/fileMetadata.ts`, `utils/fileDetails.ts`), so the date, the unsure mark and the suggestions are the same. The path is kept as it was given. Without `automaticSuggestions: true` a photo is like one uploaded with suggestions set to manual, as the connector cannot know the app's setting.
+- The file details go to `photoFiles/<id>`, saved together with the photo. Where the archive does not take them, the photo is saved without them, and the answer says so.
+- `rescanOf` with the id of a photo says that the one file is a better scan of it. The new photo then stands first under **Duplicates**, next to the other one ([DUPLICATES.md](../DUPLICATES.md)). An unknown photo or more than one path is refused before anything is stored. If that photo was joined into another one, the mark names the one that is there now.
+- The image goes to `photos/<id>/original` in Storage, then the photo record is created with no people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
 - Faces, scene similarity and the thumbnail are made by the app the next time it is open, as for any upload.
 - Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (editors and the owner only, images below 60 MB) apply.
 - Difference: the connector encodes JPEGs with `jpeg-js` (no chroma subsampling), so converted TIFFs are about 1.8× larger than the same scan uploaded in the browser.

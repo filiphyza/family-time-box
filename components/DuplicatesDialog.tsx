@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Language, Photo } from '../types';
+import type { Language, Photo, ScanMatch } from '../types';
 import { pairKey, type DuplicatePair } from '../utils/duplicatePairs';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
@@ -8,6 +8,7 @@ import { faceSpots, placePoint, type FaceBox } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
 import type { JoinChoices } from '../utils/joinPhotos';
 import type { PeopleDirectory } from '../utils/personDirectory';
+import { useLinedUp } from '../hooks/useLinedUp';
 import { useScan } from '../hooks/useScan';
 import { PHONE_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { FaceCutout } from './FaceCutout';
@@ -16,7 +17,7 @@ import { ModalDialog } from './ModalDialog';
 import { PhotoStage, type MoveStage } from './PhotoStage';
 
 interface DuplicatesDialogProps {
-  pairs: DuplicatePair[]; // that wait for a decision, best match first
+  pairs: DuplicatePair[]; // that wait for a decision, in this order
   only?: ReadonlySet<string>; // just the pairs with one of these photos
   canJoin: boolean;
   owner?: boolean; // is not told that only the owner can join
@@ -35,11 +36,12 @@ const LETTER = 'before:pointer-events-none before:absolute before:left-2 before:
 const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-3 text-sm font-semibold sm:px-4 hover:border-ink-soft disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
 const strong = 'min-h-[44px] rounded bg-action px-3 text-sm font-semibold sm:px-4 text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
 
-const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; language: Language }> = ({ photo, scan, language }) => {
+const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; betterScan: boolean; language: Language }> = ({ photo, scan, betterScan, language }) => {
   const d = duplicateTranslations[language];
   const date = photo.dateOfPhoto ? markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date) : d.noDate;
   const place = markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
   return <div className="min-w-0 break-words text-sm text-ink">
+    {betterScan && <p className="font-semibold">{d.betterScan}</p>}
     {/* First: on a phone a long place may reach below the buttons. */}
     {scan.failed ? <p className="text-oxblood">{d.scanFailed}</p>
       : <p className="tabular-nums text-ink-soft">{scan.size ? `${scan.size.width} × ${scan.size.height}` : d.loading}</p>}
@@ -48,15 +50,15 @@ const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; langua
   </div>;
 };
 
-const Comparison: React.FC<{ pair: DuplicatePair; language: Language }> = ({ pair: { first, second, match }, language }) => {
+const Comparison: React.FC<{ pair: DuplicatePair; match: ScanMatch | null; language: Language }> = ({ pair: { first, second, rescan }, match, language }) => {
   const d = duplicateTranslations[language];
   const scans = [useScan(first), useScan(second)];
   const side = useMediaQuery(PHONE_QUERY) ? 50 : 72;
   const moves = [useRef<MoveStage | null>(null), useRef<MoveStage | null>(null)];
-  const spots = useMemo(() => faceSpots(first.faceRecognition?.faces ?? [], second.faceRecognition?.faces ?? [], match), [first.faceRecognition, second.faceRecognition, match]);
-  /** The other picture follows, to the same spot of the print. */
+  const spots = useMemo(() => match ? faceSpots(first.faceRecognition?.faces ?? [], second.faceRecognition?.faces ?? [], match) : [], [first.faceRecognition, second.faceRecognition, match]);
+  /** The other picture follows, to the same spot of the print if that is known. */
   const follow = (index: number) => (zoom: number, middle: Point, animate: boolean) =>
-    moves[1 - index].current?.(zoom, placePoint(middle, match, index ? 'second' : 'first'), animate);
+    moves[1 - index].current?.(zoom, match && placePoint(middle, match, index ? 'second' : 'first'), animate);
   // On a phone the pictures are one above the other, and what belongs to them follows.
   return <div className="grid grid-cols-2 gap-x-4 gap-y-3">
     {[first, second].map((photo, index) => <PhotoStage key={index} src={scans[index].src} alt={photo.description || photo.fileName} language={language} fill
@@ -68,7 +70,7 @@ const Comparison: React.FC<{ pair: DuplicatePair; language: Language }> = ({ pai
         return showsScan ? <FaceCutout key={position} src={src} x={face.x + face.width / 2} y={face.y + face.height / 2} face={face} side={side} /> : <span key={position} className="rounded border border-edge bg-vellum" style={{ width: side, height: side }} />;
       })}
     </div>)}
-    {[first, second].map((photo, index) => <div key={index} className="order-6"><Details photo={photo} scan={scans[index]} language={language} /></div>)}
+    {[first, second].map((photo, index) => <div key={index} className="order-6"><Details photo={photo} scan={scans[index]} betterScan={Boolean(rescan && index)} language={language} /></div>)}
   </div>;
 };
 
@@ -88,13 +90,14 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const pair = waiting.find(item => pairKey(item) === shown.current) ?? waiting[0];
   const key = pair && pairKey(pair);
   shown.current = key;
+  const match = useLinedUp(pair);
   useEffect(() => { setFailed(false); if (pair) onShow?.(pair); }, [key]);
 
   const joining = Boolean(pair) && joiningKey === key, wasJoining = useRef(false);
   useEffect(() => { if (wasJoining.current && !joining) same.current?.focus(); wasJoining.current = joining; }, [joining]);
   const join = async (keptId: string, choices: JoinChoices) => {
     setSaving(true);
-    try { await onJoin(pair, keptId, choices); }
+    try { await onJoin({ ...pair, match: match ?? null }, keptId, choices); }
     catch (error) { console.error('Could not join two photos.', error); throw error; }
     finally { setSaving(false); }
   };
@@ -112,8 +115,8 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const once = (act: () => void) => (event: React.MouseEvent) => { if (event.detail < 2) act(); };
 
   return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
-    {joining ? <JoinPhotos key={key} pair={pair} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
-      <Comparison key={key} pair={pair} language={language} />
+    {joining ? <JoinPhotos key={key} pair={pair} match={match} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
+      <Comparison key={key} pair={pair} match={match ?? null} language={language} />
       <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
         {failed && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{d.saveFailed}</p>}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">

@@ -14,6 +14,9 @@ export const BACKUP_COLLECTION = 'mcpBackups';
 // Firestore rejects undefined; the trail keeps deletions visible as null.
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item) => item === undefined ? null : item));
 
+/** Without what is undefined inside, as the app and the local connector store it. */
+const stored = (value: unknown) => JSON.parse(JSON.stringify(value));
+
 const toUpdate = (patch: FieldPatch) =>
   Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value]));
 
@@ -79,10 +82,10 @@ export class AdminSource implements ArchiveSource {
   /** Only these fields: what others wrote about the same photo stays. */
   private writeDetails(tx: Transaction, ref: DocumentReference, exists: boolean, details: FieldValues) {
     const signature = signedBy(this.actor);
-    if (!exists) { tx.create(ref, { scans: {}, ...plain(nested(details)), ...signature }); return; }
+    if (!exists) { tx.create(ref, { scans: {}, ...stored(nested(details)), ...signature }); return; }
     // Not `set` with `mergeFields`: the SDK splits a scan id at its dots there, and refuses the write.
     const [[path, value], ...rest] = [...details, ...Object.entries(signature).map(([field, by]): FieldValues[number] => [[field], by])]
-      .map(([path, value]) => [new FieldPath(...path), value === undefined ? FieldValue.delete() : plain(value)] as const);
+      .map(([path, value]) => [new FieldPath(...path), value === undefined ? FieldValue.delete() : stored(value)] as const);
     tx.update(ref, path, value, ...rest.flat());
   }
 

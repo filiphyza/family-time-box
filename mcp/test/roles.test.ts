@@ -113,6 +113,14 @@ describe('file details in the hosted form', () => {
     expect([records['photoNotes/p2'], records['photoFiles/p2']]).toEqual([{ notes: 'Album', ...signed }, { scans: { [scan]: { back: 'x' } }, ...signed }]);
   });
 
+  it('are stored without what is undefined inside a value, for a new record and an existing one', async () => {
+    const records = archive(), { writer } = new AdminSource(fakeDb(records), 'eva@example.com', 'editor');
+    for (const make of ['Vymyslená', 'Iná']) {
+      await writer!.updatePhoto('p1', () => ({ [`fileDetails.${scan}.camera`]: { make, model: undefined } }));
+      expect(records['photoFiles/p1']).toStrictEqual({ scans: { [scan]: { camera: { make } } }, ...signed });
+    }
+  });
+
   it('that cannot be read leave the photos readable, but nothing is changed', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), records = archive(), before = structuredClone(records), call = await connect(records, 'editor', [], 'photoFiles');
     expect(JSON.parse(await call('get_photo', { photoId: 'p1' }))).toMatchObject({ id: 'p1', notes: 'Private p1', note: expect.stringContaining('File details could not be read just now') });

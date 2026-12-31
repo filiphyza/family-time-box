@@ -7,10 +7,11 @@ import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, ne
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
 import { MAX_PHOTOS, saveEach, type OpenArchive } from './photoSaver';
-import { prepareUploadFile } from './upload';
+import { newPhotoRecord, prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
 import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries } from './series';
 import { ALREADY_SUGGESTED, MAX_DESCRIPTION, MAX_EVIDENCE, MAX_NOTE, MAX_REASON, planAddNotes, planEditNote, planFaceName, planFileDetails, planMarkUnconfirmed, planNeedsRescan, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, slovakToday, suggestedDetails, type PhotoPatch } from './suggestions';
+import { currentPhotoId } from '../../utils/duplicatePairs';
 import { EDITABLE } from '../../utils/fileDetails';
 import { MOST_LETTERS, shownScanId } from '../../utils/fileSource';
 import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
@@ -52,7 +53,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - Documents (letters, postcards, IDs, certificates, magazines…) are kept apart from photos: one or more scanned pages with a name, date, place, authors, recipients, description and internal notes. Use search_documents, get_document and view_document; to read the writing, view pages in "original" size.
 - Document changes are not suggestions: update_document saves at once, without review. Use it when the user asked for it, enter only what the pages or the user support, set the unconfirmed marks for guesses, and say what you saved. It refuses to replace a value that is already there unless you pass replace: true, which you do only when the user wants that value changed.`;
 
-const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos. Unlike the app's Upload button it keeps no file details and suggests nothing from the file. Use it only for files the user asked to upload, and check search_photos for duplicates first.
+const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos like the app's Upload button and keeps their file details. Use it only for files the user asked to upload, and check search_photos for duplicates first. For a better scan of a photo that is in the archive already, give that photo's id as rescanOf: the family then sees the two side by side, and the owner can join them into one photo.
 Likewise create_document makes a new document from scans on this computer, and add_document_pages adds pages to one. Use them only for files the user asked to add; scans of one letter or booklet belong in one document, in reading order. Check search_documents for duplicates first.`;
 
 type ImageContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
@@ -738,18 +739,23 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   if (options.localFileUploads) server.registerTool('upload_photos', {
     title: 'Upload photos',
-    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg and dated from its Windows comment when it has one, without marking a guessed date as unsure. Unlike the app\'s Upload button it keeps no file details (title, comment, keywords…) and suggests nothing from them. New photos start with no description, place, people or tags; the app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg. As with the app\'s Upload button, what the file says about itself (title, comment, keywords, camera…) is kept as its file details, together with the path you give; the date comes from its comment, marked as unsure when it is a guess, and place and description are only suggested until somebody confirms them. The app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
     inputSchema: {
       paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
+      rescanOf: z.string().min(1).optional().describe('Id of the photo in the archive that this file is a better scan of; then give exactly one path. The new photo stands first under Duplicates in the app, next to the old one. Nothing is replaced or joined by this.'),
       automaticSuggestions: z.boolean().optional().describe('Like uploading in the app\'s Automatic suggestion mode: the app then proposes faces and date/place for these photos. Default false (Manual).'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, async ({ paths, automaticSuggestions }) => {
+  }, async ({ paths, rescanOf, automaticSuggestions }) => {
     try {
       const source = await archive();
       const uploader = source.source.uploader;
       if (!uploader) throw new Error('Photos can only be uploaded to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
-      const existingNames = new Set((await source.loadPhotos()).map(photo => (photo.fileName || '').toLowerCase()));
+      if (rescanOf !== undefined && paths.length !== 1) throw new Error('rescanOf needs exactly one path: the better scan of that photo.');
+      if (rescanOf !== undefined) source.invalidate(); // the photo may have been joined or deleted just now
+      const photos = await source.loadPhotos(), better = rescanOf === undefined ? undefined : currentPhotoId(photos)(rescanOf);
+      if (better !== undefined && !photos.some(({ id }) => id === better)) throw new Error(`No photo with id "${rescanOf}".`);
+      const existingNames = new Set(photos.map(photo => (photo.fileName || '').toLowerCase()));
       const results: Record<string, unknown>[] = [];
       for (const filePath of paths) {
         try {
@@ -757,15 +763,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
           const prepared = await prepareUploadFile(filePath);
           const id = generatePhotoId();
           const originalUrl = await uploader.uploadImage(`photos/${id}/original`, prepared.bytes, prepared.contentType);
-          // The record the app's upload creates (App.tsx handleUpload), without file details.
-          await uploader.createPhoto({
-            id, originalUrl, fileName: prepared.fileName, uploadDate: Date.now(),
-            description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
-            ...(automaticSuggestions ? { autoSuggestions: { faces: true, metadata: true } } : {}),
-          });
+          const record = { ...newPhotoRecord(id, originalUrl, prepared, automaticSuggestions ?? false), ...(better === undefined ? {} : { rescanOf: better }) };
+          const withDetails = await uploader.createPhoto(record);
+          const suggested = Object.entries(record.aiMetadata ?? {}).map(([field, suggestion]) => [field === 'dateOfPhoto' ? 'date' : field, suggestion?.value]);
           results.push({
             file: filePath, uploaded: true, photoId: id, fileName: prepared.fileName, convertedFromTiff: prepared.converted,
-            date: prepared.dateOfPhoto || 'unknown', sizeBytes: prepared.bytes.length,
+            date: record.dateOfPhoto || 'unknown', ...(record.unconfirmed?.date ? { dateUnconfirmed: true } : {}), ...(suggested.length ? { suggestedFromFile: Object.fromEntries(suggested) } : {}),
+            ...(!prepared.details ? { fileDetails: 'not saved: they could not be read from the file' } : withDetails ? {} : { fileDetails: 'not saved: the archive does not take file details right now, and they are not read later' }), sizeBytes: prepared.bytes.length,
             ...(existingNames.has(prepared.fileName.toLowerCase()) ? { sameNameInArchive: true } : {}),
           });
           existingNames.add(prepared.fileName.toLowerCase());
@@ -776,7 +780,12 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       }
       source.invalidate();
       const uploaded = results.filter(result => result.uploaded).length;
-      return json({ uploaded, failed: results.length - uploaded, results, note: uploaded ? 'Reload the app to see the new photos.' : undefined });
+      const note = [
+        'Reload the app to see the new photos.',
+        ...(better === undefined ? [] : ['The new scan stands first under Duplicates, next to the photo it is a better scan of. The owner decides there whether they become one photo.']),
+        ...(better === rescanOf ? [] : [`"${rescanOf}" was joined into "${better}", so the new scan is marked as a better scan of that photo.`]),
+      ].join(' ');
+      return json({ uploaded, failed: results.length - uploaded, ...(uploaded && better !== undefined ? { rescanOf: better } : {}), results, note: uploaded ? note : undefined });
     } catch (error) { return failure(error); }
   });
 

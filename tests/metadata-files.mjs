@@ -3,8 +3,8 @@ import { crc32 } from 'node:zlib';
 import { build } from 'esbuild';
 
 /** A source file with everything it imports, for tests that run it in Node. */
-export async function loadSource(file) {
-  const { outputFiles: [{ text }] } = await build({ entryPoints: [fileURLToPath(new URL(`../${file}`, import.meta.url))], bundle: true, write: false, platform: 'neutral', format: 'esm' });
+export async function loadSource(file, platform = 'neutral') {
+  const { outputFiles: [{ text }] } = await build({ entryPoints: [fileURLToPath(new URL(`../${file}`, import.meta.url))], bundle: true, write: false, platform, format: 'esm' });
   return import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
 }
 

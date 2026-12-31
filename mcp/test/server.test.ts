@@ -68,12 +68,11 @@ describe('MCP server', () => {
     for (const tool of ['suggest_photo_details', 'add_photo_notes', 'update_file_details']) expect(about(tool)).toMatch(/File data .*belongs? in|File data .*belongs here/);
   });
 
-  it('says that its uploads keep no file details', async () => {
-    const { description } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
-    for (const text of [description!, client.getInstructions()!]) {
-      expect(text).toContain('no file details');
-      expect(text).not.toMatch(/exactly (?:like|as) the app's Upload button/);
-    }
+  it('says that its uploads keep the file details, and how to add a better scan', async () => {
+    const { description, inputSchema } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
+    for (const text of [description!, client.getInstructions()!]) expect(text).toContain('file details');
+    expect(client.getInstructions()).toContain('rescanOf');
+    expect(Object.keys(inputSchema.properties!)).toContain('rescanOf');
   });
 
   it('refuses uploads when reading an archive folder', async () => {

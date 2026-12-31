@@ -102,6 +102,43 @@ test('pairs', async ({ page }) => {
   expect(ids).toEqual(['b', 'b', 'a', 'gone']); // b is still there, so joining it was not finished
 });
 
+test('a better scan makes a pair of its own, first, with or without a match', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { waitingPairs } = await import('/utils/duplicatePairs.ts'), { DUPLICATE_VERSION } = await import('/utils/duplicateSearch.ts');
+    const frame = { x: 1, y: 2, width: 90, height: 90 };
+    const match = (photoId, similarity = 0.8) => ({ photoId, similarity, originalRevision: `${photoId}-1`, outer: 'first', frame });
+    const photo = (id, extra = {}, matches) => ({ id, originalRevision: `${id}-1`, ...extra,
+      ...(matches ? { duplicateCheck: { version: DUPLICATE_VERSION, originalRevision: `${id}-1`, copy: { width: 1, height: 1, data: 'AA==' }, matches } } : {}) });
+    const found = photos => waitingPairs(photos).map(({ first, second, match, rescan }) => [`${first.id}-${second.id}`, match && `${match.similarity} ${match.outer}`, rescan]);
+    return {
+      alone: found([photo('new', { rescanOf: 'old' }), photo('old')]),
+      'before the others': found([photo('a', {}, [match('b', 0.9)]), photo('b'), photo('new', { rescanOf: 'old' }), photo('old')]),
+      'found from the old one': found([photo('new', { rescanOf: 'old' }), photo('old', {}, [match('new')])]),
+      'found from the new one': found([photo('new', { rescanOf: 'old' }, [match('old')]), photo('old')]),
+      'joined since': found([photo('new', { rescanOf: 'old' }), photo('kept', { mergedIds: ['old'] })]),
+      two: found([photo('new', { rescanOf: 'old' }), photo('newer', { rescanOf: 'old' }), photo('old')]).map(([pair]) => pair),
+      none: {
+        gone: found([photo('new', { rescanOf: 'old' })]),
+        separate: found([photo('new', { rescanOf: 'old', separateFrom: ['old'] }), photo('old')]),
+        'separate, written on the other one': found([photo('new', { rescanOf: 'old' }), photo('kept', { mergedIds: ['old'], separateFrom: ['new'] })]),
+        itself: found([photo('new', { rescanOf: 'old', mergedIds: ['old'] })]),
+        'its own id': found([photo('new', { rescanOf: 'new' })]),
+      },
+    };
+  });
+  const { none, ...pairs } = result;
+  expect(pairs).toEqual({
+    alone: [['old-new', null, true]],
+    'before the others': [['old-new', null, true], ['a-b', '0.9 first', undefined]],
+    'found from the old one': [['old-new', '0.8 first', true]],
+    'found from the new one': [['old-new', '0.8 second', true]], // the better scan is always the second
+    'joined since': [['kept-new', null, true]],
+    two: ['old-new', 'old-newer'],
+  });
+  for (const [why, found] of Object.entries(none)) expect(found, why).toEqual([]);
+});
+
 test('the check finds a second scan and saves what it found', async ({ page }) => {
   test.setTimeout(120000);
   await start(page, SIX);

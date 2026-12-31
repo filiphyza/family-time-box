@@ -463,6 +463,46 @@ for (const kind of KINDS) {
     expect(await page.evaluate(() => outcome(() => storage.deleteScan(archiveKey, shown('own'), shown('own').originalRevision)))).toBe('PhotoChangedElsewhere');
   });
 
+  test(`a better scan is not marked any more once it is joined, whichever photo stays (${kind})`, async ({ page }) => {
+    await open(page, kind, { ...pair('', { rescanOf: 'b' }), ...pair('2', {}, { rescanOf: 'a2' }), ...pair('3', { rescanOf: 'b3' }, { rescanOf: 'a' }) });
+    // Until the other photo is gone the mark is what brings the pair back.
+    await page.evaluate(() => failOnce('deletePhoto', 'before'));
+    expect(await join(page, 'a', 'b')).toBe('Test failure');
+    expect((await look(page)).a.rescanOf).toBe('b');
+    for (const [kept, removed] of [['a', 'b'], ['a2', 'b2'], ['a3', 'b3']]) expect(await join(page, kept, removed)).toBe('done');
+    const { a, a2, a3 } = await look(page);
+    for (const photo of [a, a2]) expect(photo).not.toHaveProperty('rescanOf');
+    expect(a3.rescanOf).toBe('a'); // what the other photo was a better scan of
+    expect(await page.evaluate(() => ['a', 'a2', 'a3'].map(id => shown(id).rescanOf ?? null))).toEqual([null, null, 'a']);
+  });
+
+  test(`a mark that could not be taken off does not stop the join, and makes no pair (${kind})`, async ({ page }) => {
+    await open(page, kind, pair('', { rescanOf: 'b' }));
+    await page.evaluate(() => failOnce('saveResult', 'before', 0));
+    // The first save fails, so the joining does; the mark is saved last.
+    expect(await join(page, 'a', 'b')).toBe('Test failure');
+    await page.evaluate(() => {
+      const { adapter } = storage, { deletePhoto, saveResult } = adapter;
+      adapter.deletePhoto = async (...args) => { await deletePhoto.apply(adapter, args); adapter.saveResult = async () => { adapter.saveResult = saveResult; throw new Error('Test failure'); }; };
+    });
+    expect(await join(page, 'a', 'b')).toBe('done');
+    const photos = await look(page);
+    expect(Object.keys(photos)).toEqual(['a']);
+    expect(photos.a).toMatchObject({ rescanOf: 'b', mergedIds: ['b'] });
+    expect(await page.evaluate(async () => (await import('/utils/duplicatePairs.ts')).waitingPairs([shown('a')]))).toEqual([]);
+  });
+
+  test(`a scan that becomes a photo of its own is no better scan of another photo (${kind})`, async ({ page }) => {
+    await open(page, kind, pair('', { rescanOf: 'b' }));
+    await page.evaluate(async match => {
+      await storage.addScan(archiveKey, shown('a'), { dataUrl: picture('better'), fileName: 'better.tif' }, match);
+      await storage.separateScan(archiveKey, shown('a'), 'a-legacy-v1', 'own', match);
+    }, SAME);
+    const photos = await look(page);
+    expect(photos.a.rescanOf).toBe('b');
+    expect(photos.own).not.toHaveProperty('rescanOf');
+  });
+
   test(`these can fail on the way, too (${kind})`, async ({ page }) => {
     const { pictures } = await open(page, kind, pair());
     const try_ = (step, when, work) => page.evaluate(async ({ step, when, work, match }) => { failOnce(step, when); return outcome(() => new Function('match', `return ${work}`)(match)); }, { step, when, work, match: SAME });

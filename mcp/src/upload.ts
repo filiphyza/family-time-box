@@ -3,12 +3,15 @@ import path from 'node:path';
 import UTIF from 'utif2';
 import jpeg from 'jpeg-js';
 import { convertedTiffName, orientOnWhite, UNSUPPORTED_TIFF, uploadKind } from '../../utils/imageUploadCore';
+import type { FileDetails } from '../../types';
+import { newPhotoFrom, toFileDetails } from '../../utils/fileDetails';
+import { readFileMetadata } from '../../utils/fileMetadata';
 import { decodeFirstTiffPage, decodeTiffPages, type DecodedTiff } from '../../utils/tiffPages';
 
 /**
- * Prepares the picture of a local file the way the app's Upload button does (utils/imageUpload.ts), without its file details: ordinary
- * images are stored unchanged; a TIFF becomes a full-size JPEG (quality 95) of its first page,
- * upright and on white, named *.jpg, dated from its Windows comment when it has one.
+ * Prepares the picture of a local file the way the app's Upload button does (utils/imageUpload.ts): ordinary images are
+ * stored unchanged; a TIFF becomes a full-size JPEG (quality 95) of its first page, upright and on
+ * white, named *.jpg. What the file of a photo says about itself is read by the app's own functions.
  */
 
 /** Storage rules accept images below 60 MB. */
@@ -20,6 +23,7 @@ export interface PreparedFile {
   fileName: string;
   dateOfPhoto?: string;
   converted: boolean;
+  details?: FileDetails; // of a photo, unless they could not be read
 }
 
 /** Image types a browser shows, recognised by signature (the app accepts image/*). */
@@ -42,7 +46,21 @@ const convertTiffPage = (decoded: DecodedTiff, fileName: string): PreparedFile =
 };
 
 /** A photo: of a TIFF, only its first page. */
-export const prepareUploadFile = async (filePath: string): Promise<PreparedFile> => (await prepareFile(filePath, false))[0];
+export const prepareUploadFile = async (filePath: string): Promise<PreparedFile> => {
+  const [prepared] = await prepareFile(filePath, false);
+  try { return { ...prepared, details: { ...toFileDetails(readFileMetadata(await readFile(filePath)), path.basename(filePath)), path: filePath } }; }
+  catch (error) { // as in the app, the picture is worth more than its texts
+    console.error(`Could not read the details of a file: ${(error as Error).message}`);
+    return prepared;
+  }
+};
+
+/** The record of a new photo as the app's upload makes it (App.tsx handleUpload). `automatic`: the app's setting for suggestions, which only its own device knows. */
+export const newPhotoRecord = (id: string, originalUrl: string, { fileName, dateOfPhoto, details }: PreparedFile, automatic: boolean) => ({
+  id, originalUrl, fileName, uploadDate: Date.now(),
+  description: '', people: [], tags: [], faceTags: [], dateOfPhoto: dateOfPhoto || '', isRestoring: false,
+  ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}), ...(details ? newPhotoFrom(id, details, automatic) : {}),
+});
 
 /** Pages of a document: every page of a TIFF, any other image is one page. */
 export const prepareUploadPages = (filePath: string): Promise<PreparedFile[]> => prepareFile(filePath, true);
