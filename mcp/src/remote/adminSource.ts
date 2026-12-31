@@ -1,12 +1,12 @@
-import { FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
 import { memberId, parseMember, permissionsOf, viewedFrom, type Role } from '../../../utils/roles';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
-import { loadImageReference, toArchivePhoto, toFamilyTree, type ArchivePhoto, type ArchiveSource, type FieldPatch, type SuggestionWriter } from '../archive';
+import { detailsUnreadable, loadImageReference, nested, splitPatch, toArchivePhoto, toFamilyTree, withoutDetails, type ArchivePhoto, type ArchiveSource, type FieldPatch, type FieldValues, type SuggestionWriter } from '../archive';
 import { toArchiveDocument } from '../documents';
 import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS, signedBy } from '../firestoreSource';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../../utils/photoIndexes';
-import { DOCUMENT_NOTES, PHOTO_NOTES, withNotes } from '../../../utils/privateNotes';
+import { DOCUMENT_NOTES, PHOTO_FILES, PHOTO_NOTES, withFiles, withNotes } from '../../../utils/privateNotes';
 
 /** Audit trail of every change the hosted connector makes: who, what, and the record as it was. */
 export const BACKUP_COLLECTION = 'mcpBackups';
@@ -20,7 +20,7 @@ const toUpdate = (patch: FieldPatch) =>
 /**
  * The archive as the hosted endpoint sees it. The Admin SDK skips the security rules, so the
  * endpoint checks the member record itself before anything here runs (see oauth.ts), and a relative
- * gets neither a writer nor the family's internal notes. Writes are
+ * gets neither a writer nor the family's internal notes and file details. Writes are
  * transactions: Firestore re-runs the plan if the record changed meanwhile, so a suggestion is
  * always checked against the record it is written to.
  */
@@ -36,22 +36,23 @@ export class AdminSource implements ArchiveSource {
 
   get description() { return `hosted archive (signed in as ${this.actor})`; }
 
-  /** By the id of the photo or document. Nobody else's are even read for a relative. */
-  private async loadNotes(collection: string) {
+  /** Notes or file details, by the id of the photo or document. For a relative they are not even read. */
+  private async loadPrivate(collection: string) {
     return new Map(this.edits ? (await this.db.collection(collection).get()).docs.map(doc => [doc.id, doc.data()]) : []);
   }
 
   async loadPhotos(): Promise<ArchivePhoto[]> {
-    const [snapshot, indexes, notes] = await Promise.all([
+    const [snapshot, indexes, notes, files] = await Promise.all([
       this.db.collection('photos').select(...PHOTO_FIELDS.filter(field => this.edits || field !== 'notes')).get(),
-      this.db.collection(PHOTO_INDEX_COLLECTION).select(...PHOTO_INDEX_FIELDS).get(), this.loadNotes(PHOTO_NOTES),
+      this.db.collection(PHOTO_INDEX_COLLECTION).select(...PHOTO_INDEX_FIELDS).get(), this.loadPrivate(PHOTO_NOTES),
+      this.loadPrivate(PHOTO_FILES).catch(withoutDetails),
     ]);
     const byId = new Map(indexes.docs.map(doc => [doc.id, doc.data()]));
-    return snapshot.docs.map(doc => toArchivePhoto(withNotes(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id)), notes.get(doc.id))));
+    return snapshot.docs.map(doc => toArchivePhoto(withFiles(withNotes(withIndexes({ id: doc.id, ...doc.data() }, byId.get(doc.id)), notes.get(doc.id)), files?.get(doc.id))));
   }
 
   async loadDocuments(): Promise<ArchiveDocument[]> {
-    const [documents, notes] = await Promise.all([this.db.collection('documents').get(), this.loadNotes(DOCUMENT_NOTES)]);
+    const [documents, notes] = await Promise.all([this.db.collection('documents').get(), this.loadPrivate(DOCUMENT_NOTES)]);
     return documents.docs.map(doc => toArchiveDocument(withNotes({ id: doc.id, ...doc.data(), ...(this.edits ? {} : { notes: undefined }) }, notes.get(doc.id))));
   }
 
@@ -75,15 +76,26 @@ export class AdminSource implements ArchiveSource {
     if (moves) tx.set(notesRef, { notes: patch.notes ?? '', ...signature });
   }
 
+  /** Only these fields: what others wrote about the same photo stays. */
+  private writeDetails(tx: Transaction, ref: DocumentReference, exists: boolean, details: FieldValues) {
+    const signature = signedBy(this.actor);
+    if (!exists) { tx.create(ref, { scans: {}, ...plain(nested(details)), ...signature }); return; }
+    // Not `set` with `mergeFields`: the SDK splits a scan id at its dots there, and refuses the write.
+    const [[path, value], ...rest] = [...details, ...Object.entries(signature).map(([field, by]): FieldValues[number] => [[field], by])]
+      .map(([path, value]) => [new FieldPath(...path), value === undefined ? FieldValue.delete() : plain(value)] as const);
+    tx.update(ref, path, value, ...rest.flat());
+  }
+
   private readonly createWriter = (): SuggestionWriter => ({
     updatePhoto: (id, plan) => this.db.runTransaction(async tx => {
-      const ref = this.db.collection('photos').doc(id), notesRef = this.db.collection(PHOTO_NOTES).doc(id);
-      const [doc, index, notes] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id)), tx.get(notesRef)]);
+      const ref = this.db.collection('photos').doc(id), notesRef = this.db.collection(PHOTO_NOTES).doc(id), filesRef = this.db.collection(PHOTO_FILES).doc(id);
+      const [doc, index, notes, files] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id)), tx.get(notesRef), tx.get(filesRef).catch(detailsUnreadable)]);
       if (!doc.exists) throw new Error(`No photo with id "${id}".`);
-      const photo = toArchivePhoto(withNotes(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined), notes.data()));
-      const patch = plan(photo);
+      const photo = toArchivePhoto(withFiles(withNotes(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined), notes.data()), files.data()));
+      const patch = plan(photo), { photo: own, details } = splitPatch(patch);
       const { detectedFaces, detectedFaceCount, ...before } = photo;
-      this.write(tx, ref, notesRef, patch);
+      if (Object.keys(own).length) this.write(tx, ref, notesRef, own);
+      if (details.length) this.writeDetails(tx, filesRef, files.exists, details);
       tx.create(this.db.collection(BACKUP_COLLECTION).doc(), this.backup(`photos/${id}`, Object.keys(patch), before, patch));
       return { before: photo, patch };
     }),

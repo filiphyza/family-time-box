@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AuthError, decodeFirestoreFields, FirestoreSource, IdTokenProvider } from '../src/firestoreSource';
+import { AuthError, decodeFirestoreFields, encodeFirestoreFields, FirestoreSource, IdTokenProvider } from '../src/firestoreSource';
 import type { StoredCredentials } from '../src/credentials';
 
 const credentials: StoredCredentials = {
@@ -34,6 +34,7 @@ describe('FirestoreSource', () => {
         documents: [{ name: 'projects/demo/databases/(default)/documents/photoIndexes/b', fields: { faceRecognition: face(2) } }],
       });
       if (url.includes('/documents/photoNotes?')) return reply(200, { documents: [{ name: 'projects/demo/databases/(default)/documents/photoNotes/b', fields: { notes: { stringValue: 'Album' } } }] });
+      if (url.includes('/documents/photoFiles?')) return reply(200, { documents: [{ name: 'projects/demo/databases/(default)/documents/photoFiles/b', fields: encodeFirestoreFields({ scans: { 'b-legacy-v1': { comment: 'Vzorov' } }, changedBy: 'x' }) }] });
       return reply(200, {
         documents: [{ name: `projects/demo/databases/(default)/documents/photos/${page2 ? 'b' : 'a'}`, fields: {
           description: { stringValue: 'x' },
@@ -45,7 +46,7 @@ describe('FirestoreSource', () => {
     const photos = await new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadPhotos();
     expect(photos.map(photo => photo.id)).toEqual(['a', 'b']);
     expect(photos[0]).toMatchObject({ detectedFaceCount: 1, people: [], faceTags: [] });
-    expect(photos[1]).toMatchObject({ detectedFaceCount: 2, notes: 'Album' });
+    expect(photos[1]).toMatchObject({ detectedFaceCount: 2, notes: 'Album', fileDetails: { 'b-legacy-v1': { comment: 'Vzorov' } } });
     expect(JSON.stringify(photos)).not.toContain('embedding');
 
     const firestoreCalls = requests.filter(request => request.url.startsWith('https://firestore'));
@@ -53,9 +54,9 @@ describe('FirestoreSource', () => {
     const indexCalls = firestoreCalls.filter(call => call.url.includes('/documents/photoIndexes?'));
     expect(photoCalls).toHaveLength(2);
     expect(indexCalls).toHaveLength(1);
-    expect(firestoreCalls).toHaveLength(4); // and the notes
+    expect(firestoreCalls).toHaveLength(5); // and the notes and file details
     expect(photoCalls[0].url).toContain('/projects/demo/databases/(default)/documents/photos?');
-    expect(photoCalls[0].url).toContain('mask.fieldPaths=faceTags');
+    expect(new URL(photoCalls[0].url).searchParams.getAll('mask.fieldPaths')).toEqual(expect.arrayContaining(['faceTags', 'series', 'notInSeries', 'needsRescan', 'otherScans', 'mergedIds', 'separateFrom', 'restoredFrame']));
     for (const call of firestoreCalls) expect(call.url).not.toContain('similarityIndex');
     for (const call of firestoreCalls) {
       expect(call.init?.method ?? 'GET').toBe('GET');
@@ -65,6 +66,18 @@ describe('FirestoreSource', () => {
     const tokenCalls = requests.filter(request => request.url.startsWith('https://securetoken'));
     expect(tokenCalls).toHaveLength(1);
     expect((tokenCalls[0].init?.headers as Record<string, string>).Referer).toBe('http://localhost:4180/');
+  });
+
+  it('has the photos without file details when those cannot be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('https://securetoken') ? reply(200, { id_token: 'id', expires_in: '3600' })
+      : url.includes('/photoFiles?') ? reply(403, { error: { message: 'Missing or insufficient permissions.' } })
+      : url.includes('/photos?') ? reply(200, { documents: [{ name: 'x/photos/a', fields: { description: { stringValue: 'Vzorov' } } }] }) : reply(200, {})));
+    const photos = await new FirestoreSource(credentials, new IdTokenProvider(credentials, async () => undefined)).loadPhotos();
+    expect(photos).toMatchObject([{ id: 'a', description: 'Vzorov' }]);
+    expect(photos[0]).not.toHaveProperty('fileDetails');
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it('returns an empty tree when the document does not exist', async () => {

@@ -1,10 +1,12 @@
-import type { FaceTag, FamilyTreeData, FamilyTreePerson } from '../../types';
+import type { FaceTag, FamilyTreeData, FamilyTreePerson, Photo, SeriesRef } from '../../types';
 import { getFamilyRelationshipLabels } from '../../utils/familyRelationships';
 import { getFamilyMaidenNames, personLabel, personNameKey } from '../../utils/people';
 import { indexPeople, nameKey, idKey, resolveFaceTag, resolvePhotoPeople, type PhotoPerson } from '../../utils/personDirectory';
 import { getPersonLocations } from '../../utils/familyTree';
 import { isPartialDate } from '../../utils/partialDates';
 import { comparePhotoDates } from '../../utils/photoDates';
+import { collectSeries, type PhotoSeries } from '../../utils/photoSeries';
+import { fileTexts, shownScanId } from '../../utils/fileSource';
 import type { ArchivePhoto } from './archive';
 
 /**
@@ -115,6 +117,16 @@ export const personResolver = (tree: FamilyTreeData): PersonResolver => {
 
 // ---------- photos ----------
 
+const seriesOf = ({ id, name, cover }: SeriesRef) => ({ id, name, cover: Boolean(cover) });
+
+/** The series with this id or name; undefined when there is none. Of two with the same name none is guessed. */
+export const findSeries = (photos: ArchivePhoto[], reference: string): PhotoSeries | undefined => {
+  const all = collectSeries(photos as Photo[]), value = reference.trim();
+  const named = all.filter(({ name }) => fold(name) === fold(value)), found = all.find(({ id }) => id === value);
+  if (!found && named.length > 1) throw new Error(`Several series are called "${reference}": ${named.map(({ id, photos: { length } }) => `${length} ${length === 1 ? 'photo' : 'photos'} [id ${id}]`).join('; ')}. Use the id of the one you mean.`);
+  return found ?? named[0];
+};
+
 export interface PhotoSummary {
   id: string;
   date: string;
@@ -126,6 +138,8 @@ export interface PhotoSummary {
   people: string[];
   suggestedPeople?: string[];
   tags?: string[];
+  series?: Required<SeriesRef>;
+  needsRescan?: boolean;
   fileName: string;
   hasRestoredVersion: boolean;
 }
@@ -154,6 +168,8 @@ export const summarizePhoto = (photo: ArchivePhoto, resolver: PersonResolver): P
     people: people.map(resolver.label),
     ...(suggested.length ? { suggestedPeople: suggested.map(resolver.label) } : {}),
     ...(photo.tags.length ? { tags: photo.tags } : {}),
+    ...(photo.series ? { series: seriesOf(photo.series) } : {}),
+    ...(photo.needsRescan ? { needsRescan: true } : {}),
     fileName: photo.fileName,
     hasRestoredVersion: !!photo.restoredUrl,
   };
@@ -170,6 +186,8 @@ export interface PhotoSearch {
   withoutPeople?: boolean;
   withUnnamedFaces?: boolean;
   withPendingSuggestions?: boolean;
+  series?: string; // id or name
+  needsRescan?: boolean;
   sort?: 'date' | 'date_desc' | 'uploaded';
   limit?: number;
   offset?: number;
@@ -183,9 +201,12 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   const tag = search.tag ? fold(search.tag) : '';
   const location = search.location ? fold(search.location) : '';
   const person = search.person ? resolver.find(search.person) || { name: search.person } : undefined;
+  const series = search.series ? findSeries(photos, search.series) : undefined;
 
   const matches = photos.filter(photo => {
     if (person && !resolver.photoIsOf(photo, person)) return false;
+    if (search.series && (!series || photo.series?.id !== series.id)) return false;
+    if (search.needsRescan !== undefined && search.needsRescan !== Boolean(photo.needsRescan)) return false;
     if (tag && !photo.tags.some(value => fold(value) === tag)) return false;
     if (location && !fold(confirmedValue(photo, 'location')).includes(location)) return false;
     if (search.undated !== undefined && search.undated !== !dateRange(confirmedValue(photo, 'dateOfPhoto'))) return false;
@@ -197,7 +218,7 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
     if (search.withUnnamedFaces !== undefined && search.withUnnamedFaces !== (unnamedFaceCount(photo) > 0)) return false;
     if (search.withPendingSuggestions !== undefined && search.withPendingSuggestions !== hasPendingSuggestions(photo)) return false;
     if (words.length) {
-      const haystack = fold([confirmedValue(photo, 'description'), photo.notes, confirmedValue(photo, 'location'), photo.fileName, confirmedValue(photo, 'dateOfPhoto'), ...photo.tags, ...confirmedPeople(photo)].filter(Boolean).join(' '));
+      const haystack = fold([confirmedValue(photo, 'description'), photo.notes, confirmedValue(photo, 'location'), photo.fileName, confirmedValue(photo, 'dateOfPhoto'), ...photo.tags, ...confirmedPeople(photo), ...fileTexts(photo)].filter(Boolean).join(' '));
       if (!words.every(word => haystack.includes(word))) return false;
     }
     return true;
@@ -215,12 +236,16 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   const limit = Math.min(Math.max(search.limit ?? 25, 1), 100);
   const offset = Math.max(search.offset ?? 0, 0);
   const page = matches.slice(offset, offset + limit);
+  const notes = [
+    ...(person && !('id' in person) ? [`"${search.person}" is not in the family tree; matched photo tags by name only.`] : []),
+    ...(search.series && !series ? [`There is no series "${search.series}".`] : []),
+  ];
   return {
     total: matches.length,
     offset,
     returned: page.length,
     ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
-    ...(person && !('id' in person) ? { note: `"${search.person}" is not in the family tree; matched photo tags by name only.` } : {}),
+    ...(notes.length ? { note: notes.join(' ') } : {}),
     photos: page.map(photo => summarizePhoto(photo, resolver)),
   };
 };
@@ -244,6 +269,7 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     ...(description ? { description } : {}),
   };
   const named = photo.faceTags.filter(tag => !suggestedFaceTag(tag));
+  const detailsOf = (scanId: string) => { const details = photo.fileDetails?.[scanId]; return details ? { fileDetails: details } : {}; };
   const unnamedFaces = (photo.detectedFaces || [])
     .filter(face => !photo.faceTags.some(tag => tag.x >= face.x && tag.x <= face.x + face.width && tag.y >= face.y && tag.y <= face.y + face.height))
     .map(face => ({ faceId: face.id, centre: { xPercent: Math.round(face.x + face.width / 2), yPercent: Math.round(face.y + face.height / 2) }, sizePercent: Math.round(Math.max(face.width, face.height)) }));
@@ -260,6 +286,11 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     ...(photo.detectedFaceCount !== undefined ? { detectedFaces: photo.detectedFaceCount, unnamedFaces: unnamedFaceCount(photo) } : {}),
     ...(unnamedFaces.length ? { facesWithoutTag: unnamedFaces } : {}),
     tags: photo.tags,
+    ...(photo.series ? { series: seriesOf(photo.series) } : {}),
+    needsRescan: Boolean(photo.needsRescan),
+    ...detailsOf(shownScanId(photo)),
+    // Never their addresses, which carry access tokens.
+    ...(photo.otherScans?.length ? { otherScans: photo.otherScans.map(({ id, fileName, width, height, needsRescan }) => ({ scanId: id, fileName, width, height, needsRescan: Boolean(needsRescan), ...detailsOf(id) })) } : {}),
     ...(Object.keys(suggestions).length ? { unconfirmedAiSuggestions: suggestions } : {}),
     images: {
       thumbnail: !!photo.thumbnailUrl,

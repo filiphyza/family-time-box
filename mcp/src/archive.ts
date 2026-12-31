@@ -19,8 +19,45 @@ export type ImageVariant = 'thumbnail' | 'restored' | 'original';
 
 export interface ArchiveImage { data: Buffer; mimeType: string }
 
-/** Field paths (dots for nested fields) to new values; `undefined` deletes the field. */
+/**
+ * Field paths (dots for nested fields) to new values; `undefined` deletes the field. A photo's patch may also have
+ * `fileDetails.<scanId>.<field>`: that goes to its record in photoFiles.
+ */
 export type FieldPatch = Record<string, unknown>;
+export type FieldValues = [path: string[], value: unknown][];
+
+/** What of a photo's patch goes to the photo and its notes, and what to its file details, as paths in their record. */
+export const splitPatch = (patch: FieldPatch): { photo: FieldPatch; details: FieldValues } => {
+  const photo: FieldPatch = {}, details: FieldValues = [];
+  for (const [path, value] of Object.entries(patch)) {
+    if (path.split('.')[0] !== 'fileDetails') { photo[path] = value; continue; }
+    // The id of a scan can have dots, the name of a field has none.
+    const [, scanId, field] = /^fileDetails\.(.+)\.([^.]+)$/s.exec(path) ?? [];
+    if (!scanId) throw new Error(`"${path}" is no path of a file detail (fileDetails.<scanId>.<field>).`);
+    details.push([['scans', scanId, field], value]);
+  }
+  return { photo, details };
+};
+
+/** The values as one nested record; the deleted ones are not in it. */
+export const nested = (values: FieldValues): Record<string, any> => {
+  const body: Record<string, any> = {};
+  for (const [path, value] of values) {
+    if (value === undefined) continue;
+    let target = body;
+    for (const part of path.slice(0, -1)) target = target[part] ??= {};
+    target[path[path.length - 1]] = value;
+  }
+  return body;
+};
+
+/** Without them a change would be planned as if there were none. Keeps the code, by which the Admin SDK decides whether to try again. */
+export const detailsUnreadable = (cause: unknown): never => {
+  const { message, code } = cause as Error & { code?: unknown };
+  throw Object.assign(new Error(`The file details of this photo cannot be read, so nothing was changed. ${message}`, { cause }), code === undefined ? {} : { code });
+};
+/** For reading, the photos are worth more than their file details. */
+export const withoutDetails = (error: unknown): undefined => { console.warn('The file details cannot be read. The photos are shown without them.', (error as Error).message); };
 
 /**
  * Writes suggestions and document details. Each update reads the current record, lets `plan` decide the change, and

@@ -83,6 +83,13 @@ describe('MCP server', () => {
     expect((await parsed('get_family_tree', { focus: 'palo', steps: 1 })).peopleCount).toBe(3);
   });
 
+  it('offers the series and rescan filters', async () => {
+    expect((await parsed('search_photos', { needsRescan: false })).total).toBe(4);
+    expect(await parsed('search_photos', { needsRescan: true })).toMatchObject({ total: 0 });
+    expect((await parsed('search_photos', { series: 'Svadba' })).note).toContain('no series');
+    expect(await parsed('get_photo', { photoId: 'p1' })).toMatchObject({ needsRescan: false });
+  });
+
   it('reports bad input as a tool error', async () => {
     const result = await call('get_photo', { photoId: 'missing' });
     expect(result.isError).toBe(true);

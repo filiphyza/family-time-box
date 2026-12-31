@@ -2,16 +2,21 @@
 //   npm run test:connector-remote
 // The endpoint runs in this process on a local port; Claude's side is played by the MCP SDK's
 // own OAuth client (dynamic registration, PKCE, token refresh), as claude.ai would do it.
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initializeApp, deleteApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import { FirestoreSource, type IdTokenProvider } from '../src/firestoreSource';
 import { createRemoteApp } from '../src/remote/app';
+import { AdminSource } from '../src/remote/adminSource';
 import { COLLECTIONS, LIFETIME } from '../src/remote/oauth';
 import { rawPhotos, tree } from './fixtures';
 
@@ -268,6 +273,53 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
       body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: firstRefresh, client_id: provider.info.client_id }) });
     expect(reuse.status).toBe(400);
     await client.close(); await reconnected.close();
+  });
+
+  it('writes file details field by field, and loses nothing when they change meanwhile', async () => {
+    const files = db.doc('photoFiles/p1'), { writer } = new AdminSource(db, MEMBER, 'editor'), scan = '7b.x`y-1', photo = (await db.doc('photos/p1').get()).data();
+    await files.delete();
+    await writer!.updatePhoto('p1', () => ({ [`fileDetails.${scan}.back`]: 'Ján Vzor', [`fileDetails.${scan}.path`]: undefined }));
+    expect((await files.get()).data()).toEqual({ scans: { [scan]: { back: 'Ján Vzor' } }, changedBy: MEMBER, changedVia: 'claude' });
+    // Transactions of the Admin SDK lock what they read, so the other change waits or this one is run again; neither is lost.
+    let other: Promise<unknown> | undefined;
+    await writer!.updatePhoto('p1', () => { other ??= files.update(new FieldPath('scans', scan, 'comment'), 'Vzorov'); return { [`fileDetails.${scan}.back`]: 'Eva Vzorová' }; });
+    await other;
+    expect((await files.get()).data()!.scans).toEqual({ [scan]: { back: 'Eva Vzorová', comment: 'Vzorov' } });
+    expect((await db.doc('photos/p1').get()).data()).toEqual(photo);
+    await files.delete();
+  });
+
+  it('the local connector writes them under the real rules, and notices a change of any record it read', async () => {
+    const home = process.env.FTB_MCP_HOME = await mkdtemp(path.join(os.tmpdir(), 'ftb-remote-'));
+    const token = await idTokenFor(MEMBER), real = fetch, scan = '7b.x`y\\-1', files = db.doc('photoFiles/p1');
+    let meanwhile: (() => Promise<unknown>) | undefined;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const change = init?.method && meanwhile;
+      if (change) { meanwhile = undefined; await change(); }
+      return real(url.replace('https://firestore.googleapis.com', `http://${process.env.FIRESTORE_EMULATOR_HOST}`), init);
+    });
+    const credentials = { firebaseConfig: { apiKey: 'demo', authDomain: '', projectId: 'demo-ftb', storageBucket: '', messagingSenderId: '', appId: '' }, refreshToken: '', email: MEMBER, referer: '', savedAt: '' };
+    const { writer } = new FirestoreSource(credentials, { email: MEMBER, token: async () => token } as IdTokenProvider);
+    try {
+      await files.delete();
+      await writer.updatePhoto('p1', () => ({ [`fileDetails.${scan}.path`]: undefined })); // creates the record
+      const before = (await db.doc('photos/p1').get()).data();
+      for (const [record, other] of [['photos/p1', { description: 'Vzorov' }], ['photoNotes/p1', { notes: 'Vzorov' }], ['photoFiles/p1', { scans: { other: { back: 'Vzorov' } } }], ['photoIndexes/p1', { updatedAt: 1 }]] as const) {
+        let plans = 0;
+        meanwhile = () => db.doc(record).set(other, { merge: true });
+        await writer.updatePhoto('p1', () => ({ [`fileDetails.${scan}.back`]: `Ján Vzor ${++plans}` }));
+        expect([record, plans]).toEqual([record, 2]);
+        expect((await db.doc(record).get()).data()).toMatchObject(other);
+      }
+      expect((await files.get()).data()).toEqual({ scans: { other: { back: 'Vzorov' }, [scan]: { back: 'Ján Vzor 2' } }, changedBy: MEMBER, changedVia: 'claude' });
+      expect((await db.doc('photos/p1').get()).data()).toEqual({ ...before, description: 'Vzorov' });
+    } finally {
+      vi.unstubAllGlobals();
+      delete process.env.FTB_MCP_HOME;
+      await rm(home, { recursive: true, force: true });
+      await Promise.all(['photoFiles/p1', 'photoNotes/p1', 'photoIndexes/p1'].map(record => db.doc(record).delete()));
+      await db.doc('photos/p1').set(JSON.parse(JSON.stringify(rawPhotos.find(({ id }) => id === 'p1'))));
+    }
   });
 
   it('someone made a relative keeps reading, but loses writing and the notes within a minute', async () => {

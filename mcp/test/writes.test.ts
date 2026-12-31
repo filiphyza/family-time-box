@@ -1,15 +1,37 @@
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
-import path from 'node:path';
+import nodePath from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CachedArchive } from '../src/archive';
+import { CachedArchive, type SuggestionWriter } from '../src/archive';
 import type { StoredCredentials } from '../src/credentials';
 import { decodeFirestoreFields, encodeFirestoreFields, encodeFirestoreValue, FirestoreSource, IdTokenProvider, patchBody } from '../src/firestoreSource';
 import { createServer } from '../src/server';
 import { applyTreeSuggestion, validateTreeSuggestions } from '../../utils/treeSuggestions';
 import { rawPhotos, tree } from './fixtures';
+
+/** The segments of a field path as Firestore reads it: a segment that is no simple name has to be in backticks. */
+const segments = (fieldPath: string): string[] => {
+  const parts = [...fieldPath.matchAll(/(?:^|\.)(?:([A-Za-z_][A-Za-z_0-9]*)|`((?:[^`\\]|\\.)*)`)/gy)];
+  if (parts.map(([whole]) => whole).join('') !== fieldPath) throw new Error(`Invalid field path ${fieldPath}`);
+  return parts.map(([, name, quoted]) => name ?? quoted.replace(/\\(.)/g, '$1'));
+};
+/** `fields` with what the mask names replaced from `sent`, or removed. */
+const masked = (before: Record<string, any> | undefined, sent: Record<string, any>, mask: string[]) => {
+  const fields = structuredClone(before || {});
+  for (const fieldPath of mask) {
+    const parts = segments(fieldPath), last = parts.pop()!;
+    let source: any = sent, target = fields;
+    for (const part of parts) {
+      source = source?.[part]?.mapValue?.fields;
+      target[part] ??= { mapValue: { fields: {} } };
+      target = target[part].mapValue.fields ??= {};
+    }
+    if (source?.[last] === undefined) delete target[last]; else target[last] = source[last];
+  }
+  return fields;
+};
 
 /**
  * A small fake of the Firestore REST API: documents with update times, list/get with masks,
@@ -21,6 +43,7 @@ class FakeFirestore {
   requests: Array<{ method: string; url: string; body?: any }> = [];
   /** Lets a test change a document between the connector's read and write. */
   beforePatch?: (path: string) => void;
+  refused?: string; // A collection the rules do not let anyone read.
 
   put(path: string, value: Record<string, unknown>) { this.docs.set(path, { fields: encodeFirestoreFields(value), updateTime: this.tick() }); }
   get(path: string) { const doc = this.docs.get(path); return doc && decodeFirestoreFields(doc.fields); }
@@ -34,6 +57,7 @@ class FakeFirestore {
     this.requests.push({ method, url: input, body });
     const docPath = decodeURIComponent(url.pathname.split('/documents/')[1]);
     if (method === 'GET') {
+      if (this.refused && docPath.split('/')[0] === this.refused) return reply(403, { error: { status: 'PERMISSION_DENIED' } });
       if (!docPath.includes('/')) {
         return reply(200, { documents: [...this.docs].filter(([key]) => key.startsWith(`${docPath}/`)).map(([key, doc]) => ({ name: `x/documents/${key}`, ...doc })) });
       }
@@ -41,14 +65,10 @@ class FakeFirestore {
       return doc ? reply(200, { name: `x/documents/${docPath}`, ...doc }) : reply(404, { error: { status: 'NOT_FOUND' } });
     }
     if (url.pathname.endsWith('/documents:commit')) {
-      const writes = (body.writes as any[]).map(write => ({ ...write, path: write.update.name.split('/documents/')[1] }));
+      const writes = (body.writes as any[]).map(write => ({ ...write, path: (write.update?.name ?? write.verify).split('/documents/')[1] }));
       writes.forEach(write => this.beforePatch?.(write.path));
       if (writes.some(({ path, currentDocument: { exists, updateTime } }) => exists === false ? this.docs.has(path) : this.docs.get(path)?.updateTime !== updateTime)) return reply(400, { error: { status: 'FAILED_PRECONDITION' } });
-      for (const { path, update, updateMask } of writes) {
-        const fields = { ...this.docs.get(path)?.fields };
-        for (const field of updateMask.fieldPaths) if (update.fields[field]) fields[field] = update.fields[field]; else delete fields[field];
-        this.docs.set(path, { fields, updateTime: this.tick() });
-      }
+      for (const { path, update, updateMask } of writes) if (update) this.docs.set(path, { fields: masked(this.docs.get(path)?.fields, update.fields, updateMask.fieldPaths), updateTime: this.tick() });
       return reply(200, {});
     }
     this.beforePatch?.(docPath);
@@ -56,18 +76,7 @@ class FakeFirestore {
     const updateTime = url.searchParams.get('currentDocument.updateTime');
     if (url.searchParams.get('currentDocument.exists') === 'false' && current) return reply(400, { error: { status: 'FAILED_PRECONDITION' } });
     if (updateTime && current?.updateTime !== updateTime) return reply(400, { error: { status: 'FAILED_PRECONDITION' } });
-    const fields = structuredClone(current?.fields || {});
-    for (const fieldPath of url.searchParams.getAll('updateMask.fieldPaths')) {
-      const parts = fieldPath.split('.');
-      let source = body.fields, target = fields;
-      for (const part of parts.slice(0, -1)) {
-        source = source?.[part]?.mapValue?.fields;
-        target[part] ??= { mapValue: { fields: {} } };
-        target = target[part].mapValue.fields ??= {};
-      }
-      const last = parts.at(-1)!;
-      if (source?.[last] === undefined) delete target[last]; else target[last] = source[last];
-    }
+    const fields = masked(current?.fields, body.fields, url.searchParams.getAll('updateMask.fieldPaths'));
     this.docs.set(docPath, { fields, updateTime: this.tick() });
     return reply(200, { name: docPath, fields });
   };
@@ -84,9 +93,10 @@ const SIGNED = { changedBy: 'someone@example.com', changedVia: 'claude' };
 let home: string;
 let firestore: FakeFirestore;
 let client: Client;
+let writer: SuggestionWriter;
 
 beforeAll(async () => {
-  home = await mkdtemp(path.join(os.tmpdir(), 'ftb-mcp-home-'));
+  home = await mkdtemp(nodePath.join(os.tmpdir(), 'ftb-mcp-home-'));
   process.env.FTB_MCP_HOME = home;
 });
 afterAll(async () => {
@@ -107,6 +117,7 @@ beforeEach(async () => {
   await server.connect(serverSide);
   client = new Client({ name: 'test', version: '0' });
   await client.connect(clientSide);
+  writer = source.writer;
 });
 
 const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -125,15 +136,17 @@ describe('Firestore encoding', () => {
 });
 
 describe('suggestion tools against Firestore', () => {
-  it('writes a photo suggestion as a masked, conditional PATCH and keeps everything else', async () => {
+  it('writes a photo suggestion as a masked, conditional change and keeps everything else', async () => {
     const before = firestore.get('photos/p3')!;
     const result = await call('suggest_photo_details', { photoId: 'p3', date: '1975-07', description: 'Výlet', reason: 'Clothes', basedOnPhotoIds: ['p1'] });
     expect(result.data).toMatchObject({ saved: true, suggested: ['date', 'description'] });
 
-    const patch = firestore.requests.find(request => request.method === 'PATCH')!;
-    const url = new URL(patch.url);
-    expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(['aiMetadata.dateOfPhoto', 'aiMetadata.description', 'changedBy', 'changedVia', 'dateOfPhoto', 'description']);
-    expect(url.searchParams.get('currentDocument.updateTime')).toBeTruthy();
+    const { writes } = firestore.requests.find(request => request.method === 'POST')!.body;
+    expect(writes[0].updateMask.fieldPaths.sort()).toEqual(['aiMetadata.dateOfPhoto', 'aiMetadata.description', 'changedBy', 'changedVia', 'dateOfPhoto', 'description']);
+    expect(writes[0].currentDocument.updateTime).toBeTruthy();
+    // What the plan was made from as well, though it does not change.
+    expect(writes.slice(1).map(({ verify, currentDocument }: any) => [verify.split('/documents/')[1], currentDocument])).toEqual(
+      ['photoNotes/p3', 'photoFiles/p3', 'photoIndexes/p3'].map(path => [path, { exists: false }]));
 
     const after = firestore.get('photos/p3')!;
     expect(after).toMatchObject({ dateOfPhoto: '1975-07', description: 'Výlet', aiMetadata: { dateOfPhoto: { value: '1975-07', sourcePhotoIds: ['p1'], suggestedBy: 'Claude', reason: 'Clothes' } } });
@@ -146,8 +159,8 @@ describe('suggestion tools against Firestore', () => {
     expect(detail).toMatchObject({ date: 'unknown', description: null, unconfirmedAiSuggestions: { date: { value: '1975-07' } } });
 
     // Every change was backed up first.
-    const files = await readdir(path.join(home, 'backups'));
-    const lines = (await readFile(path.join(home, 'backups', files[0]), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const files = await readdir(nodePath.join(home, 'backups'));
+    const lines = (await readFile(nodePath.join(home, 'backups', files[0]), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(lines.at(-1)).toMatchObject({ target: 'photos/p3', before: { dateOfPhoto: '', description: '' }, after: { dateOfPhoto: '1975-07' } });
     expect(JSON.stringify(lines)).not.toContain('embedding');
   });
@@ -170,7 +183,7 @@ describe('suggestion tools against Firestore', () => {
   it('refuses to overwrite a confirmed value', async () => {
     const result = await call('suggest_photo_details', { photoId: 'p1', location: 'Bratislava' });
     expect(result.isError).toBe(true);
-    expect(firestore.requests.some(request => request.method === 'PATCH')).toBe(false);
+    expect(firestore.requests.some(request => request.method !== 'GET')).toBe(false);
   });
 
   it('adds to internal notes and never replaces them', async () => {
@@ -243,8 +256,11 @@ describe('suggestion tools against Firestore', () => {
     await call('suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' });
     await call('suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' });
     await call('suggest_relative', { person: 'Filip Hyža', relation: 'child', name: 'Adam Hyža' });
+    const { update, updateMask } = firestore.requests.find(request => request.method === 'POST')!.body.writes[0];
+    expect(updateMask.fieldPaths).toEqual(expect.arrayContaining(['changedBy', 'changedVia']));
+    expect(decodeFirestoreFields(update.fields)).toMatchObject(SIGNED);
     const patches = firestore.requests.filter(request => request.method === 'PATCH');
-    expect(patches).toHaveLength(3);
+    expect(patches).toHaveLength(2);
     for (const { url, body } of patches) {
       expect(new URL(url).searchParams.getAll('updateMask.fieldPaths')).toEqual(expect.arrayContaining(['changedBy', 'changedVia']));
       expect(decodeFirestoreFields(body.fields)).toMatchObject(SIGNED);
@@ -279,5 +295,74 @@ describe('suggestion tools against Firestore', () => {
     expect((await call('list_tree_suggestions')).data.suggestions[2]).not.toHaveProperty('problem');
     expect((await call('withdraw_suggestion', { treeSuggestionId: first.suggestionId })).data).toEqual({ withdrawn: true, treeSuggestionId: first.suggestionId, alsoWithdrawn: [child.suggestionId] });
     expect(validateTreeSuggestions(firestore.get('archive/treeSuggestions')).suggestions.map(item => item.kind)).toEqual(['details']);
+  });
+});
+
+describe('file details against Firestore', () => {
+  const scan = '7b.x`y\\-1'; // as awkward as an id can be: a dot, a backtick, a backslash and a digit first
+  const path = (field: string, id = scan) => `fileDetails.${id}.${field}`;
+
+  it('writes only the named fields, whatever the id of the scan looks like', async () => {
+    const photo = firestore.get('photos/p1');
+    firestore.put('photoFiles/p1', { scans: { [scan]: { comment: 'Vzorov', path: 'old.tif' }, other: { back: 'Ján Vzor' } } });
+    const { before } = await writer.updatePhoto('p1', () => ({ [path('back')]: 'Eva Vzorová', [path('path')]: undefined }));
+    expect(before.fileDetails).toEqual({ [scan]: { comment: 'Vzorov', path: 'old.tif' }, other: { back: 'Ján Vzor' } });
+    expect(firestore.get('photoFiles/p1')).toEqual({ scans: { [scan]: { comment: 'Vzorov', back: 'Eva Vzorová' }, other: { back: 'Ján Vzor' } }, ...SIGNED });
+    expect(firestore.get('photos/p1')).toEqual(photo);
+    expect(firestore.get('photoNotes/p1')).toBeUndefined();
+    const files = await readdir(nodePath.join(home, 'backups')), lines = (await readFile(nodePath.join(home, 'backups', files.at(-1)!), 'utf8')).trim().split('\n');
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ target: 'photos/p1', before: { fileDetails: { [scan]: { path: 'old.tif' } } }, after: { [path('back')]: 'Eva Vzorová', [path('path')]: null } });
+  });
+
+  it('creates the record when there is none, also when a field is only removed', async () => {
+    await writer.updatePhoto('p1', () => ({ [path('printSize', 'p1-legacy-v1')]: '9 × 13 cm' }));
+    expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { printSize: '9 × 13 cm' } }, ...SIGNED });
+    await writer.updatePhoto('p2', () => ({ [path('back')]: undefined }));
+    expect(firestore.get('photoFiles/p2')).toEqual({ scans: {}, ...SIGNED }); // the rules want `scans`
+  });
+
+  it('a change of the notes leaves the details, and the other way round; both can change at once', async () => {
+    const files = { scans: { [scan]: { comment: 'Vzorov' } } };
+    firestore.put('photoFiles/p1', files);
+    await call('add_photo_notes', { photoId: 'p1', text: 'Album 3' });
+    expect(firestore.get('photoFiles/p1')).toEqual(files);
+    await writer.updatePhoto('p1', () => ({ [path('back')]: 'x' }));
+    expect(firestore.get('photoNotes/p1')).toEqual({ notes: 'Album 3', ...SIGNED });
+    await writer.updatePhoto('p1', ({ notes }) => ({ notes: `${notes}!`, location: 'Vzorov', [path('back')]: 'y' }));
+    expect([firestore.get('photoNotes/p1')!.notes, firestore.get('photos/p1')!.location, firestore.get('photoFiles/p1')!.scans[scan]]).toEqual(['Album 3!', 'Vzorov', { comment: 'Vzorov', back: 'y' }]);
+  });
+
+  it.each(['photos', 'photoNotes', 'photoFiles', 'photoIndexes'])('plans again when only the record in %s changed meanwhile, whatever is written', async collection => {
+    for (const patch of [{ [path('back')]: 'x' }, { location: 'Vzorov' }, { notes: 'x' }]) {
+      let raced = false, plans = 0;
+      firestore.beforePatch = changed => { if (!raced && changed === `${collection}/p1`) { raced = true; firestore.put(changed, { ...firestore.get(changed), description: 'Elsewhere' }); } };
+      await writer.updatePhoto('p1', () => { plans++; return patch; });
+      expect(plans).toBe(2);
+      expect(firestore.get(`${collection}/p1`)).toMatchObject({ description: 'Elsewhere' });
+    }
+  });
+
+  it('gives up after three tries, and nothing is written', async () => {
+    let plans = 0;
+    firestore.beforePatch = changed => { if (changed === 'photoFiles/p1') firestore.put(changed, { scans: {} }); };
+    await expect(writer.updatePhoto('p1', () => { plans++; return { notes: 'x', [path('back')]: 'x' }; })).rejects.toThrow();
+    expect(plans).toBe(3);
+    expect([firestore.get('photoNotes/p1'), firestore.get('photoFiles/p1')]).toEqual([undefined, { scans: {} }]);
+  });
+
+  it('changes nothing while the details cannot be read, which does not mean that there are none', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    firestore.refused = 'photoFiles';
+    expect((await call('get_photo', { photoId: 'p3' })).data).not.toHaveProperty('fileDetails');
+    const refused = await call('suggest_photo_details', { photoId: 'p3', date: '1975' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('file details of this photo cannot be read');
+    expect(firestore.requests.every(({ method }) => method === 'GET')).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('refuses a path that does not name a scan and a field', async () => {
+    for (const wrong of ['fileDetails', 'fileDetails.x', 'fileDetails..back', 'fileDetails.x.']) await expect(writer.updatePhoto('p1', () => ({ [wrong]: 'x' }))).rejects.toThrow('fileDetails.<scanId>.<field>');
+    expect(firestore.requests.every(({ method }) => method === 'GET')).toBe(true);
   });
 });

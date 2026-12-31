@@ -38,6 +38,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
 - Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
 - Relationship titles ("Grandfather", "Cousin"…) are seen from the person who is signed in ("seenFrom"), who is the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
+- "fileDetails" are what the file of a scan says, in its own words, and what is known about its print ("back": text on the back). Nobody has checked them against the photo, and "byClaude" means that title and comment were written by Claude, not by the family.
 - "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
 - Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
 - Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
@@ -97,7 +98,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('search_photos', {
     title: 'Search photos',
-    description: 'Find photos by words in the description, place, file name, tags or people (accents and case are ignored), by person, tag, place or date range, or find gaps (undated, no people, unnamed faces). Returns short summaries; use get_photo for details and view_photo to look at them.',
+    description: 'Find photos by words in the description, notes, place, file name, tags, people or what the file says, such as its title, comment and keywords (accents and case are ignored), by person, tag, series, place or date range, or find gaps (undated, no people, unnamed faces) and photos to be scanned again. Returns short summaries; use get_photo for details and view_photo to look at them.',
     inputSchema: {
       text: z.string().optional().describe('Words that must all appear, e.g. "škôlka Senica".'),
       person: z.string().optional().describe('Person name or family-tree id. Only confirmed tags count.'),
@@ -109,6 +110,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       withoutPeople: z.boolean().optional().describe('true: photos with no confirmed person.'),
       withUnnamedFaces: z.boolean().optional().describe('true: photos where the face detector found more faces than are named.'),
       withPendingSuggestions: z.boolean().optional().describe('true: photos with unconfirmed AI suggestions.'),
+      series: z.string().optional().describe('Photo series: its id or whole name.'),
+      needsRescan: z.boolean().optional().describe('true: only photos marked as needing a better scan; false: only the others.'),
       sort: z.enum(['date', 'date_desc', 'uploaded']).optional().describe('date (oldest first, default), date_desc, or uploaded (newest upload first). Undated photos come last.'),
       limit: z.number().int().min(1).max(100).optional().describe('Default 25.'),
       offset: z.number().int().min(0).optional(),
@@ -123,7 +126,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_photo', {
     title: 'Get photo details',
-    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, unconfirmed AI suggestions, and which image versions exist.',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist.',
     inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
     annotations: readOnly,
   }, async ({ photoId }) => {

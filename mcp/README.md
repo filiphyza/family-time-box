@@ -57,8 +57,8 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | Tool | What it does |
 |---|---|
 | `archive_overview` | Totals, photos per decade, gaps (undated, no people, unnamed faces), top people, places and tags |
-| `search_photos` | Words (accents ignored), person, tag, place, date range, gaps; paged |
-| `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces. Not the [file details](../FILE_DETAILS.md) |
+| `search_photos` | Words (accents ignored; also in what the files say), person, tag, series, place, date range, gaps, photos to be scanned again; paged |
+| `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces, series, needs rescanning, other scans, and the [file details](../FILE_DETAILS.md) of each scan |
 | `view_photo` | Thumbnails (up to 8), or the restored or original scan (up to 2; over 3.75 MB falls back to the thumbnail) |
 | `list_people` | Family tree people with relationships to the person who is signed in and photo counts, plus names tagged but not in the tree |
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |
@@ -151,7 +151,7 @@ button need an app build that includes them. The older live site shows a suggest
 
 The same tools also run in the app's Firebase backend as the Cloud Function `mcp`. Add it in claude.ai as a
 custom connector. Everyone who has access to the archive can then connect with their own Google account, from any
-device. A relative can search and look, without the internal notes; for a correction, Claude sends them to
+device. A relative can search and look, without the internal notes and file details; for a correction, Claude sends them to
 *Suggest a correction* in the app. Someone who signs in with an email link has no Google account to connect with. Uploading photos and adding document scans is not offered there (the server cannot see your disk).
 
 How sign-in works:
