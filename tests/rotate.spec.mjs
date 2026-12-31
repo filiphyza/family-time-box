@@ -35,7 +35,7 @@ const look = (page, source) => page.evaluate(async source => {
   return { width: canvas.width, height: canvas.height, x: Math.round(x / count / canvas.width * 100), y: Math.round(y / count / canvas.height * 100) };
 }, source);
 const openPhoto = async page => {
-  await page.reload();
+  await page.goto('/'); // not a reload: with an open photo in the address the app opens it again, over the gallery
   await page.getByRole('img', { name: 'Anna at home', exact: true }).click();
   return page.getByRole('dialog', { name: 'Photo Details', exact: true });
 };
