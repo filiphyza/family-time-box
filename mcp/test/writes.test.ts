@@ -535,6 +535,14 @@ describe('many photos at once, details and Claude\'s own notes', () => {
     expect(firestore.get('photoFiles/p1')!.scans).toEqual({ 'p1-legacy-v1': { comment: 'Vzorov', printSize: '10 × 15 cm' }, 'rev.2': { back: 'Ján Vzor' } });
   });
 
+  it('does not say that it saved what somebody else entered first', async () => {
+    let raced = false;
+    firestore.beforePatch = path => { if (!raced && path === 'photoFiles/p1') { raced = true; firestore.put(path, { scans: { 'p1-legacy-v1': { back: 'Eva' } } }); } };
+    const { data } = await call('update_file_details', { photoId: 'p1', back: 'Eva' });
+    expect(data).toMatchObject({ saved: 'unknown', now: { back: 'Eva' }, note: expect.stringContaining('somebody else') });
+    expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { back: 'Eva' } } }); // not signed: not written by this call
+  });
+
   it('refuses to change the file\'s own texts, also together with others', async () => {
     const refused = await call('update_file_details', { photoId: 'p1', back: 'x', comment: 'y' }).catch(error => ({ isError: true, text: String(error) }));
     expect(refused.isError).toBe(true);

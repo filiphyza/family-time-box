@@ -377,7 +377,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('add_photo_notes', {
     title: 'Add to a photo\'s internal notes',
-    description: 'Adds a paragraph to the end of a photo\'s internal notes and saves it at once (no review), so only when the user asked for it; then say what was saved. Existing notes are kept. It gets the heading "Poznámka (Claude, <today>):", unless the text begins with a heading that names Claude and a date in brackets, and stays one paragraph: an empty line in it becomes a line break. File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes. To change such a paragraph later use edit_photo_note. Notes are for the family only: shown in the photo editor, not in the viewer or slideshow, found by search, and used as background when AI writes a description. Use the archive\'s language (usually Slovak). For a caption use suggest_photo_details instead.',
+    description: 'Adds a paragraph to the end of a photo\'s internal notes and saves it at once (no review), so only when the user asked for it; then say what was saved. Existing notes are kept. It gets the heading "Poznámka (Claude, <today>):", or the one the text begins with, if that is a line such as "Kontext (doplnil Claude, 22. 12. 2026):", with today\'s date in it. Other brackets that name Claude are refused. It stays one paragraph: an empty line in it becomes a line break. File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes. To change such a paragraph later use edit_photo_note. Notes are for the family only: shown in the photo editor, not in the viewer or slideshow, found by search, and used as background when AI writes a description. Use the archive\'s language (usually Slovak). For a caption use suggest_photo_details instead.',
     inputSchema: { photoId: z.string(), text: z.string().max(MAX_NOTE).describe('The text to add.') },
     annotations: edits,
   }, async ({ photoId, text }) => {
@@ -421,11 +421,11 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('edit_photo_note', {
     title: 'Edit Claude\'s own note on a photo',
-    description: `Replaces or removes one paragraph of a photo's internal notes that Claude wrote. ${onlyWhenAsked} Claude's is only a paragraph whose first line names Claude and a date in brackets, e.g. "Poznámka (Claude, 22. 12. 2026):"; all others are refused, also a part of Claude's text that stands after an empty line. The other paragraphs stay as they are. A replacement keeps the heading and gets today's date in it. Returns the notes as they are now.`,
+    description: `Replaces or removes one paragraph of a photo's internal notes that Claude wrote. ${onlyWhenAsked} Claude's is only a paragraph whose first line names Claude and a date in brackets, e.g. "Poznámka (Claude, 22. 12. 2026):"; all others are refused, also a part of Claude's text that stands after an empty line. The other paragraphs stay as they are. A replacement keeps the heading and gets today's date in it; if the first line is no clear heading but part of the text, it is replaced too and the usual heading is written. Returns the notes as they are now.`,
     inputSchema: {
       photoId: z.string(),
       paragraph: z.string().describe('The whole paragraph with its heading, exactly as in "notes" of get_photo. Paragraphs are separated by empty lines.'),
-      replacement: z.string().max(MAX_NOTE).nullish().describe('The new text, without a heading. It stays one paragraph: an empty line in it becomes a line break.'),
+      replacement: z.string().max(MAX_NOTE).nullish().describe('The new text, without a heading and without brackets that name Claude. It stays one paragraph: an empty line in it becomes a line break.'),
       remove: z.boolean().optional().describe('true, without replacement: removes the paragraph.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
@@ -462,7 +462,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     try {
       const { source, writer } = await writerFor();
       let sent: PhotoPatch | undefined, before = {}, now = {};
-      await writer.updatePhoto(photoId, photo => {
+      const { patch: written } = await writer.updatePhoto(photoId, photo => {
         const patch = planFileDetails(photo, input), scanId = shownScanId(photo), stored = photo.fileDetails?.[scanId], given = EDITABLE.filter(field => input[field] !== undefined);
         now = Object.fromEntries(given.map(field => [field, input[field]!.trim() || null]));
         // The plan runs again when no answer came to a save that went through: then this is what was there before it.
@@ -472,7 +472,9 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
         return sent = patch;
       });
       source.invalidate();
-      return json({ saved: Boolean(sent), photoId, before, now, note: sent ? 'Reload the app to see the change.' : 'Everything was already as asked, so nothing was written.' });
+      // Planned a change, and then found it made: saved without an answer, or by somebody else in between.
+      const saved = written ? true : sent ? 'unknown' : false;
+      return json({ saved, photoId, before, now, note: saved === true ? 'Reload the app to see the change.' : saved ? 'The details are as asked now, but it is not known whether this call saved them or somebody else did at the same moment.' : 'Everything was already as asked, so nothing was written.' });
     } catch (error) { return failure(error); }
   });
 

@@ -276,14 +276,14 @@ describe('internal notes', () => {
   it.each(['Poznámka (Claude, 22. 12. 2026):\nDvor', 'Metadáta zo súboru (doplnil Claude, 22. 12. 2026):', '(Claude 5.1.2027)', '(Claude 5.1.2027) Dvor', 'Je to dvor (Claude, 5. 1. 2027)', '\n Kontext (z albumu) (doplnil Claude 1. 2. 2026):\r\nDvor'])('%j is Claude\'s', text => {
     expect(isClaudesParagraph(text)).toBe(true);
   });
-  it.each(['Claude hovorí, že je to dvor.', 'Je to dvor (podľa Claude)', 'Claude, 22. 12. 2026: dvor', 'Dvor\nPoznámka (Claude, 22. 12. 2026):', 'Claude (22. 12. 2026): dvor', 'Pani (Claudette, 22. 12. 2026)', 'Dvor (Claude, 1975)', 'Dvor (Claude) (22. 12. 2026)', 'Dvor (Claude, 45. 13. 2026)', ''])('%j is not', text => {
+  it.each(['Claude hovorí, že je to dvor.', 'Je to dvor (podľa Claude)', 'Claude, 22. 12. 2026: dvor', 'Dvor\nPoznámka (Claude, 22. 12. 2026):', 'Claude (22. 12. 2026): dvor', 'Pani (Claudette, 22. 12. 2026)', 'Pani (Claude\u0301, 22. 12. 2026)', 'Dvor (Claude, 1975)', 'Dvor (Claude) (22. 12. 2026)', 'Dvor (Claude, 45. 13. 2026)', ''])('%j is not', text => {
     expect(isClaudesParagraph(text)).toBe(false);
   });
 
   it('replaces one paragraph with today\'s date in its heading, and nothing else', () => {
     const before = '  Babka:  dvor \r\n\r\n\r\nDedo \n \n', after = '\n\n\n  Teta\t\n';
     expect(edit(before + OWN + after, OWN, 'Na fotke je záhrada.')).toBe(`${before}Poznámka (Claude, 3. 1. 2027):\nNa fotke je záhrada.${after}`);
-    expect(edit('Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Záhrada $& $1')).toBe('Metadáta zo súboru (doplnil Claude, 3. 1. 2027): Záhrada $& $1');
+    expect(edit('Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Záhrada $& $1')).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada $& $1');
     expect(edit('(Claude 5.1.2027) Dvor', '(Claude 5.1.2027) Dvor', 'Záhrada')).toBe('(Claude 3. 1. 2027) Záhrada');
   });
 
@@ -294,15 +294,45 @@ describe('internal notes', () => {
     for (const other of [OWN.replace('dvor', 'Dvor'), OWN.replace('je dvor', 'je  dvor'), OWN.slice(0, -1), 'Na fotke je dvor.']) expect(() => edit(windows, other, 'x')).toThrow(/no such paragraph/);
   });
 
-  it('a mark at the end of a sentence is no heading: the old sentence does not stay', () => {
-    expect(edit('Je to dvor (Claude, 5. 1. 2027)', 'Je to dvor (Claude, 5. 1. 2027)', 'Je to záhrada')).toBe('Poznámka (Claude, 3. 1. 2027):\nJe to záhrada');
-    expect(edit('Dvor (Claude, 5. 1. 2027), asi v lete.', 'Dvor (Claude, 5. 1. 2027), asi v lete.', 'Záhrada')).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
+  it('a first line that is a sentence is replaced as a whole, and the result has a normal heading', () => {
+    for (const old of ['Je to dvor (Claude, 5. 1. 2027)', 'Je to dvor (Claude, 5. 1. 2027)\nVľavo Ján', 'Dvor (Claude, 5. 1. 2027), asi v lete.', 'Poznámka (Claude, 5. 1. 2027): je to dvor', 'Poznámka (Claude, 5. 1. 2027): je to dvor a vľavo:\nJán',
+      'Je to dvor, vraví Eva (Claude, 5. 1. 2027):\nJán', 'Dvor (Claude) a plot (Claude, 5. 1. 2027):\nJán', 'Dvor (5. 1. 2027, Claude):\nJán', 'Dvor (Claude o liste z 1. 5. 1975, 5. 1. 2027):\nJán'])
+      expect(edit(`Babka\n\n${old}\n\nDedo`, old, 'Je to záhrada')).toBe('Babka\n\nPoznámka (Claude, 3. 1. 2027):\nJe to záhrada\n\nDedo');
   });
 
-  it('never has two headings, whichever the new text brings', () => {
-    for (const heading of ['Poznámka (Claude, 3. 1. 2027):\n', 'Oprava (doplnil Claude, 1. 1. 2027): ', '(Claude 1.1.2027)\n', 'Poznámka (Claude):\n']) expect(edit(OWN, OWN, `${heading}Záhrada`)).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
-    expect(edit(OWN, OWN, 'Záhrada (Claude, 3. 1. 2027)')).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
+  it('keeps the whole heading, and changes only the date that Claude wrote it', () => {
+    for (const [old, now] of [
+      ['Kontext z listu (list z 1. 5. 1975, Claude 22. 12. 2026):', 'Kontext z listu (list z 1. 5. 1975, Claude 3. 1. 2027):'], ['Poznámka (Claude, 22. 12. 2026) k fotke:', 'Poznámka (Claude, 3. 1. 2027) k fotke:'],
+      ['Kontext (z albumu) (doplnil Claude 1.2.2026):', 'Kontext (z albumu) (doplnil Claude 3. 1. 2027):'], ['(Claude 5.1.2027)', '(Claude 3. 1. 2027)'], ['(Claude, 5. 1. 2027):', '(Claude, 3. 1. 2027):'],
+    ]) expect(edit(`${old}\nDvor.`, `${old}\nDvor.`, 'Záhrada')).toBe(`${now}\nZáhrada`);
+  });
+
+  it('replaces one clear heading that the new text brings', () => {
+    for (const heading of ['Poznámka (Claude, 3. 1. 2027):\n', 'Oprava (doplnil Claude, 1. 1. 2027):\n', '(Claude 1.1.2027)\n']) expect(edit(OWN, OWN, `${heading}Záhrada`)).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
     expect(() => edit(OWN, OWN, 'Poznámka (Claude, 3. 1. 2027):')).toThrow('empty');
+  });
+
+  it.each(['Oprava (upravil Claude):\nZáhrada', 'Kontext (doplnil Claude)\nZáhrada', 'Poznámka (Claude):\nZáhrada', 'Poznámka (Claude, 2027-01-03):\nZáhrada', 'Záhrada\n\nPoznámka (Claude, 1. 1. 2027):\nPlot', 'Záhrada (Claude, 3. 1. 2027)\nVľavo Ján', 'Záhrada (Claude, 3. 1. 2027)',
+    'Kontext (zo skenu, Claude):\nZ', 'Prvá (Claude, 1. 1. 2027):\nDvor\n\nDruhá (Claude, 1. 1. 2027):\nPlot', 'Oprava (Claude, 1. 1. 2027): Záhrada', 'Dvor (podľa Claude)', 'Oprava (Claude (3. 1. 2027)):\nZáhrada', 'Oprava [Claude, 3. 1. 2027]:\nZáhrada'])('refuses new text with an unclear or second heading: %j', text => {
+    expect(() => edit(OWN, OWN, text)).toThrow(/text without a heading/);
+    expect(() => add('Babka', text)).toThrow(/text without a heading/);
+  });
+
+  it('whatever the notes look like, the rest stays, the old text goes, and there is one heading', () => {
+    let seed = 7;
+    const pick = <T,>(items: T[]) => items[(seed = seed * 48271 % 2147483647) % items.length];
+    const heads = ['Poznámka (Claude, 22. 12. 2026):\n', '(Claude 5.1.2027) ', '(Claude 5.1.2027)\r\n', 'Kontext (list z 1. 5. 1975, Claude 22. 12. 2026) k fotke:\n', 'STARÉ (Claude, 5. 1. 2027)\n', 'STARÉ (Claude, 5. 1. 2027), ', 'Poznámka (Claude, 5. 1. 2027): STARÉ:\n', 'Kontext (5. 1. 2027, Claude):\n'];
+    const persons = ['Babka: dvor ', '  Dedo (1950)\r\nEva', 'Vraví Claude', 'Dvor (podľa Claude)', '\tTeta\n Ján'], gaps = ['\n\n', '\r\n\r\n', '\n \t\n\n', '\r\n  \r\n'], texts = ['NOVÉ', 'NOVÉ\n\nNOVÉ: áno', '(NOVÉ) 1. 5. 1975:\r\nNOVÉ', 'Oprava (Claude, 1. 1. 2027):\nNOVÉ'];
+    for (let run = 0; run < 2000; run++) {
+      const own = `${pick(heads)}STARÉ${pick(['', '\nSTARÉ:', '\r\nSTARÉ (1960)'])}`, before = pick(['', pick(persons) + pick(gaps), pick(persons) + pick(gaps) + pick(persons) + pick(gaps)]), after = pick(['', pick(gaps), pick(gaps) + pick(persons)]);
+      const notes = edit(before + own + after, own, pick(texts)), result = notes.slice(before.length, notes.length - after.length);
+      expect(notes).toBe(before + result + after);
+      expect(result).not.toMatch(/STARÉ|\n\s*\n|Oprava/);
+      expect(result.match(/Claude/g)).toHaveLength(1);
+      expect(result.split(/\r?\n/)[0]).toMatch(/\([^()]*Claude,? 3\. 1\. 2027\)/);
+      expect(isClaudesParagraph(result)).toBe(true);
+      expect(edit(notes, result, 'INÉ')).toBe(before + result.replace(/NOVÉ[^]*|\(NOVÉ[^]*/, 'INÉ') + after); // it can be changed again
+    }
   });
 
   it('a text with empty lines stays one paragraph, so that it can be changed again', () => {
@@ -341,15 +371,15 @@ describe('internal notes', () => {
 
   it('adds under a heading with the date, unless the text has one', () => {
     expect(add('', ' Dvor ')).toBe('Poznámka (Claude, 3. 1. 2027):\nDvor');
-    expect(add('Babka', 'Metadáta (doplnil Claude, 1. 1. 2027):\nDvor')).toBe('Babka\n\nMetadáta (doplnil Claude, 1. 1. 2027):\nDvor');
-    expect(add('Babka', 'Metadáta (doplnil Claude):\nDvor')).toBe('Babka\n\nMetadáta (doplnil Claude, 3. 1. 2027):\nDvor');
-    expect(add('', 'Dvor (podľa Claude)')).toBe('Poznámka (Claude, 3. 1. 2027):\nDvor (podľa Claude)');
+    expect(add('Babka', 'Metadáta (doplnil Claude, 1. 1. 2027):\nDvor')).toBe('Babka\n\nMetadáta (doplnil Claude, 3. 1. 2027):\nDvor'); // written today
   });
 
   it('refuses the same text twice, from any day and also from before there were headings', () => {
     for (const notes of [OWN, 'Babka\n\nNa fotke je dvor.', 'Metadáta (doplnil Claude, 1. 1. 2020): Na fotke je dvor.'])
       for (const text of ['Na fotke je dvor.', 'Poznámka (Claude, 3. 1. 2027):\nNa fotke je dvor.']) expect(() => add(notes, text)).toThrow('already contain');
     for (const notes of ['Dvor\n\nPlot', 'Dvor\r\n\r\nPlot', add('', 'Dvor\n\nPlot')]) expect(() => add(notes, 'Dvor\n\nPlot')).toThrow('already contain');
+    expect(() => add('Va\u0301za', 'V\u00e1za')).toThrow('already contain');
+    expect(add('Va\u0301za', 'Dvor')).toMatch(/^Va\u0301za\n/); // compared so, not stored so
     for (const empty of [' ', 'Poznámka (Claude, 3. 1. 2027):']) expect(() => add('Babka', empty)).toThrow('empty');
   });
 });

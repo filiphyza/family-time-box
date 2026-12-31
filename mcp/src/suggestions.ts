@@ -120,7 +120,11 @@ export const slovakToday = (now = new Date()): string => {
 };
 
 const LINE_END = /\r\n|\r(?!\n)|\n/g, EMPTY_LINES = /(?:\r\n|\r(?!\n)|\n)(?:[^\S\r\n]*(?:\r\n|\r(?!\n)|\n))+/g;
-const CLAUDE = /(?<![\p{L}\p{N}_])Claude(?![\p{L}\p{N}_])/u, DAY = /(?<!\d)(?:0?[1-9]|[12]\d|3[01])\.\s*(?:0?[1-9]|1[0-2])\.\s*\d{4}(?!\d)/;
+const CLAUDE = /(?<![\p{L}\p{N}_])Claude(?![\p{L}\p{M}\p{N}_])/u, DAY = /(?<!\d)(?:0?[1-9]|[12]\d|3[01])\.\s*(?:0?[1-9]|1[0-2])\.\s*\d{4}(?!\d)/;
+/** The day right after the name, which is when Claude wrote it; brackets can have other dates. */
+const WRITTEN = new RegExp(`(${CLAUDE.source}[\\s,]*)${DAY.source}`, 'u');
+/** Brackets of any kind that name Claude, dated or not; one pair can stand inside. */
+const IN_BRACKETS = new RegExp(`[(\\[](?:[^()\\[\\]\\n]|\\([^()\\n]*\\))*${CLAUDE.source}`, 'u');
 const sameLines = (text: string) => text.replace(LINE_END, '\n').trim();
 /** Without empty lines: what comes after one is a paragraph of its own, has no heading, and would count as a person's. */
 const oneParagraph = (text: string) => sameLines(text).replace(EMPTY_LINES, '\n');
@@ -130,29 +134,35 @@ const claudesMark = (paragraph: string) => [...paragraph.split(LINE_END)[0].matc
 export const isClaudesParagraph = (paragraph: string): boolean => Boolean(claudesMark(paragraph.trim()));
 
 const headingOf = (today: string) => `Poznámka (Claude, ${today}):`;
-/** A paragraph of Claude's as heading, the space after it, and text. Brackets that only follow a sentence are no heading, so it has none. */
-const partsOf = (paragraph: string): { heading: string; gap: string; text: string } => {
-  const whole = paragraph.trim(), mark = claudesMark(whole);
-  if (!mark) return { heading: '', gap: '', text: whole };
-  const end = mark.index + mark[0].length, [, colon = '', gap] = /^([^\S\r\n]*:)?(\s*)/.exec(whole.slice(end))!, text = whole.slice(end + colon.length + gap.length);
-  if (colon || !mark.index || /[\r\n]/.test(gap)) return { heading: whole.slice(0, end) + colon, gap, text };
-  return { heading: '', gap: '', text: text ? whole : whole.slice(0, mark.index).trimEnd() };
+/**
+ * A paragraph as heading, with today's date, the space after it, and text. A heading is the mark at the very start, or a
+ * whole first line with the mark that ends in ":" and has no other punctuation. Anything else may be a sentence, which must
+ * not stay under a new date, so then there is none.
+ */
+const splitHeading = (paragraph: string, today: string): { heading: string; gap: string; text: string } | undefined => {
+  const whole = paragraph.trim(), line = whole.split(LINE_END)[0].trimEnd(), [mark] = claudesMark(line) ?? [];
+  if (!mark || !WRITTEN.test(mark)) return undefined;
+  const start = line.indexOf(mark), before = line.slice(0, start), after = line.slice(start + mark.length), others = before + after.replace(/:$/, '');
+  if (start && (!after.endsWith(':') || /[.,:;!?]/.test(others) || IN_BRACKETS.test(others))) return undefined;
+  const rest = start ? after : /^(?:\s*:)?/.exec(after)![0], text = whole.slice(start + mark.length + rest.length);
+  return { heading: before + mark.replace(WRITTEN, (_, name) => name + today) + rest, gap: /^\s*/.exec(text)![0], text: text.trimStart() };
 };
 
-/** New text of Claude's as one paragraph; a heading that names Claude without a date gets one. */
+/** New text of Claude's as one paragraph, without the one clear heading it may begin with. */
 const claudesText = (text: string, today: string) => {
   const paragraph = oneParagraph(text);
   if (paragraph.length > MAX_NOTE) throw new Error(`Keep the note under ${MAX_NOTE} characters.`);
-  const whole = paragraph.replace(/^([^\n()]*\((?:doplnil )?Claude)(?=\)[^\S\n]*:)/, (_, start) => `${start}, ${today}`), body = partsOf(whole).text;
+  const own = splitHeading(paragraph, today), body = own ? own.text : paragraph;
   if (!body) throw new Error('The text of the note is empty.');
-  return { whole, body };
+  if (IN_BRACKETS.test(body)) throw new Error('Nothing was saved. The text has brackets that name Claude, which could be taken for a second heading. Give the text without a heading: it is written for you, with today\'s date. Name Claude in the text without brackets, and add notes that need headings of their own one by one.');
+  return { heading: own?.heading, body };
 };
 
 export const planAddNotes = (photo: ArchivePhoto, text: string, today: string): { patch: PhotoPatch; notes: string } => {
-  const { whole, body } = claudesText(text, today), current = photo.notes || '';
-  // Without its heading, which may be of another day or, in older notes, not there.
-  if (oneParagraph(current).includes(body)) throw new Error('These notes already contain that text.');
-  const addition = isClaudesParagraph(whole) ? whole : `${headingOf(today)}\n${whole}`;
+  const { heading = headingOf(today), body } = claudesText(text, today), current = photo.notes || '';
+  // Without its heading, which may be of another day or, in older notes, not there; and an accent can be stored in two ways.
+  if (oneParagraph(current).normalize().includes(body.normalize())) throw new Error('These notes already contain that text.');
+  const addition = `${heading}\n${body}`;
   const notes = current.trim() ? `${current.trimEnd()}\n\n${addition}` : addition;
   return { patch: { notes }, notes };
 };
@@ -170,7 +180,7 @@ export const planEditNote = (photo: ArchivePhoto, { paragraph, replacement, toda
   if (paragraphsOf(wanted).length > 1) throw new Error('Give one paragraph only. An empty line ends a paragraph.');
   const next = replacement === null ? undefined : claudesText(replacement, today);
   if (!found.length) {
-    if (next && all.some(({ text }) => isClaudesParagraph(text) && sameLines(partsOf(text).text) === next.body)) throw new Error('Nothing was changed: that paragraph is not in the notes, but the new text is already there, perhaps from an earlier call.');
+    if (next && all.some(({ text }) => sameLines(splitHeading(text, today)?.text ?? '') === next.body)) throw new Error('Nothing was changed: that paragraph is not in the notes, but the new text is already there, perhaps from an earlier call.');
     throw new Error('There is no such paragraph in the notes. Give the whole paragraph with its heading, exactly as get_photo has it now. If somebody edited it meanwhile, it is not only Claude\'s any more: ask the user.');
   }
   if (!isClaudesParagraph(wanted)) throw new Error('This paragraph does not count as Claude\'s, so only the family changes it, in the app. Claude\'s is one whose first line names Claude and a date in brackets, such as "Poznámka (Claude, 22. 12. 2026):". What stands after an empty line is a paragraph of its own, also below such a heading, because a person may have written it.');
@@ -178,10 +188,10 @@ export const planEditNote = (photo: ArchivePhoto, { paragraph, replacement, toda
 
   const [{ start, end, text }] = found;
   if (next) {
-    const { heading, gap, text: old } = partsOf(text);
-    if (sameLines(old) === next.body) throw new Error('The paragraph says that already.');
-    const from = start + text.indexOf(text.trim()), dated = heading ? heading.replace(/\([^()]*\)/g, mark => CLAUDE.test(mark) ? mark.replace(DAY, () => today) : mark) : headingOf(today);
-    const notes = `${current.slice(0, from)}${dated}${gap || '\n'}${next.body}${current.slice(from + text.trim().length)}`;
+    const old = splitHeading(text, today);
+    if (old && sameLines(old.text) === next.body) throw new Error('The paragraph says that already.');
+    const from = start + text.indexOf(text.trim());
+    const notes = `${current.slice(0, from)}${old?.heading ?? headingOf(today)}${old?.gap || '\n'}${next.body}${current.slice(from + text.trim().length)}`;
     return { patch: { notes }, notes };
   }
   const at = all.indexOf(found[0]), before = all[at - 1], after = all[at + 1];
