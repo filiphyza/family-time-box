@@ -33,15 +33,15 @@ const MOST_BYTES = 1 << 22;
 const MOST_KEYWORDS = 500, LETTERS_OF_KEYWORDS = 32_768;
 /** The start of a text, without half of a surrogate pair at its end. */
 const cut = (text: string, limit = MOST_LETTERS) => text.length <= limit ? text : text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(limit - 1)) ? limit - 1 : limit).trimEnd();
-const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0', PHOTOSHOP_HEADER = 'Photoshop 3.0\0', EXIF_HEADER = 'Exif\0\0', PNG_XMP = 'XML:com.adobe.xmp\0';
+export const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0', PHOTOSHOP_HEADER = 'Photoshop 3.0\0', EXIF_HEADER = 'Exif\0\0', PNG_XMP = 'XML:com.adobe.xmp\0';
 
-const startsWith = (bytes: Uint8Array, text: string, at = 0) => {
+export const startsWith = (bytes: Uint8Array, text: string, at = 0) => {
   for (let index = 0; index < text.length; index++) if (bytes[at + index] !== text.charCodeAt(index)) return false;
   return true;
 };
 // Bytes beyond the end count as 0; the callers check lengths against the file.
-const big = (bytes: Uint8Array, at: number, length: number) => { let value = 0; for (let index = 0; index < length; index++) value = value * 256 + (bytes[at + index] ?? 0); return value; };
-const small = (bytes: Uint8Array, at: number, length: number) => { let value = 0; for (let index = length; index--;) value = value * 256 + (bytes[at + index] ?? 0); return value; };
+export const big = (bytes: Uint8Array, at: number, length: number) => { let value = 0; for (let index = 0; index < length; index++) value = value * 256 + (bytes[at + index] ?? 0); return value; };
+export const small = (bytes: Uint8Array, at: number, length: number) => { let value = 0; for (let index = length; index--;) value = value * 256 + (bytes[at + index] ?? 0); return value; };
 
 const size = (width = 0, height = 0) => width > 0 && height > 0 ? { width, height } : undefined;
 const resolution = (x = 0, y = x, toInch = 1) => {

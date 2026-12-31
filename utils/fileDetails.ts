@@ -85,17 +85,35 @@ export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDet
 };
 
 /** What cameras and scanners write where people would describe the photo. */
-const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+export const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+
+/** How the lines start that a download adds to the comment (downloadDetails.ts). */
+export const DATE_LABEL = 'Dátum:', BACK_LABEL = 'Na rube:', ORIGINAL_LABEL = 'Pôvodný komentár:', CLAUDES_LABEL = 'Komentár (doplnil Claude):';
+/** Instead of a date, so that nobody takes a year in the other texts for it. */
+export const NO_DATE = 'neznámy';
+const labelled = /^(?:Dátum|Na rube|Pôvodný komentár|Komentár \(doplnil Claude\)):/m;
+/** A text for such a comment: a space goes before its further lines that look like the app's own, so that they are not taken for them. */
+export const withoutLabels = (text: string) => text.split('\n').map((line, at) => at && labelled.test(line) ? ` ${line}` : line).join('\n');
+/** The scan agent wrote the keyword into many scans, too, so a label is needed as well. A file with Claude's mark was not written by the app. */
+export const composedByApp = ({ comment = '', keywords, byClaude }: FileDetails) => !byClaude && labelled.test(comment) && Boolean(keywordParts(keywords).photoId);
+/** What a comment of the app says: the description before the first label, and the date, if the photo had one. Years in the other lines are about something else. */
+const downloadedTexts = (details: FileDetails): { description: string; date?: ReturnType<typeof parseCommentDate> } | undefined => {
+  if (!composedByApp(details)) return undefined;
+  const lines = details.comment!.split(/\r?\n/), isDate = (line: string) => line.startsWith(DATE_LABEL), first = lines.findIndex(line => labelled.test(line)), other = lines.findIndex(line => labelled.test(line) && !isDate(line));
+  const line = lines.slice(0, other < 0 ? undefined : other).filter(isDate).at(-1) ?? lines.find(isDate), said = line?.slice(DATE_LABEL.length).trim(), date = said && said !== NO_DATE && parseCommentDate(said) || undefined;
+  if (line && said !== NO_DATE && date?.rest !== '') return undefined; // the app writes nothing else there
+  return { description: lines.slice(0, first).join('\n').trim(), date };
+};
 
 /** Only the comment's date is taken as said, and that of a title which is nothing else as a guess; the rest waits for somebody to confirm it. */
 export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
   const { place = '', estimated } = keywordParts(details.keywords);
   const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
   // A scanner's own text may hold a year that is not the photo's, so there it has to be nothing but a date.
-  const found = parseCommentDate(comment), dated = details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined;
-  const inTitle = parseCommentDate(title), titleDate = !dated && inTitle?.rest === '' ? inTitle : undefined, cameraDate = dated || titleDate ? undefined : details.taken?.slice(0, 10);
+  const own = downloadedTexts(details), found = own ? own.date : parseCommentDate(comment), dated = own || details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined;
+  const inTitle = parseCommentDate(title), titleDate = !own && !dated && inTitle?.rest === '' ? inTitle : undefined, cameraDate = dated || titleDate ? undefined : details.taken?.slice(0, 10);
   const titleSays = title && inTitle?.rest !== '' ? title : '';
-  const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);
+  const description = titleSays || (own ? own.description : dated ? dated.rest : comment), location = withoutMark(place);
   const unconfirmed = { ...(titleDate || dated && (dated.unsure || estimated) ? { date: true } : {}), ...(location && isUnsure(place) ? { location: true } : {}) };
   const suggestion = (value: string) => ({ value, sourcePhotoIds: [], suggestedBy: FROM_FILE });
   const aiMetadata = { ...(cameraDate ? { dateOfPhoto: suggestion(cameraDate) } : {}), ...(location ? { location: suggestion(location) } : {}), ...(description ? { description: suggestion(description) } : {}) };

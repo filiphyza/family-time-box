@@ -44,11 +44,45 @@ Texts that scanners and cameras write on their own are not used. A comment from 
 
 **When the details cannot be read** (the access rules do not know them yet, or there is no connection and no copy), the photos load without them and the section says so. A photo uploaded then is saved without its details, and they are not read later.
 
+## Downloads
+
+**Download** in the photo editor saves the version that is shown, the original or the enhanced one, in full size and with its details. They are written into the saved copy only; the stored picture stays as it is (`utils/downloadDetails.ts` decides what, `utils/writeMetadata.ts` writes it). Pages of documents are saved without details.
+
+| In the saved file | From |
+|---|---|
+| Title | the first sentence of the description, otherwise the file's title |
+| Comment | the description, and below it "Dátum: …" ("Dátum: neznámy" when no date is confirmed), "Na rube: …" (text on the back) and the file's own comment when it says something else: "Pôvodný komentár: …", or "Komentár (doplnil Claude): …" |
+| Keywords | "Miesto: …", "Osoba: …" for each person, "Séria: …", tags, "Formát: …", "pôvodný sken: …", "dátum odhadnutý", "Family Time Box foto: …" and the file's other keywords |
+| Date taken | only a complete date, with the camera's time when the day is the same. "1989" or "1989-03" is in the comment and the XMP date |
+| Author, subject | File details, otherwise the stored picture |
+| Camera, GPS position | the stored picture, otherwise File details |
+| People and face areas | the names on the photo, placed for the version that is saved; a face outside a cropped version is left out |
+| Title, comment and keywords as imported | unchanged, in a part of the XMP that only this app uses |
+
+An unsure place or person has a "?" after it. An enhanced picture is marked as edited with AI. The words are the ones the scans use, so an upload understands a downloaded photo as it does a scan: it takes the date, suggests the place and lists the people. As the description it suggests only the first sentence; the whole text stays under File details. It does not put the photo into its series. "Dátum: neznámy" means no date, so a year in the other texts is not taken for one.
+
+**Left out:** the internal notes, suggestions nobody confirmed and the path on disk. A place that was corrected or a person who was removed is not in the keywords any more, only in the part with the imported texts.
+
+**A relative's download** has nothing from File details, which relatives cannot see: no text on the back, for example. Where the photo has no texts of its own, the title and comment in the stored picture stay, and so do its plain keywords.
+
+**Formats:** JPEG, PNG and WebP. Only the details are added, the picture data stays the same byte for byte. In a JPEG they have to fit into 64 kB: very long texts are cut there and end with "…".
+
+**When they cannot be written** (another format, a damaged file, or the script for it does not load within 10 seconds), the picture is saved as it is and the page says **Saved without its details**. It says so, too, when the file details could not be read; then the file has only what the photo itself says.
+
+**What Windows shows** under Properties, Details:
+
+| | JPEG, WebP | PNG |
+|---|---|---|
+| Title, tags, authors | yes | yes |
+| Comments, date taken, subject, camera | yes | no, although they are in the file |
+
+Without a subject Windows shows the title there. A tag with a comma is shown whole and once more in parts; the file has it once.
+
 ## Turned, joined, separated and deleted scans
 
 The details belong to a scan, not to the photo (`utils/movedDetails.ts`, `services/scanStorage.ts`).
 
-- **Turned:** they go to the turned scan.
+- **Turned:** they go to the turned scan. The new picture keeps the camera data of the old one, such as camera, time, GPS position and resolution; so do enhanced versions and pages of documents. Previews and face areas inside the file are dropped, as they would show the old position, and so is the colour profile, as the turned picture is sRGB. When the script for this cannot be loaded, the turn fails and nothing changes.
 - **Added or shown:** each scan keeps its own.
 - **Joined:** the details of the other photo's scans go to the kept photo before that photo is deleted.
 - **Separated:** they go to the scan's own photo.
@@ -103,4 +137,4 @@ In this order:
 
 The hosted connector is published only with the later connector release. Until then it can replace a suggestion from a file with its own, and name a face before the name in the file was used.
 
-Tests: `file-metadata`, `file-details`, `file-upload-details`, `file-details-storage`, `file-details-section`, `file-details-move` and `scan-storage` in `tests/`, `firebase/rules.test.ts` for the roles and `functions/test/` for the history.
+Tests: `file-metadata`, `file-details`, `file-upload-details`, `file-details-storage`, `file-details-section`, `file-details-move`, `scan-storage`, `download-details`, `write-metadata`, `download-name` and `rotate` in `tests/`, `firebase/rules.test.ts` for the roles and `functions/test/` for the history.
