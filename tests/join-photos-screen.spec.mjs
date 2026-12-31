@@ -635,7 +635,7 @@ test.describe('scans in the editor', () => {
   test('deleting asks first', async ({ page }) => {
     await joined(page);
     const before = await stored(page), remove = other(page).getByRole('button', { name: /^Delete this scan/ });
-    page.once('dialog', async asked => { expect(asked.message()).toContain('b.png'); expect(asked.message()).toContain('cannot be undone'); await asked.dismiss(); });
+    page.once('dialog', async asked => { expect(asked.message()).toContain('b.png'); expect(asked.message()).toContain('cannot be undone'); expect(asked.message()).not.toContain('Text on the back'); await asked.dismiss(); });
     await remove.click();
     expect(await stored(page)).toEqual(before);
     // It fails once, is told, and can be repeated.
@@ -647,6 +647,33 @@ test.describe('scans in the editor', () => {
     await expect(scans(page)).toHaveCount(0);
     await expect(editorOf(page).getByRole('status').filter({ hasText: 'deleted' })).toBeVisible();
     expect((await stored(page)).a.otherScans).toBeUndefined();
+  });
+
+  test('deleting a scan with file details says what stays and what goes', async ({ page }) => {
+    await joined(page, { b: { fileDetails: { 'b-legacy-v1': { path: 'c/b.tif', back: 'Pre Evu' } } } });
+    const ask = async (remove, text) => {
+      let message;
+      page.once('dialog', async asked => { message = asked.message(); await asked.dismiss(); });
+      await other(page).getByRole('button', { name: remove }).click();
+      expect(message).toContain(text);
+    };
+    await ask(/^Delete this scan/, '“Text on the back” stays with the photo; “Path on disk”, “Earlier scan number” and a “Print size” that differs from the shown scan are deleted with the scan.');
+    await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' }); });
+    await page.reload();
+    page.once('dialog', async asked => { expect(asked.message()).toContain('„Text na rube“ zostane pri fotografii; „Cesta na disku“, „Číslo pôvodného skenu“ a „Formát fotky“, ktorý sa líši od zobrazeného skenu, sa odstránia so skenom.'); await asked.dismiss(); });
+    await page.getByRole('button', { name: /^Odstrániť tento sken/ }).click();
+  });
+
+  test('a change of the scans that cannot reach something says that it may be the file details', async ({ page }) => {
+    await joined(page);
+    await page.evaluate(async () => {
+      const { storageService, PictureUnavailable } = await import('/services/storageService.ts');
+      storageService.deleteScan = async () => { throw new PictureUnavailable('offline'); };
+    });
+    page.on('dialog', asked => asked.accept());
+    await other(page).getByRole('button', { name: /^Delete this scan/ }).click();
+    await expect(editorOf(page).getByRole('alert')).toContainText('A picture or the file details cannot be reached right now, so this could not be finished. Nothing was lost.');
+    expect(await page.evaluate(async () => (await import('/utils/duplicateTranslations.ts')).duplicateTranslations.sk.unavailable)).toContain('Obrázok alebo údaje zo súboru sa teraz nedajú načítať');
   });
 
   test('editors see the pictures without the buttons, relatives nothing', async ({ page, browser }) => {

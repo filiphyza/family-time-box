@@ -4,6 +4,8 @@ import type { Language, Photo, ScanRef } from '../types';
 import type { ScanAction, ScanQuestion, useScanChange } from '../hooks/useScanChange';
 import { storageService } from '../services/storageService';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
+import { EDITABLE } from '../utils/fileDetails';
+import { fileDetailsTranslations } from '../utils/fileDetailsTranslations';
 import { AppPartError } from '../utils/lazyLoad';
 import { translations } from '../utils/translations';
 import { ModalDialog } from './ModalDialog';
@@ -49,6 +51,8 @@ interface ScansSectionProps { photo: Photo; canChange: boolean; language: Langua
 export const ScansSection: React.FC<ScansSectionProps> = ({ photo, canChange, language, onShow, onSeparate, onDelete }) => {
   const d = duplicateTranslations[language];
   if (!photo.otherScans?.length) return null;
+  // While they cannot be read, the scan may have some.
+  const hasDetails = (id: string) => storageService.fileDetailsUnavailable() || EDITABLE.some(field => photo.fileDetails?.[id]?.[field]);
   return <section aria-label={d.scans} className="space-y-3">
     <h4 className="text-sm font-medium text-ink">{d.scans}</h4>
     <ul className="space-y-4">
@@ -57,7 +61,7 @@ export const ScansSection: React.FC<ScansSectionProps> = ({ photo, canChange, la
         {canChange && <div className="flex flex-wrap gap-2 pt-1">
           <button type="button" aria-label={`${d.showThis}: ${scan.fileName}`} onClick={() => void onShow(scan.id)} className={quiet}>{d.showThis}</button>
           <button type="button" aria-label={`${d.makeOwn}: ${scan.fileName}`} onClick={() => void onSeparate(scan.id)} className={quiet}>{d.makeOwn}</button>
-          <button type="button" aria-label={`${d.deleteScan}: ${scan.fileName}`} onClick={() => { if (window.confirm(d.deleteScanConfirm(scan.fileName))) void onDelete(scan.id); }} className={`${quiet} text-oxblood`}>{d.deleteScan}</button>
+          <button type="button" aria-label={`${d.deleteScan}: ${scan.fileName}`} onClick={() => { if (window.confirm(d.deleteScanConfirm(scan.fileName, hasDetails(scan.id) ? fileDetailsTranslations[language].fields : undefined))) void onDelete(scan.id); }} className={`${quiet} text-oxblood`}>{d.deleteScan}</button>
         </div>}
       </ScanItem>)}
     </ul>
