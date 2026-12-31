@@ -1,0 +1,281 @@
+import { test, expect } from '@playwright/test';
+import { crc32 } from 'node:zlib';
+import { ascii, iptc, IPTC_UTF8, jpeg, loadSource, long, png, rational, raw, short, tiff, webp, windowsText, xmp, xmpList } from './metadata-files.mjs';
+
+const { writeMetadata } = await loadSource('utils/writeMetadata.ts');
+const { appendExif } = await loadSource('utils/writeExif.ts');
+const { mergeXmp } = await loadSource('utils/writeXmp.ts');
+const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
+const { readExif, entryBytes, entryNumber, undeclaredText } = await loadSource('utils/exif.ts');
+const { readXmp } = await loadSource('utils/xmp.ts');
+const { keywordParts, suggestionsFromFile, toFileDetails } = await loadSource('utils/fileDetails.ts');
+
+const APP = 'Family Time Box foto: p1';
+const none = { keywords: [APP], people: [], faces: [], enhanced: false };
+const details = {
+  ...none, title: 'Žatva v Ľubošovciach', comment: 'Žatva v Ľubošovciach.\nEva & Ján <pri "voze"> \u{1F33E} ťažký deň\r\nDátum: 5. marca 1989 (?)', author: 'Eva Vzorová', subject: 'Námet',
+  keywords: ['Miesto: Vzorov?', 'Osoba: Ján Vzor', 'Osoba: Eva Vzorová?', 'Formát: 9x13 cm', 'pôvodný sken: img100', 'dátum odhadnutý', APP, 'leto & <zima>'],
+  taken: '1989:03:05 14:30:10', date: '1989-03-05', place: 'Vzorov?', people: ['Ján Vzor', 'Eva Vzorová?'], camera: { make: 'Vymyslená', model: 'Model 1' }, gps: { latitude: 48.123456, longitude: -17.5 },
+  faces: [{ name: 'Ján Vzor', x: 0.25, y: 0.5, width: 0.1, height: 0.2 }, { name: 'Eva Vzorová?', x: 0.75, y: 0.25 }], imported: { title: 'Stará', comment: 'Starý & <popis>', keywords: ['voz', 'pole'] },
+};
+const written = (file, given = details) => { const bytes = writeMetadata(file, given); expect(bytes).not.toBeNull(); return Buffer.from(bytes); };
+const FORMATS = { jpeg, png, webp };
+
+// What a JPEG is made of: [marker, body], and the rest from the first segment of the picture on.
+const segments = file => {
+  const found = [];
+  let at = 2;
+  while (file[at + 1] >= 0xe0) { const end = at + 2 + file.readUInt16BE(at + 2); found.push({ marker: file[at + 1], start: at, body: file.subarray(at + 4, end) }); at = end; }
+  return { found, picture: file.subarray(at), at };
+};
+const segment = (marker, ...parts) => { const body = Buffer.concat(parts.map(part => Buffer.from(part, 'latin1'))); return Buffer.concat([Buffer.from([0xff, marker, body.length + 2 >> 8, body.length + 2 & 255]), body]); };
+/** A JPEG with these segments after its start. */
+const jpegWith = (...parts) => Buffer.concat([Buffer.from([0xff, 0xd8]), ...parts, jpeg().subarray(2)]);
+const XMP = 'http://ns.adobe.com/xap/1.0/\0';
+const exifOf = file => segments(file).found.find(({ body }) => body.subarray(0, 6).toString('latin1') === 'Exif\0\0')?.body.subarray(6);
+const xmpOf = file => segments(file).found.find(({ body }) => body.subarray(0, XMP.length).toString('latin1') === XMP)?.body.subarray(XMP.length).toString('utf8');
+const chunksOf = file => { const found = []; for (let at = 8; at < file.length;) { const end = at + 12 + file.readUInt32BE(at); found.push(file.subarray(at, end)); at = end; } return found; };
+const partsOf = file => { const found = []; for (let at = 12; at < file.length;) { const size = file.readUInt32LE(at + 4), end = at + 8 + size + size % 2; found.push([file.toString('latin1', at, at + 4), file.subarray(at + 8, at + 8 + size)]); at = end; } return found; };
+
+for (const [name, make] of Object.entries(FORMATS)) {
+  test(`${name}: everything can be read again, and a second time nothing changes`, () => {
+    const file = written(make());
+    const { title, comment, keywords, author, subject, camera, gps } = details;
+    expect(readFileMetadata(file)).toEqual({ title, comment, keywords, author, subject, camera, gps, taken: '1989-03-05T14:30:10', pixels: { width: 60, height: 40 } });
+    expect(written(file).equals(file)).toBe(true);
+    // Also over the texts of another download.
+    expect(written(written(make(), { ...details, title: 'Iné', comment: 'x'.repeat(2000), people: ['Iný'], keywords: ['Osoba: Iný'] })).equals(file)).toBe(true);
+  });
+
+  test(`${name}: old texts of the picture do not come back`, () => {
+    const old = { exif: tiff({ main: { 0x9c9b: windowsText('Starý'), 0x9c9c: windowsText('Starý'), 0x9c9e: windowsText('Osoba: Iný'), 0x010e: ascii('Starý'), 0x0131: ascii('Skener; metadata by Claude') }, exif: { 0x9286: raw(Buffer.from('ASCII\0\0\0Starý')), 0x9003: ascii('2020:01:01 10:00:00') } }),
+      xmp: xmp(xmpList('dc:title', 'Alt', 'Starý') + xmpList('dc:description', 'Alt', 'Starý') + xmpList('dc:subject', 'Bag', 'Osoba: Iný')), iptc: iptc(IPTC_UTF8, [2, 5, 'Starý'], [2, 25, 'Osoba: Iný'], [2, 80, 'Autor'], [2, 120, 'Starý']) };
+    const file = written(make(old), { ...none, date: '1989' }), read = readFileMetadata(file);
+    expect(read).toEqual({ keywords: [APP], pixels: { width: 60, height: 40 }, ...(name === 'jpeg' ? { author: 'Autor' } : {}) });
+    expect(readExif(file.subarray(file.indexOf('II*\0'))).exif?.has(0x9003) ?? false).toBe(false);
+  });
+}
+
+for (const little of [true, false]) test(`${little ? 'little' : 'big'} endian: camera, position, preview and maker's block keep their bytes and places`, () => {
+  const maker = Buffer.from('VYMYSLENÝ výrobca\0\x10\x20\x30', 'latin1');
+  const old = tiff({ little, main: { 0x010f: ascii('Iný výrobca'), 0x0110: ascii('Model X1'), 0x0112: short(6), 0x9c9b: windowsText('Starý') }, exif: { 0x829a: rational([1, 60]), 0x927c: raw(maker), 0x9003: ascii('2020:01:01 10:00:00'), 0x9291: ascii('123456') },
+    gps: { 0: raw([2, 2, 0, 0], 1), 1: ascii('N'), 2: rational([48, 1], [30, 1], [0, 1]), 3: ascii('E'), 4: rational([17, 1], [0, 1], [0, 1]) }, next: 40 });
+  const before = readExif(old), bytes = appendExif(before, details, Infinity), after = readExif(bytes);
+  expect(Buffer.from(bytes.subarray(8, old.length)).equals(old.subarray(8))).toBe(true);
+  expect(after.littleEndian).toBe(little);
+  expect(after.next).toBe(40);
+  expect(after.exif.get(0x927c)).toEqual(before.exif.get(0x927c));
+  expect(after.exif.get(0x829a)).toEqual(before.exif.get(0x829a));
+  expect(after.gps).toEqual(before.gps);
+  expect([0x010f, 0x0110].map(tag => after.main.get(tag))).toEqual([0x010f, 0x0110].map(tag => before.main.get(tag)));
+  expect(entryNumber(after, after.main.get(0x0112))).toBe(6);
+  expect(undeclaredText(entryBytes(after, after.exif.get(0x9003)))).toBe('1989:03:05 14:30:10');
+  expect(after.exif.has(0x9291)).toBe(false); // a part of the old second
+  const start = entryNumber(after, { tag: 0, type: 4, count: 1, offset: 4 });
+  for (const directory of [after.main, after.exif]) expect([...directory.keys()]).toEqual([...directory.keys()].sort((a, b) => a - b));
+  for (const entry of [...after.main.values(), ...after.exif.values()]) if (entry.offset > old.length && entryBytes(after, entry).length > 4) expect(entry.offset % 2).toBe(0);
+  expect(start % 2).toBe(0);
+});
+
+test('a type of EXIF 3 stays, a value beyond the end does not start to point into the new texts', () => {
+  const old = tiff({ main: { 0x010f: ascii('Vymyslená'), 0xa436: raw(Buffer.from('Názov é'), 129), 0x0110: ascii('Model') } }), start = old.readUInt32LE(4);
+  old.writeUInt32LE(old.length + 20, start + 2 + 12 + 8); // the model
+  const bytes = Buffer.from(appendExif(readExif(old), none, Infinity)), at = bytes.readUInt32LE(4);
+  expect(Array.from({ length: bytes.readUInt16LE(at) }, (_, index) => bytes.readUInt16LE(at + 2 + index * 12))).toEqual([0x010f, 0x9c9e, 0xa436]);
+});
+
+test('a time of the camera on the day that the app says stays', () => {
+  const file = jpeg({ exif: tiff({ main: { 0x010f: ascii('Vymyslená') }, exif: { 0x9003: ascii('1989:03:05 16:00:00') } }) });
+  expect(readFileMetadata(written(file, { ...none, taken: '1989:03:05 00:00:00', date: '1989-03-05' })).taken).toBe('1989-03-05T16:00:00');
+  expect(readFileMetadata(written(file, { ...none, date: '1989-03' })).taken).toBe('1989-03-05T16:00:00');
+  expect(readFileMetadata(written(file, { ...none, date: '1988' })).taken).toBeUndefined();
+  expect(readFileMetadata(written(file, none)).taken).toBe('1989-03-05T16:00:00');
+});
+
+test('a JPEG keeps its other segments and the picture', () => {
+  const colours = segment(0xe2, 'ICC_PROFILE\0\x01\x01', 'x'.repeat(50)), note = segment(0xfe, 'poznámka'), trailer = Buffer.from('MotionPhoto\xff\xd8\xff\xd9 video', 'latin1');
+  const file = Buffer.concat([jpegWith(Buffer.from([0xff, 0xff]), segment(0xe1, 'Exif\0\0', tiff({ main: { 0x010f: ascii('A') } })), segment(0xe0, 'JFIF\0\x01\x02\x01\0\x48\0\x48\0\0'), colours, note), trailer]);
+  const { found, picture } = segments(written(file));
+  expect(found.map(({ marker }) => marker)).toEqual([0xe0, 0xe1, 0xe1, 0xe2, 0xfe]);
+  expect(picture.equals(Buffer.concat([jpeg().subarray(2), trailer]))).toBe(true);
+});
+
+test('the IPTC part loses only its texts, also over two segments', () => {
+  const records = iptc(IPTC_UTF8, [2, 5, 'Starý'], [2, 90, 'Vzorov'], [2, 25, 'Osoba: Iný']), resource = Buffer.concat([Buffer.from('8BIM\x04\x04\0\0\0\0\0', 'latin1'), Buffer.from([records.length]), records, Buffer.alloc(records.length % 2)]);
+  const other = Buffer.from('8BIM\x04\x26\0\0\0\0\0\x02ab', 'latin1'), all = Buffer.concat([resource, other]);
+  const file = jpegWith(segment(0xed, 'Photoshop 3.0\0', all.subarray(0, 30)), segment(0xed, 'Photoshop 3.0\0', all.subarray(30)));
+  const [body] = segments(written(file)).found.filter(({ marker }) => marker === 0xed).map(({ body }) => body.subarray(14));
+  const kept = iptc(IPTC_UTF8, [2, 90, 'Vzorov']);
+  expect(body.equals(Buffer.concat([Buffer.from('8BIM\x04\x04\0\0\0\0\0', 'latin1'), Buffer.from([kept.length]), kept, Buffer.alloc(kept.length % 2), other]))).toBe(true);
+});
+
+test('further pictures in the file are still found', () => {
+  const list = tiff({ little: false, main: { 0xb000: raw(Buffer.from('0100')), 0xb001: long(2), 0xb002: raw(Buffer.alloc(32)) } }), second = Buffer.from('\xff\xd8second', 'latin1');
+  const build = () => Buffer.concat([jpegWith(segment(0xe2, 'MPF\0', list), segment(0xe1, XMP, xmp('<dc:title>Starý</dc:title>'))), second]);
+  const base = 2 + 4 + 4, entry = readExif(list).main.get(0xb002).offset, length = build().length - second.length;
+  list.writeUInt32BE(length, entry + 4); list.writeUInt32BE(second.length, entry + 20); list.writeUInt32BE(length - base, entry + 24);
+  const file = written(build()), mpf = segments(file).found.find(({ marker }) => marker === 0xe2), header = mpf.start + 8;
+  expect(file.readUInt32BE(header + entry + 4)).toBe(file.length - second.length);
+  expect(file.readUInt32BE(header + entry + 8)).toBe(0);
+  expect(file.subarray(header + file.readUInt32BE(header + entry + 24)).equals(second)).toBe(true);
+});
+
+const camera = filler => tiff({ main: { 0x010f: ascii('Vymyslená'), 0x9c9b: windowsText('Starý'), 0x9c9e: windowsText('Osoba: Iný') }, exif: { 0x927c: raw(Buffer.alloc(filler, 7)) } });
+test('camera data of almost 64 kB stays: the comment is shortened, or only XMP is written', () => {
+  const long = { ...details, comment: `${'ž'.repeat(3000)}${'\u{1F33E}'.repeat(1000)}` };
+  const shorter = written(jpeg({ exif: camera(59_000) }), long), read = readFileMetadata(shorter);
+  expect(exifOf(shorter).length).toBeGreaterThan(65_500);
+  expect(exifOf(shorter).length).toBeLessThanOrEqual(65_527);
+  expect(read.comment).toMatch(/^ž+…$/);
+  expect(read).toMatchObject({ title: details.title, camera: { make: 'Vymyslená' } });
+  expect(readXmp(xmpOf(shorter)).get('dc:description')).toEqual([long.comment]);
+  expect(segments(shorter).picture.equals(segments(jpeg()).picture)).toBe(true);
+
+  const full = camera(65_150), file = written(jpeg({ exif: full }), long), after = readExif(exifOf(file));
+  expect(exifOf(file).length).toBe(full.length);
+  expect(after.exif.get(0x927c)).toEqual(readExif(full).exif.get(0x927c));
+  expect(readFileMetadata(file)).toMatchObject({ title: long.title, comment: long.comment, keywords: details.keywords, camera: { make: 'Vymyslená' } });
+});
+
+test('camera data that goes on in the next segment is not torn apart', () => {
+  const block = camera(65_150), more = segment(0xe1, 'Exif\0\0', 'pokračovanie');
+  const { found } = segments(written(jpegWith(segment(0xe1, 'Exif\0\0', block), more)));
+  expect(found.slice(0, 2).map(({ body }) => body.length)).toEqual([block.length + 6, 18]);
+  expect(xmpOf(written(jpegWith(segment(0xe1, 'Exif\0\0', block), more)))).toContain('Vzorov?');
+});
+
+test('XMP that is too long: the comment is shortened, then the imported texts; other properties stay', () => {
+  const size = file => segments(file).found.find(({ body }) => body.toString('latin1', 0, XMP.length) === XMP).body.length;
+  const property = filler => xmp(`<x:other xmlns:x="urn:x">${'y'.repeat(filler)}</x:other>${xmpList('dc:subject', 'Bag', 'Osoba: Iný')}`);
+  const big = { ...details, comment: 'č'.repeat(8000), imported: { title: 'Názov', comment: 'š'.repeat(8000), keywords: Array.from({ length: 500 }, (_, index) => `kľúčové slovo ${index}`) } };
+  const one = written(jpeg({ xmp: property(15_000) }), big), text = readXmp(xmpOf(one));
+  expect(size(one)).toBeGreaterThan(65_500); expect(size(one)).toBeLessThanOrEqual(65_533);
+  expect(text.get('dc:description')[0]).toMatch(/^č{501,7999}…$/);
+  expect(text.get('ftb:ImportedComment')).toEqual([big.imported.comment]);
+  expect(text.get('x:other')[0]).toHaveLength(15_000);
+  const two = readXmp(xmpOf(written(jpeg({ xmp: property(45_000) }), big)));
+  expect(two.get('dc:description')[0]).toHaveLength(501);
+  expect(two.get('ftb:ImportedKeywords').at(-1)).toBe('…');
+  expect(two.get('dc:subject')).toEqual(details.keywords);
+  const three = readXmp(xmpOf(written(jpeg({ xmp: property(65_000) }), big)));
+  expect(three.get('x:other')[0]).toHaveLength(65_000);
+  expect(three.has('dc:subject')).toBe(false); // no room, but the removed person is gone
+});
+
+test('XMP: other prefixes, attributes, a mark at the start, several descriptions', () => {
+  const packet = `\uFEFF<?xpacket begin="" id="x"?><!-- c --><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://purl.org/dc/elements/1.1/">
+    <r:Description r:about='uuid:1' xmlns:p="http://ns.adobe.com/photoshop/1.0/" p:City="Vzorov" p:DateCreated="2020-01-01" p:Credit='A &amp; "B"'><d:subject><r:Bag><r:li>Osoba: Iný</r:li></r:Bag></d:subject><d:rights>Práva</d:rights></r:Description>
+    <r:Description r:about='uuid:1' xmlns:m="http://ns.microsoft.com/photo/1.2/"><m:RegionInfo r:parseType="Resource"><m:Regions/></m:RegionInfo></r:Description></r:RDF>${' '.repeat(2000)}<?xpacket end="w"?>`;
+  const merged = mergeXmp(packet, details), read = readXmp(merged);
+  expect(merged).not.toMatch(/Iný|RegionInfo|2020/);
+  expect(merged.match(/Description /g)).toHaveLength(2);
+  expect(merged.match(/about='uuid:1'/g)).toHaveLength(2);
+  expect(Object.fromEntries(['photoshop:City', 'photoshop:Credit', 'dc:rights', 'photoshop:DateCreated', 'dc:subject'].map(name => [name, read.get(name)]))).toEqual({
+    'photoshop:City': ['Vzorov'], 'photoshop:Credit': ['A & "B"'], 'dc:rights': ['Práva'], 'photoshop:DateCreated': ['1989-03-05T14:30:10'], 'dc:subject': details.keywords });
+  expect(mergeXmp(merged, details)).toBe(merged);
+  expect(merged).not.toContain('      ');
+});
+
+const RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"';
+for (const [what, packet] of Object.entries({
+  'cut off': xmp('<dc:rights>A</dc:rights>').toString().slice(0, -60), 'a tag not closed': xmp('<dc:rights>A').toString(), 'a lonely &': xmp('<dc:rights>A & B</dc:rights>').toString(), 'an unknown prefix': xmp('<neznama:a>A</neznama:a>').toString(),
+  'a control character': xmp('<dc:rights>A\x01</dc:rights>').toString(), 'a forbidden number': xmp('<dc:rights>&#1;</dc:rights>').toString(), 'an attribute twice': xmp('', 'dc:a="1" dc:a="2"').toString(), 'no RDF': '<a/>', 'empty RDF': `<rdf:RDF ${RDF}/>`, 'no XML': 'nonsense', empty: '',
+})) test(`a damaged packet is replaced by a fresh one: ${what}`, () => { expect(mergeXmp(packet, details)).toBe(mergeXmp(null, details)); });
+
+test('letters that XML forbids are left out', () => {
+  const merged = mergeXmp(null, { ...none, title: 'A\0B\x0b\uD800C\uFFFE\u{1F33E}' });
+  expect(readXmp(merged).get('dc:title')).toEqual(['ABC\u{1F33E}']);
+  expect(readFileMetadata(written(jpeg(), { ...none, title: 'A\0B\x0b\uD800C' })).title).toBe('ABC');
+});
+
+test('an XMP that goes on in further segments is still named', () => {
+  const guid = '0123456789ABCDEF0123456789ABCDEF', more = segment(0xe1, 'http://ns.adobe.com/xmp/extension/\0', guid, '\0\0\0\x05\0\0\0\0', '<a/>\n');
+  for (const packet of [xmp('', `xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="${guid}"`), 'damaged']) {
+    const file = written(jpegWith(segment(0xe1, XMP, packet), more));
+    expect(xmpOf(file)).toContain(`xmpNote:HasExtendedXMP="${guid}"`);
+    expect(file.includes(more)).toBe(true);
+    expect(readFileMetadata(file).title).toBe(details.title);
+  }
+});
+
+test('XMP says people, place, date, the imported texts and the use of AI', () => {
+  const properties = given => Object.fromEntries(['Iptc4xmpExt:PersonInImage', 'Iptc4xmpCore:Location', 'photoshop:DateCreated', 'ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords', 'Iptc4xmpExt:DigitalSourceType'].flatMap(name => { const value = readXmp(mergeXmp(null, given)).get(name); return value ? [[name.split(':')[1], value]] : []; }));
+  expect(properties({ ...details, enhanced: true })).toEqual({ PersonInImage: details.people, Location: ['Vzorov?'], DateCreated: ['1989-03-05T14:30:10'], ImportedTitle: ['Stará'], ImportedComment: ['Starý & <popis>'], ImportedKeywords: ['voz', 'pole'],
+    DigitalSourceType: ['http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia'] });
+  for (const date of ['1989', '1989-03']) expect(properties({ ...none, date })).toEqual({ DateCreated: [date] });
+  expect(properties({ ...none, date: '1989-03-05', taken: '1989:03:05 00:00:00' })).toEqual({ DateCreated: ['1989-03-05'] });
+});
+
+const areas = file => [...file.toString('utf8').matchAll(/stArea:x="(.*?)" stArea:y="(.*?)" stArea:w="(.*?)" stArea:h="(.*?)" stArea:unit="normalized"\/><mwg-rs:Name>(.*?)</g)].map(([, x, y, w, h, name]) => [name, ...[x, y, w, h].map(Number)]);
+test('faces are given for the stored picture; without a size they get 8 % of the shorter side', () => {
+  const file = written(jpeg({ width: 100, height: 50 }));
+  expect(areas(file)).toEqual([['Ján Vzor', 0.25, 0.5, 0.1, 0.2], ['Eva Vzorová?', 0.75, 0.25, 0.04, 0.08]]);
+  expect(file.toString('utf8')).toContain('stDim:w="100" stDim:h="50" stDim:unit="pixel"');
+  for (const [orientation, x, y, w, h] of [[2, 0.7, 0.4, 0.1, 0.2], [3, 0.7, 0.6, 0.1, 0.2], [4, 0.3, 0.6, 0.1, 0.2], [5, 0.4, 0.3, 0.2, 0.1], [6, 0.4, 0.7, 0.2, 0.1], [7, 0.6, 0.7, 0.2, 0.1], [8, 0.6, 0.3, 0.2, 0.1]])
+    expect(areas(written(jpeg({ exif: tiff({ main: { 0x0112: short(orientation) } }) }), { ...none, faces: [{ name: 'Eva', x: 0.3, y: 0.4, width: 0.1, height: 0.2 }] }))).toEqual([['Eva', x, y, w, h]]);
+  expect(areas(written(jpeg(), { ...none, faces: [{ name: 'Eva', x: 0, y: 0.5, width: 0.2, height: 0.2 }] }))).toEqual([['Eva', 0.05, 0.5, 0.1, 0.2]]);
+});
+
+test('PNG: right checksums, the picture stays, its own old texts go', () => {
+  const text = Buffer.from('tEXtTitle\0Stary', 'latin1'), chunk = Buffer.alloc(text.length + 8), plain = png({ perMetre: 5000 });
+  chunk.writeUInt32BE(text.length - 4); text.copy(chunk, 4); chunk.writeUInt32BE(crc32(text), text.length + 4);
+  const file = written(Buffer.concat([plain.subarray(0, 33), chunk, plain.subarray(33)])), chunks = chunksOf(file);
+  expect(chunks.map(bytes => bytes.toString('latin1', 4, 8))).toEqual(['IHDR', 'eXIf', 'iTXt', 'pHYs', 'IDAT', 'IEND']);
+  for (const bytes of chunks) expect(bytes.readUInt32BE(bytes.length - 4)).toBe(crc32(bytes.subarray(4, -4)));
+  expect(Buffer.concat(chunks.slice(3)).equals(plain.subarray(33))).toBe(true);
+});
+
+test('WebP: a simple file becomes an extended one with size and transparency; an animation stays one', () => {
+  const file = (...parts) => { const body = Buffer.concat([Buffer.from('WEBP'), ...parts.flatMap(([type, bytes]) => { const size = Buffer.alloc(4); size.writeUInt32LE(bytes.length); return [Buffer.from(type), size, bytes, Buffer.alloc(bytes.length % 2)]; })]), size = Buffer.alloc(4); size.writeUInt32LE(body.length); return Buffer.concat([Buffer.from('RIFF'), size, body]); };
+  const lossless = alpha => { const bytes = Buffer.alloc(21); bytes[0] = 0x2f; bytes.writeUInt32LE((299 | 199 << 14 | alpha << 28) >>> 0, 1); return bytes; };
+  const lossy = Buffer.concat([Buffer.from([0, 0, 0, 0x9d, 1, 0x2a, 44, 1, 200, 0]), Buffer.alloc(9)]), animated = Buffer.concat([Buffer.from([0x02, 0, 0, 0, 43, 1, 0, 199, 0, 0])]);
+  for (const [parts, flags] of [[[['VP8L', lossless(1)]], 0x1c], [[['VP8L', lossless(0)]], 0x0c], [[['VP8 ', lossy]], 0x0c], [[['VP8X', animated], ['ANIM', Buffer.alloc(6)], ['ANMF', Buffer.alloc(33)]], 0x0e]]) {
+    const result = written(file(...parts)), found = partsOf(result);
+    expect(result.readUInt32LE(4)).toBe(result.length - 8);
+    expect(found.map(([type]) => type)).toEqual(['VP8X', ...parts.map(([type]) => type).filter(type => type !== 'VP8X'), 'EXIF', 'XMP ']);
+    expect([...found[0][1]]).toEqual([flags, 0, 0, 0, 43, 1, 0, 199, 0, 0]);
+    for (const [type, bytes] of parts) if (type !== 'VP8X') expect(found.find(([name]) => name === type)[1].equals(bytes)).toBe(true);
+  }
+});
+
+test('other formats and files that are cut off give null, wherever the cut is', () => {
+  for (const file of [Buffer.from('GIF89a\x01\0\x01\0'), tiff({ main: { 0x0100: long(5) } }), Buffer.alloc(0), Buffer.from('RIFF')]) expect(writeMetadata(file, details)).toBeNull();
+  for (const make of Object.values(FORMATS)) {
+    const file = make({ exif: tiff({ main: { 0x010f: ascii('A') } }), xmp: xmp('<dc:title>A</dc:title>') });
+    for (let length = 0; length < file.length; length++) expect(writeMetadata(file.subarray(0, length), details), `${length}`).toBeNull();
+  }
+});
+
+test('damaged details of the picture do not stop it', () => {
+  for (const make of Object.values(FORMATS)) {
+    const exif = tiff({ main: { 0x010f: ascii('Vymyslená'), 0x9c9b: windowsText('Starý') }, exif: { 0x9003: ascii('2020:01:01 10:00:00') }, gps: { 1: ascii('N') } });
+    for (let at = 0; at < exif.length; at++) {
+      const damaged = Buffer.from(exif); damaged[at] = 0xff;
+      expect(readFileMetadata(written(make({ exif: damaged }))), `${at}`).toMatchObject({ title: details.title, comment: details.comment, keywords: details.keywords });
+    }
+  }
+});
+
+for (const [name, make] of Object.entries(FORMATS)) test(`${name}: uploaded again, it says the same`, () => {
+  const file = toFileDetails(readFileMetadata(written(make())), 'a.jpg'), parts = keywordParts(file.keywords);
+  expect(file).toMatchObject({ printSize: '9 × 13 cm', originalScan: 'img100', comment: details.comment, camera: details.camera, gps: details.gps });
+  expect(parts).toMatchObject({ place: 'Vzorov?', people: ['Ján Vzor', 'Eva Vzorová?'], estimated: true, photoId: 'p1', other: ['leto & <zima>'] });
+  expect(suggestionsFromFile(file)).toMatchObject({ dateOfPhoto: '1989-03-05', location: 'Vzorov', unconfirmed: { date: true, location: true } });
+});
+
+test('the browser shows all three with the same pixels, and its XML parser reads the packets', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async ({ details, packets }) => {
+    const { writeMetadata } = await import('/utils/writeMetadata.ts');
+    const canvas = document.createElement('canvas'); canvas.width = 37; canvas.height = 21;
+    const context = canvas.getContext('2d'); context.fillStyle = 'rgba(200, 30, 60, 0.5)'; context.fillRect(3, 4, 20, 9);
+    const pixels = async bytes => { const picture = await createImageBitmap(new Blob([bytes])), shown = new OffscreenCanvas(picture.width, picture.height).getContext('2d'); shown.drawImage(picture, 0, 0); return [picture.width, ...shown.getImageData(0, 0, picture.width, picture.height).data].join(); };
+    const same = [];
+    for (const [type, quality] of [['image/jpeg', 0.9], ['image/png'], ['image/webp', 0.8], ['image/webp', 1]]) {
+      const before = new Uint8Array(await (await new Promise(done => canvas.toBlob(done, type, quality))).arrayBuffer()), after = writeMetadata(before, details);
+      same.push(after.length > before.length && await pixels(before) === await pixels(after));
+    }
+    return { same, errors: packets.map(packet => new DOMParser().parseFromString(packet, 'text/xml').querySelector('parsererror')?.textContent ?? '') };
+  }, { details, packets: [mergeXmp(null, details, { width: 6, height: 4, orientation: 1 }), mergeXmp(xmp('<dc:rights>A</dc:rights>', 'xmp:Rating="5"').toString(), details), xmpOf(written(jpeg()))] });
+  expect(results).toEqual({ same: [true, true, true, true], errors: ['', '', ''] });
+});

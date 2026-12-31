@@ -1,0 +1,145 @@
+import type { DownloadDetails } from './downloadDetails';
+import { cleanText, isClaudesMark } from './writeExif';
+
+/** The stored picture, before its EXIF orientation is applied. */
+export interface StoredPixels { width: number; height: number; orientation: number }
+
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', XML = 'http://www.w3.org/XML/1998/namespace';
+const NAMESPACES = {
+  dc: 'http://purl.org/dc/elements/1.1/', xmp: 'http://ns.adobe.com/xap/1.0/', photoshop: 'http://ns.adobe.com/photoshop/1.0/', exif: 'http://ns.adobe.com/exif/1.0/', tiff: 'http://ns.adobe.com/tiff/1.0/',
+  Iptc4xmpCore: 'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', Iptc4xmpExt: 'http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ftb: 'urn:family-time-box:1.0:',
+  'mwg-rs': 'http://www.metadataworkinggroup.com/schemas/regions/', stDim: 'http://ns.adobe.com/xap/1.0/sType/Dimensions#', stArea: 'http://ns.adobe.com/xmp/sType/Area#',
+  'mwg-kw': 'http://www.metadataworkinggroup.com/schemas/keywords/', MP: 'http://ns.microsoft.com/photo/1.2/', MicrosoftPhoto: 'http://ns.microsoft.com/photo/1.0/', lr: 'http://ns.adobe.com/lightroom/1.0/',
+  digiKam: 'http://www.digikam.org/ns/1.0/', mediapro: 'http://ns.iview-multimedia.com/mediapro/1.0/',
+};
+/** Where programs keep a title, comment, keywords, place, people and faces. Old values must not contradict the app. */
+const REPLACED = ['dc:title', 'dc:description', 'dc:subject', 'exif:UserComment', 'tiff:ImageDescription', 'Iptc4xmpCore:Location', 'Iptc4xmpExt:PersonInImage', 'mwg-rs:Regions', 'MP:RegionInfo',
+  'lr:hierarchicalSubject', 'mwg-kw:Keywords', 'digiKam:TagsList', 'MicrosoftPhoto:LastKeywordXMP', 'MicrosoftPhoto:LastKeywordIPTC', 'mediapro:People'];
+/** 'dc:title' as '{http://purl.org/dc/elements/1.1/}title': packets may use other prefixes. */
+const fullName = (name: string) => { const [prefix, local] = name.split(':'); return `{${NAMESPACES[prefix as keyof typeof NAMESPACES]}}${local}`; };
+
+interface Part { name: string; start: number; end: number; value: string }
+interface Element extends Part { contentEnd: number; attributes: Part[]; children: Element[] }
+
+const START = /<([^\s/>=<"'&]+)((?:\s+[^\s=<>"'/&]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y, END = /<\/([^\s/>=<"'&]+)\s*>/y;
+const FORBIDDEN = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+const NAME = /^(?:[\p{L}_][\p{L}\p{N}_.·-]*:)?[\p{L}_][\p{L}\p{N}_.·-]*$/u;
+const isText = (text: string) => !text.includes(']]>') && [...text.matchAll(/&(?:amp;|lt;|gt;|quot;|apos;|#(\d{1,7});|#x([\da-fA-F]{1,6});)?/g)].every(([whole, decimal, hex]) => {
+  const code = decimal ? Number(decimal) : hex ? parseInt(hex, 16) : undefined;
+  return whole !== '&' && (code === undefined || code <= 0x10ffff && !FORBIDDEN.test(String.fromCodePoint(code)));
+});
+
+/** The root element with the places of all parts, or null when anything is wrong: a program would refuse the packet. */
+const parse = (xml: string): Element | null => {
+  if (FORBIDDEN.test(xml)) return null;
+  const open: { element: Element; tag: string; prefixes: Map<string, string> }[] = [];
+  let root: Element | null = null;
+  for (let at = 0; at < xml.length;) {
+    const parent = open.at(-1), next = xml.indexOf('<', at), text = xml.slice(at, next < 0 ? undefined : next);
+    if (parent ? !isText(text) : text.trim()) return null;
+    if (next < 0) break;
+    at = next;
+    const special = [['<!--', '-->'], ['<![CDATA[', ']]>'], ['<?', '?>']].find(([start]) => xml.startsWith(start, at));
+    if (special) {
+      const [start, stop] = special, end = xml.indexOf(stop, at + start.length);
+      if (end < 0 || start === '<!--' && /--|-$/.test(xml.slice(at + 4, end)) || start === '<![CDATA[' && !parent) return null;
+      at = end + stop.length;
+      continue;
+    }
+    END.lastIndex = START.lastIndex = at;
+    const closing = END.exec(xml);
+    if (closing) {
+      if (parent?.tag !== closing[1]) return null;
+      parent.element.contentEnd = at;
+      parent.element.end = at += closing[0].length;
+      parent.element.value = xml.slice(parent.element.start, at);
+      open.pop();
+      continue;
+    }
+    const found = START.exec(xml);
+    if (!found || !parent && root) return null;
+    const [whole, tag, list, empty] = found, prefixes = new Map(parent?.prefixes ?? [['xml', XML]]), attributes: Part[] = [];
+    const raw = [...list.matchAll(/([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g)];
+    for (const [, name, value] of raw) if (name === 'xmlns' || name.startsWith('xmlns:')) prefixes.set(name.slice(6), value.slice(1, -1));
+    const resolved = (name: string, isAttribute = false) => {
+      const colon = name.indexOf(':'), prefix = name.slice(0, Math.max(0, colon));
+      if (!NAME.test(name) || prefix && prefix !== 'xmlns' && !prefixes.get(prefix)) return undefined;
+      return prefix === 'xmlns' || name === 'xmlns' ? name : `{${isAttribute && !prefix ? '' : prefixes.get(prefix) ?? ''}}${name.slice(colon + 1)}`;
+    };
+    for (const attribute of raw) {
+      const name = resolved(attribute[1], true), start = at + 1 + tag.length + attribute.index;
+      if (!name || !isText(attribute[2]) || attributes.some(other => other.name === name)) return null;
+      attributes.push({ name, start, end: start + attribute[0].length, value: attribute[2] });
+    }
+    const name = resolved(tag);
+    if (!name || name === tag) return null;
+    const element: Element = { name, start: at, end: at + whole.length, contentEnd: -1, value: whole, attributes, children: [] };
+    if (parent) parent.element.children.push(element); else root = element;
+    at = element.end;
+    if (!empty) open.push({ element, tag, prefixes });
+  }
+  return open.length ? null : root;
+};
+
+const escaped = (text: string) => cleanText(text).replace(/[&<>"\r]/g, letter => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[letter] ?? '&#xD;');
+const property = (name: string, text = '') => cleanText(text) ? `<${name}>${escaped(text)}</${name}>` : '';
+const list = (name: string, kind: 'Bag' | 'Seq', texts: string[] = []) => {
+  const items = texts.map(escaped).filter(Boolean);
+  return items.length ? `<${name}><rdf:${kind}>${items.map(item => `<rdf:li>${item}</rdf:li>`).join('')}</rdf:${kind}></${name}>` : '';
+};
+const inLanguages = (name: string, text = '') => cleanText(text) ? `<${name}><rdf:Alt><rdf:li xml:lang="x-default">${escaped(text)}</rdf:li></rdf:Alt></${name}>` : '';
+
+/** From the picture as it is seen to the stored one, by EXIF orientation. */
+const STORED: Record<number, (x: number, y: number) => [number, number]> = {
+  2: (x, y) => [1 - x, y], 3: (x, y) => [1 - x, 1 - y], 4: (x, y) => [x, 1 - y], 5: (x, y) => [y, x], 6: (x, y) => [y, 1 - x], 7: (x, y) => [1 - y, 1 - x], 8: (x, y) => [1 - y, x],
+};
+const NOT_DETECTED = 0.08; // of the shorter side: the size of a face that only has a middle
+const faceAreas = (faces: DownloadDetails['faces'], { width, height, orientation }: StoredPixels) => {
+  const areas = faces.filter(({ name }) => cleanText(name)).map(face => {
+    const [x, y] = STORED[orientation]?.(face.x, face.y) ?? [face.x, face.y], turned = orientation > 4 && orientation < 9, side = NOT_DETECTED * Math.min(width, height);
+    const [w, h] = face.width && face.height ? turned ? [face.height, face.width] : [face.width, face.height] : [side / width, side / height];
+    // What lies over the edge is cut.
+    const span = (middle: number, size: number) => { const from = Math.max(0, middle - size / 2), to = Math.min(1, middle + size / 2); return [(from + to) / 2, to - from].map(value => String(Number(value.toFixed(6)))); };
+    const [[left, across], [top, down]] = [span(x, w), span(y, h)];
+    return `<rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="${left}" stArea:y="${top}" stArea:w="${across}" stArea:h="${down}" stArea:unit="normalized"/>${property('mwg-rs:Name', face.name)}<mwg-rs:Type>Face</mwg-rs:Type></rdf:li>`;
+  });
+  return areas.length ? `<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions stDim:w="${width}" stDim:h="${height}" stDim:unit="pixel"/><mwg-rs:RegionList><rdf:Bag>${areas.join('')}</rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>` : '';
+};
+
+const FRESH = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF></x:xmpmeta>`;
+
+/**
+ * The packet with these details in a description of its own; everything the app does not manage stays as it is written.
+ * A damaged packet is replaced. The areas of faces need the size of the picture.
+ */
+export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels?: StoredPixels): string => {
+  const { title, comment, keywords, author, place, people, date, imported, enhanced, faces } = details;
+  const [day, time] = details.taken?.split(' ') ?? [], whole = day?.replace(/:/g, '-'), created = whole && time !== '00:00:00' ? `${whole}T${time}` : date ?? whole;
+  const read = (xml: string) => { const root = parse(xml), rdf = root?.name === `{${RDF}}RDF` ? root : root?.children.find(({ name }) => name === `{${RDF}}RDF`); return root && rdf && rdf.contentEnd >= 0 ? { xml, root, rdf } : undefined; };
+  const { xml, root, rdf } = (packet && read(packet)) || read(FRESH)!;
+
+  const replaced = new Set([...REPLACED, ...cleanText(author) ? ['dc:creator', 'tiff:Artist'] : [], ...created ? ['photoshop:DateCreated'] : [],
+    ...enhanced ? ['Iptc4xmpExt:DigitalSourceType'] : [], ...imported ? ['ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords'] : []].map(fullName));
+  const texts = (part: Part) => part.value.replace(/<[^>]*>/g, '').replace(/^["']/, '').trim();
+  const goes = (part: Part) => replaced.has(part.name)
+    || [fullName('xmp:CreatorTool'), fullName('tiff:Software')].includes(part.name) && isClaudesMark(texts(part))
+    || part.name === fullName('exif:DateTimeOriginal') && Boolean(created) && !texts(part).startsWith(created!.slice(0, 10));
+  const isProperty = ({ name }: Part) => !/^xmlns(:|$)/.test(name) && !name.startsWith(`{${RDF}}`) && !name.startsWith(`{${XML}}`) && name !== '{}about';
+  const descriptions = rdf.children.filter(({ name }) => name === `{${RDF}}Description`), about = descriptions.flatMap(({ attributes }) => attributes).find(({ name }) => name === `{${RDF}}about` || name === '{}about')?.value ?? '""';
+  const removed = descriptions.flatMap((description): Part[] => {
+    const parts = [...description.attributes.filter(isProperty), ...description.children], old = parts.filter(goes);
+    return old.length === parts.length ? [description] : old;
+  });
+
+  const taken = [
+    inLanguages('dc:title', title), inLanguages('dc:description', comment), list('dc:subject', 'Bag', keywords), list('dc:creator', 'Seq', author?.split(';')),
+    property('photoshop:DateCreated', created), list('Iptc4xmpExt:PersonInImage', 'Bag', people), property('Iptc4xmpCore:Location', place), pixels ? faceAreas(faces, pixels) : '',
+    enhanced ? property('Iptc4xmpExt:DigitalSourceType', 'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia') : '',
+    property('ftb:ImportedTitle', imported?.title), property('ftb:ImportedComment', imported?.comment), list('ftb:ImportedKeywords', 'Bag', imported?.keywords),
+  ].join('');
+  const prefixes = Object.entries(NAMESPACES).filter(([prefix]) => taken.includes(`${prefix}:`)).map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
+  let written = '', at = root.start;
+  for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
+  written += `${xml.slice(at, rdf.contentEnd)}${taken && `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${prefixes}>${taken}</rdf:Description>`}${xml.slice(rdf.contentEnd, root.end)}`;
+  return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
+};
