@@ -85,14 +85,24 @@ export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDet
 };
 
 /** What cameras and scanners write where people would describe the photo. */
-const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+export const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
+
+/** How the lines start that a download adds to the comment (downloadDetails.ts). */
+export const DATE_LABEL = 'Dátum:', BACK_LABEL = 'Na rube:', ORIGINAL_LABEL = 'Pôvodný komentár:', CLAUDES_LABEL = 'Komentár (doplnil Claude):';
+/** The date line of a comment that the app wrote. Years in the other lines are about something else. `rest`: the description, which stands before it. */
+const downloadedDate = ({ comment = '', keywords }: FileDetails): ReturnType<typeof parseCommentDate> => {
+  if (!keywordParts(keywords).photoId) return undefined;
+  const lines = comment.split(/\r?\n/), next = lines.findIndex(line => [BACK_LABEL, ORIGINAL_LABEL, CLAUDES_LABEL].some(label => line.startsWith(label)));
+  const own = lines.slice(0, next < 0 ? undefined : next), at = own.map(line => line.startsWith(DATE_LABEL)).lastIndexOf(true), found = at < 0 ? undefined : parseCommentDate(own[at].slice(DATE_LABEL.length));
+  return found?.rest === '' ? { ...found, rest: own.slice(0, at).join('\n').trim() } : undefined;
+};
 
 /** Only the comment's date is taken as said, and that of a title which is nothing else as a guess; the rest waits for somebody to confirm it. */
 export const suggestionsFromFile = (details: FileDetails): Pick<Photo, 'dateOfPhoto' | 'description'> & Partial<Pick<Photo, 'location' | 'unconfirmed' | 'aiMetadata'>> => {
   const { place = '', estimated } = keywordParts(details.keywords);
   const [title, comment] = [details.title, details.comment].map(text => text && !isDeviceText(text) ? text.trim() : '');
   // A scanner's own text may hold a year that is not the photo's, so there it has to be nothing but a date.
-  const found = parseCommentDate(comment), dated = details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined;
+  const own = downloadedDate(details), found = own ?? parseCommentDate(comment), dated = own || details.commentSource !== 'ImageDescription' || found?.rest === '' ? found : undefined;
   const inTitle = parseCommentDate(title), titleDate = !dated && inTitle?.rest === '' ? inTitle : undefined, cameraDate = dated || titleDate ? undefined : details.taken?.slice(0, 10);
   const titleSays = title && inTitle?.rest !== '' ? title : '';
   const description = titleSays || (dated ? dated.rest : comment), location = withoutMark(place);

@@ -4,15 +4,13 @@ import type { Language, Photo } from '../types';
 import { resolveFaceTag, type PeopleIndex, type PhotoPerson } from '../utils/personDirectory';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { FROM_FILE } from '../utils/fileSource';
+import { AI_FIELDS, isAiMetadata } from '../utils/aiMetadata';
+export { isAiMetadata };
 
-const FIELDS = ['dateOfPhoto', 'location', 'description'] as const;
-/** Also what the photo's own file says: both wait for a yes. */
-export const isAiMetadata = (photo: Photo, field: typeof FIELDS[number]) =>
-  Boolean(photo.aiMetadata?.[field]?.value && photo.aiMetadata[field]?.value === photo[field]);
 export const aiPersonTag = (photo: Photo, person: PhotoPerson, index: PeopleIndex) =>
   (photo.faceTags || []).find(tag => tag.aiSuggested && resolveFaceTag(tag, photo, index).key === person.key);
 export const isAiPerson = (photo: Photo, person: PhotoPerson, index: PeopleIndex) => Boolean(aiPersonTag(photo, person, index));
-const suggestionsOn = (photo: Photo) => [...FIELDS.filter(field => isAiMetadata(photo, field)).map(field => photo.aiMetadata![field]!), ...(photo.faceTags || []).filter(tag => tag.aiSuggested)];
+const suggestionsOn = (photo: Photo) => [...AI_FIELDS.filter(field => isAiMetadata(photo, field)).map(field => photo.aiMetadata![field]!), ...(photo.faceTags || []).filter(tag => tag.aiSuggested)];
 export const hasAiSuggestions = (photo: Photo) => suggestionsOn(photo).length > 0;
 /** For a mark that stands for all of them: the file only when nothing else suggested anything. */
 export const suggestedOnlyBy = (photo: Photo) => suggestionsOn(photo).every(({ suggestedBy }) => suggestedBy === FROM_FILE) ? FROM_FILE : undefined;
