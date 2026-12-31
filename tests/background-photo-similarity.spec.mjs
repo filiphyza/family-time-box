@@ -250,7 +250,8 @@ test('a photo that gets another scan is indexed again, for its new revision', as
   });
   page.once('dialog', dialog => dialog.accept());
   await editor.locator('input[type=file]').setInputFiles({ name: 'new-original.png', mimeType: 'image/png', buffer: Buffer.from(source.split(',')[1], 'base64') });
-  // Comparing the two scans waits for the photo that is being read.
+  // Comparing the two scans waits for the photo that is being read. Before it waits, the next photo would start, and be held as well.
+  await expect(editor.getByRole('status').filter({ hasText: 'Comparing the two scans' })).toBeVisible();
   await page.evaluate(() => window.similarityPending.shift()());
   await page.getByRole('button', { name: 'Keep the positions', exact: true }).click(); // it is another picture
   await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
