@@ -3,11 +3,13 @@ import { AuthError } from './firestoreSource';
 
 /** Most photos one call names. */
 export const MAX_PHOTOS = 50;
+/** No new photo is begun after so many milliseconds of a call: the hosted form ends it after 120 seconds, without an answer. */
+export const SAVING_TIME = 80_000;
 /** After so many photos in a row that could not be saved, the archive is out of reach. */
 const MOST_FAILURES = 3;
 
-/** The archive for one call: its photos, how to change them, and how to read them again. */
-export interface OpenArchive { photos: ArchivePhoto[]; writer: SuggestionWriter; reread: () => Promise<ArchivePhoto[]> }
+/** The archive for one call: its photos, how to change them, how to read them again, and whether the call has taken so long that it has to end. */
+export interface OpenArchive { photos: ArchivePhoto[]; writer: SuggestionWriter; reread: () => Promise<ArchivePhoto[]>; timeUp: () => boolean }
 export interface PhotoResult { photoId: string; done: boolean; reason?: string }
 type Plan = (photo: ArchivePhoto) => FieldPatch | null;
 /** refused: by the plan. gone: not in the archive any more. failed: not saved; or `unsure`: it was sent, but no answer came. */
@@ -21,7 +23,7 @@ export class PhotoSaver {
   private stopped = false;
   /** Something was changed, not only found as it should be. */
   written = false;
-  constructor(private readonly writer: SuggestionWriter) {}
+  constructor(private readonly archive: Pick<OpenArchive, 'writer' | 'timeUp'>) {}
 
   get results() { return [...this.lines].map(([photoId, { outcome, reason }]): PhotoResult => ({ photoId, done: outcome === 'done', ...(reason ? { reason } : {}) })); }
   /** The same change again can still succeed. */
@@ -34,12 +36,17 @@ export class PhotoSaver {
   /** Not tried now; the same call again does it. */
   postpone(photoId: string, plan: Plan, reason: string) { this.lines.set(photoId, { outcome: 'failed', plan, reason: `Not tried, because ${reason}.` }); }
 
-  /** The photo after the change; undefined when it was not made. */
-  async save(photoId: string, plan: Plan): Promise<ArchivePhoto | undefined> {
+  /** The photo after the change; undefined when it was not made. `known`: the photo as this call has read it. */
+  async save(photoId: string, plan: Plan, known?: ArchivePhoto): Promise<ArchivePhoto | undefined> {
     if (this.stopped) { this.postpone(photoId, plan, 'the photos before it could not be saved'); return undefined; }
+    if (this.archive.timeUp()) {
+      // What needs no save takes no time. One photo is always saved, so that the same call again gets further, however long reading takes.
+      try { if (known && !plan(known)) { this.done(photoId); return known; } } catch (error) { this.refuse(photoId, (error as Error).message); return undefined; }
+      if (this.written) { this.postpone(photoId, plan, 'the time for this call was over'); return undefined; }
+    }
     let refused = false, sent = false;
     try {
-      const { before, patch } = await this.writer.updatePhoto(photoId, photo => {
+      const { before, patch } = await this.archive.writer.updatePhoto(photoId, photo => {
         refused = false; // The plan runs again when the photo changed meanwhile, or when no answer came to a save that went through.
         try { const change = plan(photo); if (change) sent = true; return change; } catch (error) { refused = true; throw error; }
       });
@@ -79,11 +86,11 @@ export class PhotoSaver {
 }
 
 /** One change for each photo. The same call again finishes what was interrupted, because a plan gives null for what is done. */
-export const saveEach = async ({ photos, writer, reread }: OpenArchive, plans: Map<string, Plan>, savedNote: string): Promise<{ saved: boolean | 'unknown'; results: PhotoResult[]; note?: string }> => {
-  const saver = new PhotoSaver(writer), known = new Set(photos.map(({ id }) => id));
-  for (const [id, plan] of plans) if (known.has(id)) await saver.save(id, plan); else saver.refuse(id, 'No photo with this id.');
+export const saveEach = async (archive: OpenArchive, plans: Map<string, Plan>, savedNote: string): Promise<{ saved: boolean | 'unknown'; results: PhotoResult[]; note?: string }> => {
+  const saver = new PhotoSaver(archive), known = new Map(archive.photos.map(photo => [photo.id, photo]));
+  for (const [id, plan] of plans) if (known.has(id)) await saver.save(id, plan, known.get(id)); else saver.refuse(id, 'No photo with this id.');
   // When no answer came to a save, the archive says whether it went through. If it cannot be read either, that stays unknown.
-  const now = saver.unsure ? await reread().catch(() => undefined) : undefined;
+  const now = saver.unsure ? await archive.reread().catch(() => undefined) : undefined;
   if (now) saver.recheck(new Map(now.map(photo => [photo.id, photo])));
   const note = [
     saver.incomplete ? 'Not everything is saved. To finish it, send the same call again: what is done already stays as it is.' : '',

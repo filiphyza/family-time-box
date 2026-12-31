@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CachedArchive, PhotoGone, type ArchivePhoto, type ArchiveSource } from '../src/archive';
 import { findSeries, planEditSeries, planPutInSeries } from '../src/series';
+import { SAVING_TIME } from '../src/photoSaver';
 import { createServer } from '../src/tools';
 import { emptyFamilyTree } from '../../utils/familyTree';
 
@@ -19,6 +20,8 @@ let after: (id: string, attempt: number) => void;
 /** The transaction runs again although its first run was saved, as the Admin SDK does when it hears nothing. */
 let twice: boolean;
 let reading: () => void;
+/** The time as the connector sees it. */
+let clock = 0;
 let call: (name: string, args?: Record<string, unknown>) => Promise<any>;
 
 const connect = async (readOnly = false) => {
@@ -44,7 +47,7 @@ const connect = async (readOnly = false) => {
     } }),
   };
   const archive = new CachedArchive(source), [near, far] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'test', version: '0' });
-  await Promise.all([createServer(async () => archive, { localFileUploads: false }).connect(far), client.connect(near)]);
+  await Promise.all([createServer(async () => archive, { localFileUploads: false, now: () => clock }).connect(far), client.connect(near)]);
   return async (name: string, args: Record<string, unknown> = {}) => {
     const { isError, content } = await client.callTool({ name, arguments: args }) as any;
     return isError ? { error: content[0].text as string } : JSON.parse(content[0].text);
@@ -337,35 +340,37 @@ describe('update_series', () => {
   });
 });
 
+type Call = [name: string, args: Record<string, any>];
+const cases: [string, Call][] = [
+  ['create with one photo', ['create_series', { name: 'Vianoce', photoIds: ['x'] }]],
+  ['create with a cover and a move', ['create_series', { name: 'Vianoce', photoIds: ['x', 'w', 'y'], coverPhotoId: 'y', move: true }]],
+  ['add', ['update_series', { series: 's1', addPhotoIds: ['x', 'y'] }]],
+  ['remove', ['update_series', { series: 's1', removePhotoIds: ['a', 'b'] }]],
+  ['remove the only photo', ['update_series', { series: 's2', removePhotoIds: ['w'] }]],
+  ['only the cover', ['update_series', { series: 's1', coverPhotoId: 'a' }]],
+  ['add as the cover', ['update_series', { series: 's1', addPhotoIds: ['x'], coverPhotoId: 'x' }]],
+  ['rename', ['update_series', { series: TRIP.name, name: 'Leto' }]],
+  ['rename, add, remove and cover', ['update_series', { series: TRIP.name, name: 'Leto', addPhotoIds: ['x'], removePhotoIds: ['a'], coverPhotoId: 'x' }]],
+  ['replace all', ['update_series', { series: 's2', name: 'Sobáš', addPhotoIds: ['x'], removePhotoIds: ['w'] }]],
+  ['dissolve one', ['dissolve_series', { series: 's2' }]],
+  ['dissolve three', ['dissolve_series', { series: TRIP.name }]],
+];
+const state = () => [...stored.values()].map(({ id, series, notInSeries }) => [id, series?.name, Boolean(series?.cover), notInSeries]);
+/** What the note says to do, word for word; undefined when it says there is nothing more to do. */
+const nextCall = async ([name, args]: Call, { note = '' }: any): Promise<Call | undefined> => {
+  const same = /[Ss]end the same call again/.test(note), update = note.includes('call update_series'), dissolve = note.includes('call dissolve_series again');
+  if (!same && !update && !dissolve) return undefined;
+  const id = /series "([^"]+)"/.exec(note)?.[1];
+  if (note.includes('list_series')) {
+    const there = (await listed()).some((item: any) => item.id === id);
+    if (!there) return name === 'create_series' ? [name, args] : undefined;
+  }
+  if (update) return ['update_series', { series: id, addPhotoIds: JSON.parse(/addPhotoIds (\[.*?\])/.exec(note)?.[1] ?? '[]'), coverPhotoId: /coverPhotoId "([^"]+)"/.exec(note)?.[1], move: note.includes('move: true') || undefined }];
+  return [name, name === 'create_series' ? args : asTold(args, note)];
+};
+
 describe('when the answer about a save is lost', () => {
-  type Call = [name: string, args: Record<string, any>];
-  const cases: [string, Call][] = [
-    ['create with one photo', ['create_series', { name: 'Vianoce', photoIds: ['x'] }]],
-    ['create with a cover and a move', ['create_series', { name: 'Vianoce', photoIds: ['x', 'w', 'y'], coverPhotoId: 'y', move: true }]],
-    ['add', ['update_series', { series: 's1', addPhotoIds: ['x', 'y'] }]],
-    ['remove', ['update_series', { series: 's1', removePhotoIds: ['a', 'b'] }]],
-    ['remove the only photo', ['update_series', { series: 's2', removePhotoIds: ['w'] }]],
-    ['only the cover', ['update_series', { series: 's1', coverPhotoId: 'a' }]],
-    ['add as the cover', ['update_series', { series: 's1', addPhotoIds: ['x'], coverPhotoId: 'x' }]],
-    ['rename', ['update_series', { series: TRIP.name, name: 'Leto' }]],
-    ['rename, add, remove and cover', ['update_series', { series: TRIP.name, name: 'Leto', addPhotoIds: ['x'], removePhotoIds: ['a'], coverPhotoId: 'x' }]],
-    ['replace all', ['update_series', { series: 's2', name: 'Sobáš', addPhotoIds: ['x'], removePhotoIds: ['w'] }]],
-    ['dissolve one', ['dissolve_series', { series: 's2' }]],
-    ['dissolve three', ['dissolve_series', { series: TRIP.name }]],
-  ];
-  const state = () => [...stored.values()].map(({ id, series, notInSeries }) => [id, series?.name, Boolean(series?.cover), notInSeries]);
-  /** Does what the note says, word for word; undefined when it says there is nothing more to do. */
-  const follow = async ([name, args]: Call, { note = '' }: any): Promise<any> => {
-    const same = /[Ss]end the same call again/.test(note), update = note.includes('call update_series'), dissolve = note.includes('call dissolve_series again');
-    if (!same && !update && !dissolve) return undefined;
-    const id = /series "([^"]+)"/.exec(note)?.[1];
-    if (note.includes('list_series')) {
-      const there = (await listed()).some((item: any) => item.id === id);
-      if (!there) return name === 'create_series' ? call(name, args) : undefined;
-    }
-    if (update) return call('update_series', { series: id, addPhotoIds: JSON.parse(/addPhotoIds (\[.*?\])/.exec(note)?.[1] ?? '[]'), coverPhotoId: /coverPhotoId "([^"]+)"/.exec(note)?.[1], move: note.includes('move: true') || undefined });
-    return call(name, name === 'create_series' ? args : asTold(args, note));
-  };
+  const follow = async (wanted: Call, answer: any) => { const next = await nextCall(wanted, answer); return next && call(...next); };
   const reset = async () => { const fresh = new Map(start); stored = structuredClone(fresh); writes = []; before = after = reading = () => {}; twice = false; call = await connect(); };
   let start: typeof stored;
   beforeEach(() => { start = structuredClone(stored); });
@@ -381,6 +386,10 @@ describe('when the answer about a save is lost', () => {
     ['one answer, and the archive cannot be read at first', at => { let left = 0; after = (_id, attempt) => { if (attempt === at) { left = 1; offline(); } }; reading = () => { if (left-- > 0) offline(); }; }],
     ['the connection before a save, once', at => { before = (_id, attempt) => { if (attempt === at) offline(); }; }],
     ['no answer, but the plan runs twice', () => { twice = true; }],
+    ['no connection, but time', at => { after = (_id, attempt) => { if (attempt === at) clock += SAVING_TIME; }; }],
+    ['one answer, and time', at => { after = (_id, attempt) => { if (attempt === at) { clock += SAVING_TIME; offline(); } }; }],
+    ['one answer, and time while the archive is read again', at => { let lost = false; after = (_id, attempt) => { if (attempt === at) { lost = true; offline(); } }; reading = () => { if (lost) clock += SAVING_TIME; }; }],
+    ['one answer, and time, and the archive cannot be read again', at => { let lost = false; after = (_id, attempt) => { if (attempt === at) { lost = true; clock += SAVING_TIME; offline(); } }; reading = () => { if (lost) offline(); }; }],
   ];
   describe.each(kinds)('lost: %s', (_kind, disturb) => {
     it.each(cases)('%s', async (_case, wanted) => {
@@ -408,6 +417,67 @@ describe('when the answer about a save is lost', () => {
       const answer = await call('create_series', { name: 'Vianoce', photoIds: ['x'] });
       expect(answer.saved).toBe(failed && writes.length ? 'unknown' : writes.length > 0);
     });
+  });
+});
+
+describe('when the time of a call is over', () => {
+  const slow: [string, () => void][] = [
+    ['reading the archive', () => { reading = () => { clock += SAVING_TIME + 5_000; }; }],
+    ['every save', () => { after = () => { clock += SAVING_TIME; }; }],
+    ['every look at a photo', () => { before = () => { clock += SAVING_TIME / 2; }; }],
+    ['reading, and the first answer is lost', () => { reading = () => { clock += SAVING_TIME; answered = false; }; after = () => { if (!answered) { answered = true; offline(); } }; }],
+  ];
+  let answered = false;
+  const more: [string, Call][] = [...cases,
+    ['add many', ['update_series', { series: 's1', addPhotoIds: ['x', 'n0', 'n1', 'n2', 'n3', 'y'], removePhotoIds: ['a', 'c'], coverPhotoId: 'n2', name: 'Leto' }]],
+    ['rename many', ['update_series', { series: 's5', name: 'Zima' }]],
+  ];
+  beforeEach(() => {
+    for (let at = 0; at < 4; at++) { stored.set(`n${at}`, photo(`n${at}`, 20 + at)); stored.set(`m${at}`, photo(`m${at}`, 30 + at, { series: { id: 's5', name: 'Jeseň', ...(at === 2 ? { cover: true } : {}) } })); }
+  });
+  describe.each(slow)('slow: %s', (_kind, disturb) => {
+    it.each(more)('%s: every call goes on, and what is told finishes it', async (_case, wanted) => {
+      const start = structuredClone(stored);
+      await call(...wanted);
+      const goal = state(), most = writes.length;
+      stored = start; writes = [];
+      let next: Call | undefined = wanted, calls = 0;
+      while (next) {
+        expect(++calls).toBeLessThanOrEqual(most + 1);
+        disturb();
+        const wrote = writes.length, answer: any = await call(...next);
+        before = after = reading = () => {};
+        expect(answer.error).toBeUndefined();
+        for (const line of answer.results) if (!line.done) expect(line.reason).toMatch(/^Not tried, because/);
+        next = await nextCall(next, answer);
+        if (next) expect(writes.length).toBeGreaterThan(wrote);
+      }
+      expect(state()).toEqual(goal);
+      expect(calls).toBeGreaterThan(most > 2 ? 1 : 0);
+    });
+  });
+
+  it('starts no save any more after 80 seconds, but always makes one', async () => {
+    expect(SAVING_TIME).toBe(80_000);
+    before = () => { clock += 30_000; };
+    const photoIds = ['a', 'b', 'c', 'x', 'y', 'z'], mark = () => call('set_needs_rescan', { photoIds, needsRescan: true });
+    const first = await mark();
+    expect(done(first)).toEqual(['a', 'b', 'c']);
+    expect(first).toMatchObject({ saved: true, note: expect.stringContaining('send the same call again') });
+    expect(first.results[3]).toEqual({ photoId: 'x', done: false, reason: 'Not tried, because the time for this call was over.' });
+    reading = () => { clock += 100_000; };
+    for (const [count, photoId] of [[4, 'x'], [5, 'y'], [6, 'z']] as const) {
+      const next = await mark();
+      expect([done(next).length, writes.at(-1), next.saved]).toEqual([count, photoId, true]);
+    }
+    expect(await mark()).toMatchObject({ saved: false, note: expect.stringContaining('already as asked') });
+    expect(writes).toEqual(photoIds);
+  });
+
+  it('is not held up by photos that are refused, and leaves them to the user', async () => {
+    reading = () => { clock += 100_000; };
+    const { results } = await call('update_series', { series: 's1', addPhotoIds: ['w', 'x', 'y'] });
+    expect(results).toEqual([{ photoId: 'w', done: false, reason: expect.stringContaining('"Svadba"') }, { photoId: 'x', done: true }, { photoId: 'y', done: false, reason: expect.stringContaining('Not tried') }]);
   });
 });
 

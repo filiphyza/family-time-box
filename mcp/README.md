@@ -114,6 +114,8 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
   answer came to a save, the archive is read again to see; only if that fails too is `saved` "unknown". After an interruption `note` says
   how to finish the rest: the same call with the id of the series (its name may be another one by then), and after
   `create_series`, which is refused once the series exists, a call of `update_series`. When a repeated `dissolve_series` says "There is no series", it is done.
+- A call with many photos begins no new save after 80 seconds, reading the archive included, because the hosted connector ends a
+  request after 120 seconds without an answer. The rest has the line "Not tried", and the same call again goes on; every call saves at least one photo. This applies to `set_needs_rescan` and `suggest_photo_details` with `photos`, too.
 - When photos to be added could not be, the last photos of a series are not taken out in the same call, so it is not lost.
 
 ### Uploading

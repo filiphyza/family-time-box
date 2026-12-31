@@ -6,7 +6,7 @@ import { CachedArchive, imageReference, type ImageVariant } from './archive';
 import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
-import { MAX_PHOTOS, saveEach, type OpenArchive } from './photoSaver';
+import { MAX_PHOTOS, SAVING_TIME, saveEach, type OpenArchive } from './photoSaver';
 import { newPhotoRecord, prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
 import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries } from './series';
@@ -23,6 +23,8 @@ import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsPr
 export interface ToolOptions {
   /** upload_photos, create_document and add_document_pages read files from this computer's disk, so only the local server offers them. */
   localFileUploads?: boolean;
+  /** The clock, for tests. */
+  now?: () => number;
 }
 
 const VERSION = '2.6.0';
@@ -72,6 +74,7 @@ const addImage = async (content: ImageContent[], source: CachedArchive, label: s
 
 export const createServer = (archive: () => Promise<CachedArchive>, options: ToolOptions = { localFileUploads: true }) => {
   const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: instructions(Boolean(options.localFileUploads)) });
+  const clock = options.now ?? Date.now;
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
   const suggests = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
   const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
@@ -296,15 +299,16 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   };
   /** For changes of several photos: they are read fresh, also for the tools called next. */
   const savingPhotos = async (change: (archive: OpenArchive) => Promise<object>) => {
+    const start = clock(); // Reading the archive counts, too.
     try {
       const { source, writer } = await writerFor();
       const reread = () => { source.invalidate(); return source.loadPhotos(); };
-      try { return json(await change({ photos: await source.loadPhotos(), writer, reread })); }
+      try { return json(await change({ photos: await source.loadPhotos(), writer, reread, timeUp: () => clock() - start >= SAVING_TIME })); }
       finally { source.invalidate(); }
     } catch (error) { return failure(error); }
   };
   const onlyWhenAsked = 'Saves at once (no review), so only when the user asked for this change; then say what was saved.';
-  const lineForEach = '"results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything, or "unknown" when the connection was lost; "note" says how to finish what is not done.';
+  const lineForEach = '"results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything, or "unknown" when the connection was lost; "note" says how to finish what is not done, also when a call took too long and ended early.';
   const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
   const pendingNote = 'It now waits for the family to confirm or dismiss it in the app (reload the app to see it).';
   const detailsShape = {

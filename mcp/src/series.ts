@@ -65,20 +65,20 @@ const cleanName = (name: string) => {
 const byId = (photos: ArchivePhoto[]) => new Map(inAppOrder(photos).map(photo => [photo.id, photo]));
 
 /** The archive as this call finds and changes it. */
-const open = ({ photos, writer, reread }: OpenArchive) => {
-  const loaded = byId(photos), saver = new PhotoSaver(writer);
+const open = (source: OpenArchive) => {
+  const loaded = byId(source.photos), saver = new PhotoSaver(source);
   let now = new Map(loaded);
   const all = () => collectSeries([...now.values()] as Photo[]), before = all();
   const find = (id: string) => all().find(item => item.id === id);
   const save = async (id: string, plan: (photo: ArchivePhoto) => PhotoPatch | null) => {
-    const photo = await saver.save(id, stored => { now.set(id, stored); return plan(stored); });
+    const photo = await saver.save(id, stored => { now.set(id, stored); return plan(stored); }, now.get(id));
     if (photo) now.set(id, photo); else if (saver.is(id, 'gone')) now.delete(id);
     return Boolean(photo);
   };
   /** When no answer came to a save, the archive says whether it went through. If it cannot be read either, that stays unknown. */
   const settle = async () => {
     if (!saver.unsure) return;
-    try { now = byId(await reread()); } catch { return; }
+    try { now = byId(await source.reread()); } catch { return; }
     saver.recheck(now);
   };
   return {
