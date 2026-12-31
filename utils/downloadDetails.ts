@@ -1,9 +1,9 @@
 import type { FileDetails, Photo } from '../types';
 import { isAiMetadata } from './aiMetadata';
-import { BACK_LABEL, CLAUDES_LABEL, DATE_LABEL, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, ORIGINAL_LABEL, withoutYears } from './fileDetails';
+import { BACK_LABEL, CLAUDES_LABEL, composedByApp, DATE_LABEL, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, ORIGINAL_LABEL, withoutLabels, withoutYears } from './fileDetails';
 import { formatPartialDate, isPartialDate, markUnconfirmed } from './partialDates';
 import { personNameKey } from './people';
-import { isUnconfirmedPerson, resolveFaceTag, type PeopleDirectory, type PhotoPerson } from './personDirectory';
+import { idKey, isUnconfirmedPerson, nameKey, resolveFaceTag, type PeopleDirectory, type PeopleIndex, type PhotoPerson } from './personDirectory';
 import { parseCommentDate } from './photoCommentDates';
 import { faceAt, faceCenter } from './recognizedFaces';
 import { inside, intoFrame, type Point } from './restoredFrame';
@@ -30,21 +30,23 @@ const saysAlready = (held: string[], text: string) => !words(text) || held.some(
 const withMark = (value: string, unsure?: boolean) => value && unsure && !isUnsure(value) ? `${value}?` : value;
 const withoutEmpty = <T extends object>(fields: T): T => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')) as T;
 
-/** Without the names that only a suggestion brought. A name the family entered stays, also when its face is a guess. */
-const withoutSuggestedPeople = (photo: Photo): Photo => {
+/**
+ * Without the names that only a suggestion brought. A name the family entered stays, also when its face is a guess or a suggestion
+ * had brought it before: only what is entered by hand has a time in taggedAt or an id in personIds.
+ */
+const withoutSuggestedPeople = (photo: Photo, { byId, byName }: PeopleIndex): Photo => {
   const tags = photo.faceTags || [], faceTags = tags.filter(tag => !tag.aiSuggested), confirmed = new Set(faceTags.map(({ name }) => personNameKey(name)));
   const brought = new Set(tags.filter(tag => tag.aiSuggested && tag.aiAddedPerson).map(({ name }) => personNameKey(name)));
-  return { ...photo, faceTags, people: (photo.people || []).filter(name => !brought.has(personNameKey(name)) || confirmed.has(personNameKey(name))) };
+  for (const id of photo.personIds || []) if (byId.has(id)) confirmed.add(personNameKey(byId.get(id)!.name));
+  const byHand = (name: string) => [nameKey(name), ...(byName.get(personNameKey(name)) || []).map(({ id }) => idKey(id))].some(key => photo.taggedAt?.[key] !== undefined);
+  return { ...photo, faceTags, people: (photo.people || []).filter(name => !brought.has(personNameKey(name)) || confirmed.has(personNameKey(name)) || byHand(name)) };
 };
 
-/**
- * The comment the file came with. That of an earlier download holds it after a label, among texts of the app. The keyword alone
- * does not tell: the scan agent wrote it into many scans, too. A file with Claude's mark was not written by the app.
- */
-const originalComment = ({ comment = '', keywords, byClaude }: FileDetails): { label: string; text: string } | undefined => {
-  const startOf = (label: string) => `\n${comment}`.indexOf(`\n${label} `), has = (label: string) => startOf(label) >= 0;
-  if (byClaude || !keywordParts(keywords).photoId || ![DATE_LABEL, BACK_LABEL, ORIGINAL_LABEL, CLAUDES_LABEL].some(has)) return { label: byClaude ? CLAUDES_LABEL : ORIGINAL_LABEL, text: comment.trim() };
-  const [label] = [ORIGINAL_LABEL, CLAUDES_LABEL].filter(has).sort((a, b) => startOf(a) - startOf(b));
+/** The comment the file came with. That of an earlier download holds it after a label, among texts of the app. */
+const originalComment = (details: FileDetails): { label: string; text: string } | undefined => {
+  const { comment = '', byClaude } = details, startOf = (label: string) => `\n${comment}`.indexOf(`\n${label} `);
+  if (!composedByApp(details)) return { label: byClaude ? CLAUDES_LABEL : ORIGINAL_LABEL, text: comment.trim() };
+  const [label] = [ORIGINAL_LABEL, CLAUDES_LABEL].filter(label => startOf(label) >= 0).sort((a, b) => startOf(a) - startOf(b));
   return label ? { label, text: comment.slice(startOf(label) + label.length).trim() } : undefined;
 };
 
@@ -70,7 +72,7 @@ export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown:
   const description = entered('description'), title = firstSentence(description) || written(file.title);
   const dateOfPhoto = entered('dateOfPhoto'), date = isPartialDate(dateOfPhoto) && !dateOfPhoto.startsWith('--') ? dateOfPhoto : '', unsureDate = Boolean(date && photo.unconfirmed?.date);
   const place = withMark(entered('location'), photo.unconfirmed?.location);
-  const confirmed = withoutSuggestedPeople(photo), nameOf = (person: PhotoPerson) => withMark(withoutYears(person.name), isUnconfirmedPerson(photo, person));
+  const confirmed = withoutSuggestedPeople(photo, directory.index), nameOf = (person: PhotoPerson) => withMark(withoutYears(person.name), isUnconfirmedPerson(photo, person));
   const people = [...new Set(directory.onPhoto(confirmed).map(nameOf))];
 
   const back = file.back?.trim() ?? '', original = originalComment(file), originalText = written(original?.text);
@@ -80,11 +82,11 @@ export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown:
     return saysAlready(held, text) || Boolean(sameDate && saysAlready(held, said.rest));
   };
   const comment = [
-    description, date && `${DATE_LABEL} ${markUnconfirmed(formatPartialDate(date, 'sk'), unsureDate)}`, back && `${BACK_LABEL} ${back}`,
-    original && !isKnown(originalText) && `${original.label} ${originalText}`,
+    withoutLabels(description), date && `${DATE_LABEL} ${markUnconfirmed(formatPartialDate(date, 'sk'), unsureDate)}`, back && `${BACK_LABEL} ${withoutLabels(back)}`,
+    original && !isKnown(originalText) && `${original.label} ${withoutLabels(originalText)}`,
   ].filter(Boolean).join('\n');
 
-  const series = photo.series?.name ?? parts.series, { printSize, originalScan } = file;
+  const series = photo.series?.name ?? (photo.notInSeries?.length ? undefined : parts.series), { printSize, originalScan } = file;
   const keywords = [
     place && `Miesto: ${place}`, ...people.map(name => `Osoba: ${name}`), series && `Séria: ${series}`, ...(photo.tags || []),
     printSize && `Formát: ${printSize.replace(/\s*×\s*/g, 'x')}${file.printSizeCalculated ? ' (podľa skenu)' : ''}`, originalScan && `pôvodný sken: ${originalScan}`,

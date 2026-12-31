@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadSource } from './metadata-files.mjs';
 
 const { downloadDetails } = await loadSource('utils/downloadDetails.ts');
-const { createPeopleDirectory } = await loadSource('utils/personDirectory.ts');
+const { addPhotoPerson, createPeopleDirectory, removePhotoFaceTag, removePhotoPerson } = await loadSource('utils/personDirectory.ts');
 const { keywordParts, suggestionsFromFile } = await loadSource('utils/fileDetails.ts');
 
 const tree = { rootId: null, families: [], people: [{ id: 'jan', name: 'Ján Vzor (1920)', birthDate: '1920' }, { id: 'eva', name: 'Eva Vzorová' }, { id: 'ivan1', name: 'Ivan Vzor' }, { id: 'ivan2', name: 'Ivan Vzor' }] };
@@ -78,6 +78,13 @@ test('what the family corrected or removed stays only in the imported texts', ()
   expect(JSON.stringify(rest)).not.toMatch(/Staré|Oto|10x15|odhadnutý/);
 });
 
+test('the series of the file stays out when the family took the photo out of one', () => {
+  const file = { keywords: ['Séria: Žatva'] };
+  expect(made({ file, notInSeries: [] }).keywords).toEqual(['Séria: Žatva', APP]);
+  expect(made({ file, notInSeries: ['s1'] })).toMatchObject({ keywords: [APP], imported: file });
+  expect(made({ file, notInSeries: ['s1'], series: { id: 's2', name: 'Leto' } }).keywords).toEqual(['Séria: Leto', APP]);
+});
+
 test('suggested values are left out', () => {
   const result = made({
     description: 'Návrh', location: 'Lúka', dateOfPhoto: '1961-02-03', people: ['Eva Vzorová', 'Ján Vzor (1920)', 'Oto Vzor'], unconfirmed: { date: true, location: true },
@@ -94,6 +101,26 @@ test('suggested values are left out', () => {
 test('of two people with one name, only the unsure one has the mark', () => {
   const faceTags = [{ id: 'a', name: 'Ivan Vzor', personId: 'ivan1', x: 10, y: 10 }, { id: 'b', name: 'Ivan Vzor', personId: 'ivan2', x: 90, y: 90 }];
   expect(made({ people: ['Ivan Vzor'], faceTags, unconfirmed: { people: [{ name: 'Ivan Vzor', personId: 'ivan2' }] } }).faces.map(({ name }) => name)).toEqual(['Ivan Vzor', 'Ivan Vzor?']);
+});
+
+const guess = (id, personId, more = {}) => ({ id, name: 'Ivan Vzor', personId, x: 10, y: 10, aiSuggested: true, ...more });
+test('someone entered by hand stays when a suggestion had brought the same name', () => {
+  const suggested = photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan2', { aiAddedPerson: true })] }), entered = addPhotoPerson(suggested, { name: 'Ivan Vzor', personId: 'ivan1' }, 5);
+  const peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  expect(peopleOf(suggested)).toEqual([]);
+  expect(peopleOf(entered)).toEqual(['Ivan Vzor']);
+  expect(peopleOf({ ...entered, personIds: undefined })).toEqual(['Ivan Vzor']);
+  expect(peopleOf({ ...entered, taggedAt: undefined })).toEqual(['Ivan Vzor']);
+  expect(peopleOf(addPhotoPerson(suggested, { name: 'ivan vzor' }, 5))).toEqual(['Ivan Vzor']);
+  expect(peopleOf(addPhotoPerson(suggested, { name: 'Eva Vzorová', personId: 'eva' }, 5))).toEqual(['Eva Vzorová']);
+  expect(peopleOf(removePhotoPerson(entered, 'id:ivan1', directory.index))).toEqual([]);
+});
+
+test('a name beside a suggested face stays when nothing tells who put it there', () => {
+  const both = photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2')] });
+  expect(downloadDetails(both, directory, 'original').people).toEqual([]);
+  // The same data as of a photo on which the family wrote the name before taggedAt existed.
+  expect(downloadDetails(removePhotoFaceTag(both, 'a', directory.index), directory, 'original').people).toEqual(['Ivan Vzor']);
 });
 
 test('the date taken is a whole day, with the time of the camera on the same day', () => {
@@ -140,6 +167,14 @@ test('faces on an enhanced version that is cropped or turned', () => {
   expect(made(photo({ x: 20, y: 10, width: 50, height: 80 })).faces).toHaveLength(2); // the original shows everyone
 });
 
+test('faces on an enhanced version that is upside down or turned to the left', () => {
+  const turnedBy = turns => made({ restoredUrl: 'r', restoredFrame: { x: 20, y: 10, width: 70, height: 80, turns }, faceTags: [tag, { id: 'u', name: 'Oto Vzor', x: 95, y: 5 }], ...recognition(face('f', 25, 30, 10, 20)) }, 'restored');
+  box(turnedBy(2), 50 / 70, 0.625, 10 / 70, 0.25);
+  expect(turnedBy(2).faces).toHaveLength(1);
+  box(turnedBy(3), 20 / 70, 0.75, 20 / 70, 0.125);
+  expect(turnedBy(3).faces).toHaveLength(1);
+});
+
 test('a face that is cut by the edge ends there', () => {
   box(made({ restoredUrl: 'r', restoredFrame: { x: 28, y: 0, width: 50, height: 100 }, faceTags: [tag], ...recognition(face('f', 25, 30, 10, 20)) }, 'restored'), 0.07, 0.4, 0.14, 0.2);
 });
@@ -166,4 +201,23 @@ test('the line with the date counts only in a file from the app', () => {
   expect(suggestionsFromFile({ comment }).dateOfPhoto).toBe('');
   expect(suggestionsFromFile({ comment: comment.replace('\n', '\r\n'), keywords: [APP] })).toMatchObject({ dateOfPhoto: '1989', description: 'Dom z roku 1901.' });
   expect(suggestionsFromFile({ comment: 'Dátum: neznámy\nNa dvore 1975', keywords: [APP] }).dateOfPhoto).toBe('1975');
+});
+
+const again = (fields, more = {}) => { const { title, comment, keywords } = made(fields); return suggestionsFromFile({ title, comment, keywords, ...more }); };
+for (const [description, dateOfPhoto] of [['Na dvore.\nNa rube: 1950', '1975'], ['Dom.\nPôvodný komentár: vraj 1930', '1975-02-03'], ['Na rube: 1950', '1975'], ['Dom.\nDátum: 1950\nNa rube: 1960', '1975'], ['Dom.\nDátum: 1950\nNa rube: 1960', '']])
+  test(`a description may have lines like those of the app: ${JSON.stringify(description)} ${dateOfPhoto}`, () => { expect(again({ description, dateOfPhoto }).dateOfPhoto).toBe(dateOfPhoto); });
+
+test('the date line is also found after another label', () => {
+  expect(suggestionsFromFile({ comment: 'Na dvore.\nNa rube: 1950\nDátum: 1975', keywords: [APP] })).toMatchObject({ dateOfPhoto: '1975', description: 'Na dvore.' });
+});
+
+test('an undated photo stays undated when it is uploaded again', () => {
+  expect(again({ description: 'Na dvore.', file: { back: 'Pre babku 1960' } })).toStrictEqual({ dateOfPhoto: '', description: 'Na dvore.', aiMetadata: { description: { value: 'Na dvore.', sourcePhotoIds: [], suggestedBy: 'file' } } });
+  expect(again({ file: { back: 'Pre babku', comment: 'Eva s kravou' } })).toStrictEqual({ dateOfPhoto: '', description: '' });
+  expect(again({ file: { title: '1970', back: 'Pre babku' } })).toStrictEqual({ dateOfPhoto: '', description: '' });
+  // Lines of other texts that look like the app's own.
+  expect(again({ file: { back: 'Pre babku\nDátum: 1960', comment: 'Eva\nDátum: 1950' } }).dateOfPhoto).toBe('');
+  // What a camera wrote is still offered, and Claude's own files are read as before.
+  expect(again({ file: { back: 'Pre babku' } }, { taken: '1989-03-05T07:08:09' }).aiMetadata.dateOfPhoto.value).toBe('1989-03-05');
+  expect(suggestionsFromFile({ comment: 'Na dvore 1975\nNa rube: Eva', keywords: [APP], byClaude: true }).dateOfPhoto).toBe('1975');
 });
