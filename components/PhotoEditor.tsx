@@ -414,16 +414,16 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
   // Everything drawn over the photo is positioned on the version that is shown.
   const showsOriginal = activeImage === photo.originalUrl;
-  const [savedWithoutDetails, setSavedWithoutDetails] = useState(false);
-  useEffect(() => setSavedWithoutDetails(false), [photo.id, showsOriginal]); // it was about the other picture
+  const shownVersion = showsOriginal ? 'original' : 'restored';
+  const [savedWithoutDetails, setSavedWithoutDetails] = useState<typeof shownVersion>(); // the version that was shown at the click
   /** Of the picture that is shown at the click, with what was typed until then. */
   const detailsToSave = async () => {
-    setSavedWithoutDetails(false);
+    setSavedWithoutDetails(undefined);
     saveTyped();
-    const current = getCurrentPhoto(photo.id), shown = showsOriginal ? 'original' : 'restored';
+    const current = getCurrentPhoto(photo.id);
     const same = current && (showsOriginal ? current.originalUrl : current.restoredUrl) === activeImage; // not replaced a moment ago
     const { downloadDetails } = await loadDownloadDetails();
-    return downloadDetails(same ? current : photo, directory, shown);
+    return downloadDetails(same ? current : photo, directory, shownVersion);
   };
   const shownFrame = showsOriginal ? undefined : photo.restoredFrame;
   const shownTags = shownFaceTags(photo, showsOriginal);
@@ -500,7 +500,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || changingImages)}
                 tools={zoom => (<>
             <div aria-live="polite" className="w-full shrink-0">
-                {savedWithoutDetails && <p className="border-t border-slate-700 bg-slate-900 px-3 py-1.5 text-center text-sm text-slate-100">{t.savedWithoutDetails}</p>}
+                {savedWithoutDetails === shownVersion && <p className="border-t border-slate-700 bg-slate-900 px-3 py-1.5 text-center text-sm text-slate-100">{t.savedWithoutDetails}</p>}
             </div>
             <div className="flex w-full shrink-0 flex-wrap items-center justify-center gap-1 border-t border-slate-700 bg-slate-900 px-2 py-1.5 sm:gap-2">
                 {photo.restoredUrl && <span className="mr-auto px-2 text-xs font-medium text-white max-sm:hidden">{viewOriginal ? t.originalScan : t.restoredByAi}</span>}
@@ -547,7 +547,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                     title={t.download}
                     details={detailsToSave}
                     detailsIncomplete={can.edit && storageService.fileDetailsUnavailable()}
-                    onWithoutDetails={() => setSavedWithoutDetails(true)}
+                    onWithoutDetails={() => setSavedWithoutDetails(shownVersion)}
                 >
                     <Download size={20} />
                 </DownloadLink>

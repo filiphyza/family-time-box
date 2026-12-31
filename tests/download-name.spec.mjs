@@ -56,6 +56,21 @@ const pixels = (page, data) => page.evaluate(async data => {
   context.drawImage(image, 0, 0);
   return [image.width, image.height, [...new Uint8Array(await crypto.subtle.digest('SHA-256', context.getImageData(0, 0, image.width, image.height).data))].join()];
 }, data);
+/** Opens the photo; `replaceScan()` in the page then puts another scan into it, as from another device. */
+const openReplaceable = async page => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts');
+    // Reading the photo again on opening it brings the scan that somebody else has put in.
+    storageService.refreshPhoto = async () => {
+      const [photo] = await storageService.loadPhotos();
+      await new Promise(resolve => { window.replaceScan = resolve; });
+      return { ...photo, originalUrl: photo.originalUrl.replace('original', 'better'), originalRevision: 'v2', fileDetails: { v2: { author: 'Eva Vzorová' } } };
+    };
+  });
+  await page.getByRole('img', { name: 'Memory', exact: true }).click();
+  await page.waitForFunction(() => window.replaceScan);
+};
 const WRITER = '**/utils/writeMetadata.ts*';
 
 test('both versions download with their own details, and with the extension of their real format', async ({ page }) => {
@@ -100,6 +115,15 @@ test('a text that is still being typed is in the download', async ({ page }) => 
   const second = await download(page, pressed);
   await expect(back).toBeFocused();
   expect(second.said.comment).toContain('Na rube: Pre Evu');
+  // It is stored as well, before anything else could have saved it.
+  await expect.poll(() => page.evaluate(async () => {
+    const [{ description, fileDetails }] = await (await import('/services/storageService.ts')).storageService.loadPhotos();
+    return [description, ...Object.values(fileDetails).map(({ back }) => back)];
+  })).toEqual(['Typed just now', 'Pre Evu']);
+  await expect(back).toBeFocused();
+  await page.reload();
+  await page.getByRole('img', { name: 'Typed just now', exact: true }).first().click();
+  await expect(description).toHaveValue('Typed just now');
 });
 
 test('a format that takes no details is saved as it is, and the app says so', async ({ page }) => {
@@ -129,11 +153,72 @@ for (const [name, answer] of Object.entries({
   await expect(message(page)).toHaveCount(0);
 });
 
-test('a writer that never arrives does not hold up the picture', async ({ page }) => {
+test('a writer that never arrives holds up the picture for ten seconds', async ({ page }) => {
   await page.route(WRITER, () => {});
+  const files = [];
+  page.on('download', file => files.push(file));
   const { png } = await seed(page);
-  expect(await download(page)).toMatchObject({ data: png });
+  await page.clock.install({ time: new Date('2026-01-01T10:00:00') });
+  await page.clock.pauseAt(new Date('2026-01-01T10:01:00'));
+  const [response] = await Promise.all([page.waitForResponse(response => response.request().resourceType() === 'fetch' && response.url().includes('restored')), link(page).click()]);
+  await response.finished();
+  await page.waitForTimeout(500); // the page reads it
+  await page.clock.runFor(9900);
+  await page.waitForTimeout(300);
+  expect(files).toHaveLength(0);
+  await page.clock.runFor(200);
+  await expect.poll(() => files.length).toBe(1);
+  expect((await saved(files[0])).data).toBe(png);
   await expect(message(page)).toBeVisible();
+});
+
+test('a download that ends without details after a switch is not reported under the other version', async ({ page }) => {
+  let arrive;
+  const waiting = new Promise(resolve => { arrive = resolve; });
+  await page.route(WRITER, route => route.abort());
+  await seed(page, { hold: () => waiting });
+  await link(page).click();
+  await toggle(page).click();
+  await expect(link(page)).toHaveAttribute('aria-busy', 'false');
+  const [file] = await Promise.all([page.waitForEvent('download'), arrive()]);
+  expect(file.suggestedFilename()).toBe('family-time-box-cloud-1.png');
+  await page.waitForTimeout(300);
+  await expect(message(page)).toHaveCount(0);
+  await toggle(page).click();
+  await expect(link(page)).toHaveAttribute('aria-busy', 'false');
+  await expect(message(page)).toBeVisible();
+});
+
+test('a scan replaced just before the click, but not on screen yet, does not lend its details to the old picture', async ({ page }) => {
+  const { jpeg, png } = await seed(page, { restoredUrl: undefined, fileDetails: { 'cloud-1-legacy-v1': { author: 'Ján Vzor' } } });
+  await openReplaceable(page);
+  const shown = () => link(page).getAttribute('href');
+  const old = await download(page, () => link(page).evaluate(async element => {
+    window.replaceScan();
+    for (let step = 0; step < 100; step++) await null; // the app has the new photo; React draws it in a later task
+    window.hrefAtClick = element.href;
+    element.click();
+  }));
+  expect(await page.evaluate(() => window.hrefAtClick)).toContain('original');
+  expect([old.name, old.said.author]).toEqual(['family-time-box-cloud-1.jpg', 'Ján Vzor']);
+  expect(await pixels(page, old.data)).toEqual(await pixels(page, jpeg));
+  await expect.poll(shown).toContain('better');
+  const next = await download(page);
+  expect([next.name, next.said.author]).toEqual(['family-time-box-cloud-1.png', 'Eva Vzorová']);
+  expect(await pixels(page, next.data)).toEqual(await pixels(page, png));
+});
+
+test('a scan replaced while its download runs is saved with its own details', async ({ page }) => {
+  let arrive;
+  const waiting = new Promise(resolve => { arrive = resolve; });
+  await seed(page, { restoredUrl: undefined, fileDetails: { 'cloud-1-legacy-v1': { author: 'Ján Vzor' } }, hold: name => name === 'original' ? waiting : undefined });
+  await openReplaceable(page);
+  await link(page).click();
+  await page.evaluate(() => window.replaceScan());
+  await expect(link(page)).toHaveAttribute('href', /better/);
+  const [file] = await Promise.all([page.waitForEvent('download'), arrive()]);
+  const old = await saved(file);
+  expect([old.name, old.said.author]).toEqual(['family-time-box-cloud-1.jpg', 'Ján Vzor']);
 });
 
 test('a second click waits for the first download; what is saved is what was shown at the click', async ({ page }) => {

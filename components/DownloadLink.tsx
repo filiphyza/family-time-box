@@ -3,8 +3,8 @@ import type { DownloadDetails } from '../utils/downloadDetails';
 import { loadOnDemand } from '../utils/lazyLoad';
 
 const loadWriter = loadOnDemand(() => import('../utils/writeMetadata'));
-/** How long a picture that is there waits for its details. Browsers save only soon after the click. */
-const LONGEST_WAIT_MS = 3000;
+/** How long a picture that is there waits for the scripts, so that one that never arrives does not hold it up for ever. */
+const LONGEST_WAIT_MS = 10_000;
 
 /** The file extension of an image by its first bytes: stored types and names can be wrong. */
 const extensionOf = async (image: Blob) => {
