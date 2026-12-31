@@ -53,6 +53,12 @@ describe('MCP server', () => {
     expect(client.getInstructions()).toContain('upload_photos');
   });
 
+  it('says what the answers about series mean and how to go on', async () => {
+    const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
+    for (const tool of ['create_series', 'update_series', 'dissolve_series']) expect(about(tool)).toContain('"saved" says whether this call changed anything');
+    for (const tool of ['update_series', 'dissolve_series']) expect(about(tool)).toContain('with the id of the series');
+  });
+
   it('says that its uploads keep no file details', async () => {
     const { description } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
     for (const text of [description!, client.getInstructions()!]) {

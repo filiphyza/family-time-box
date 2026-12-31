@@ -2,7 +2,7 @@ import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../utils/treeSuggestions';
 import { memberId, parseMember, viewedFrom } from '../../utils/roles';
 import { appendBackup, type BackupEntry } from './backups';
-import { detailsUnreadable, loadImageReference, nested, splitPatch, toArchivePhoto, toFamilyTree, withoutDetails, type ArchivePhoto, type ArchiveSource, type FieldPatch, type FieldValues, type ArchiveUploader, type SuggestionWriter } from './archive';
+import { detailsUnreadable, loadImageReference, nested, PhotoGone, splitPatch, toArchivePhoto, toFamilyTree, withoutDetails, type ArchivePhoto, type ArchiveSource, type FieldPatch, type FieldValues, type ArchiveUploader, type SuggestionWriter } from './archive';
 import { toArchiveDocument } from './documents';
 import { writeCredentials, type StoredCredentials } from './credentials';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../utils/photoIndexes';
@@ -202,7 +202,7 @@ export class FirestoreSource implements ArchiveSource {
       const [record, index, notes, files] = await Promise.all([
         this.read(at('photos'), PHOTO_FIELDS), this.read(at(PHOTO_INDEX_COLLECTION), PHOTO_INDEX_FIELDS), this.read(at(PHOTO_NOTES)), this.read(at(PHOTO_FILES)).catch(detailsUnreadable),
       ]);
-      if (!record) throw new Error(`${at('photos')} does not exist.`);
+      if (!record) throw new PhotoGone(id);
       const fields = decodeFirestoreFields(record.fields);
       fields.id ||= id;
       const photo = toArchivePhoto(withFiles(withNotes(withIndexes(fields, index && decodeFirestoreFields(index.fields)), notes && decodeFirestoreFields(notes.fields)), files && decodeFirestoreFields(files.fields)));

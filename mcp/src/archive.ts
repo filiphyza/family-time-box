@@ -59,6 +59,11 @@ export const detailsUnreadable = (cause: unknown): never => {
 /** For reading, the photos are worth more than their file details. */
 export const withoutDetails = (error: unknown): undefined => { console.warn('The file details cannot be read. The photos are shown without them.', (error as Error).message); };
 
+/** There is no such photo, or no longer. */
+export class PhotoGone extends Error {
+  constructor(id: string) { super(`No photo with id "${id}".`); }
+}
+
 /**
  * Writes suggestions and document details. Each update reads the current record, lets `plan` decide the change, and
  * writes only those fields, and only if nobody changed the record in between (else it retries). A photo's plan can also

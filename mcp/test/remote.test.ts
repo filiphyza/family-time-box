@@ -18,6 +18,7 @@ import { FirestoreSource, type IdTokenProvider } from '../src/firestoreSource';
 import { createRemoteApp } from '../src/remote/app';
 import { AdminSource } from '../src/remote/adminSource';
 import { COLLECTIONS, LIFETIME } from '../src/remote/oauth';
+import { planEditSeries, planPutInSeries } from '../src/series';
 import { rawPhotos, tree } from './fixtures';
 
 // Runs under emulators:exec (npm run test:connector-remote); skipped in the plain unit run.
@@ -320,6 +321,11 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     try {
       await files.delete();
       await writer.updatePhoto('p1', () => ({ [`fileDetails.${scan}.path`]: undefined })); // creates the record
+      const stored = async () => (await db.doc('photos/p1').get()).data()!, series = { id: 's1', name: 'Vzorov' };
+      await writer.updatePhoto('p1', photo => planPutInSeries(photo, series, false));
+      expect((await stored()).series).toEqual(series);
+      await writer.updatePhoto('p1', photo => planEditSeries(photo, 's1', null));
+      expect(await stored()).not.toHaveProperty('series');
       const before = (await db.doc('photos/p1').get()).data();
       for (const [record, other] of [['photos/p1', { description: 'Vzorov' }], ['photoNotes/p1', { notes: 'Vzorov' }], ['photoFiles/p1', { scans: { other: { back: 'Vzorov' } } }], ['photoIndexes/p1', { updatedAt: 1 }]] as const) {
         let plans = 0;

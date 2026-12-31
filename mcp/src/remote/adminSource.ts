@@ -2,7 +2,7 @@ import { FieldPath, FieldValue, type DocumentReference, type Firestore, type Tra
 import type { ArchiveDocument, FamilyTreeData, FamilyTreeSuggestions } from '../../../types';
 import { memberId, parseMember, permissionsOf, viewedFrom, type Role } from '../../../utils/roles';
 import { emptyTreeSuggestions, validateTreeSuggestions } from '../../../utils/treeSuggestions';
-import { detailsUnreadable, loadImageReference, nested, splitPatch, toArchivePhoto, toFamilyTree, withoutDetails, type ArchivePhoto, type ArchiveSource, type FieldPatch, type FieldValues, type SuggestionWriter } from '../archive';
+import { detailsUnreadable, loadImageReference, nested, PhotoGone, splitPatch, toArchivePhoto, toFamilyTree, withoutDetails, type ArchivePhoto, type ArchiveSource, type FieldPatch, type FieldValues, type SuggestionWriter } from '../archive';
 import { toArchiveDocument } from '../documents';
 import { PHOTO_FIELDS, PHOTO_INDEX_FIELDS, signedBy } from '../firestoreSource';
 import { PHOTO_INDEX_COLLECTION, withIndexes } from '../../../utils/photoIndexes';
@@ -90,7 +90,7 @@ export class AdminSource implements ArchiveSource {
     updatePhoto: (id, plan) => this.db.runTransaction(async tx => {
       const ref = this.db.collection('photos').doc(id), notesRef = this.db.collection(PHOTO_NOTES).doc(id), filesRef = this.db.collection(PHOTO_FILES).doc(id);
       const [doc, index, notes, files] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id)), tx.get(notesRef), tx.get(filesRef).catch(detailsUnreadable)]);
-      if (!doc.exists) throw new Error(`No photo with id "${id}".`);
+      if (!doc.exists) throw new PhotoGone(id);
       const photo = toArchivePhoto(withFiles(withNotes(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined), notes.data()), files.data()));
       const patch = plan(photo);
       if (!patch) return { before: photo, patch };

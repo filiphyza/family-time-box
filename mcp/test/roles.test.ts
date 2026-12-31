@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Role } from '../../utils/roles';
-import { CachedArchive } from '../src/archive';
+import { CachedArchive, PhotoGone } from '../src/archive';
 import { AdminSource } from '../src/remote/adminSource';
 import { FamilyOAuthProvider } from '../src/remote/oauth';
 import { createServer } from '../src/tools';
@@ -127,6 +127,7 @@ it('series are saved in the hosted form, and nothing is written when there is no
   const before = structuredClone(records);
   expect(JSON.parse(await call('update_series', { series: 'Vzorov', addPhotoIds: ['p1', 'p2'], coverPhotoId: 'p2' })).results).toEqual([{ photoId: 'p1', done: true }, { photoId: 'p2', done: true }]);
   expect(records).toEqual(before); // no backup either
+  await expect(new AdminSource(fakeDb(records), 'eva@example.com', 'editor').writer!.updatePhoto('deleted', () => null)).rejects.toBeInstanceOf(PhotoGone);
   expect(JSON.parse(await (await connect(records, 'relative'))('list_series')).series).toMatchObject([{ name: 'Vzorov', photos: 2, coverPhotoId: 'p2' }]);
 });
 

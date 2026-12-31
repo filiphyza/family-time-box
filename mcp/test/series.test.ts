@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CachedArchive, type ArchivePhoto, type ArchiveSource } from '../src/archive';
+import { CachedArchive, PhotoGone, type ArchivePhoto, type ArchiveSource } from '../src/archive';
 import { findSeries, planEditSeries, planPutInSeries } from '../src/series';
 import { createServer } from '../src/tools';
 import { emptyFamilyTree } from '../../utils/familyTree';
@@ -24,6 +24,7 @@ const connect = async (readOnly = false) => {
     ...(readOnly ? {} : { writer: {
       updatePhoto: async (id, plan) => {
         before(id, ++attempt);
+        if (!stored.has(id)) throw new PhotoGone(id);
         const was = structuredClone(stored.get(id)!), patch = plan(was);
         if (patch) {
           const next: any = { ...was, ...patch };
@@ -46,6 +47,16 @@ const seriesOf = (id: string) => stored.get(id)!.series;
 const done = (answer: any) => answer.results.filter((line: any) => line.done).map((line: any) => line.photoId);
 const listed = async () => (await call('list_series')).series;
 const offline = () => { throw new TypeError('fetch failed'); };
+/** One failure, and the connection is back. */
+const failOnce = (failing: string) => { let failed = false; before = id => { if (id === failing && !failed) { failed = true; offline(); } }; };
+/** The call with what its note says to do: the id of the series, and what it tells to add or leave out. */
+const asTold = (args: Record<string, any>, note: string) => {
+  const next: Record<string, any> = { ...args, series: /series "([^"]+)"/.exec(note)![1], ...(note.includes('move: true') ? { move: true } : {}) };
+  const without: string[] = JSON.parse(/without the photos (\[.*?\])/.exec(note)?.[1] ?? '[]');
+  for (const list of ['addPhotoIds', 'removePhotoIds']) if (next[list]) next[list] = next[list].filter((id: string) => !without.includes(id));
+  if (note.includes('without coverPhotoId') || without.includes(next.coverPhotoId)) delete next.coverPhotoId;
+  return next;
+};
 
 beforeEach(async () => {
   // a, b, c: the trip, c is the newest. w: a wedding. x, y, z: in no series.
@@ -70,6 +81,8 @@ describe('planning a photo', () => {
     expect(planEditSeries(b, 's1', { name: TRIP.name, coverId: 'b' })).toBeNull();
     expect(planEditSeries(b, 's1', null)).toEqual({ series: undefined });
     expect(() => planEditSeries(b, 's2', null)).toThrow('Výlet do Vzorova');
+    expect(() => planEditSeries(y, 's1', { name: 'Nový', coverId: '' })).toThrow('not in the series any more');
+    expect(planEditSeries(y, 's1', null)).toBeNull();
   });
 
   it('finds a series by id or by a name only one has', () => {
@@ -107,10 +120,27 @@ describe('create_series', () => {
     const answer = await call('create_series', { name: 'Vianoce', photoIds: ['x', 'w'], coverPhotoId: 'w' });
     expect(answer.results).toEqual([{ photoId: 'x', done: true }, { photoId: 'w', done: false, reason: expect.stringContaining('"Svadba"') }]);
     expect(seriesOf('w')).toEqual(WEDDING);
-    expect(answer.note).toContain(`update_series with series "${answer.series.id}" and addPhotoIds ["w"] and coverPhotoId "w"`);
+    expect(answer.note).toContain(`only when the user wants to take them out of it, call update_series with series "${answer.series.id}" and addPhotoIds ["w"] and coverPhotoId "w" and move: true`);
     const moved = await call('update_series', { series: answer.series.id, addPhotoIds: ['w'], coverPhotoId: 'w', move: true });
     expect(seriesOf('w')).toEqual({ id: answer.series.id, name: 'Vianoce', cover: true });
     expect(moved.note).toContain('"Svadba" has no photos left');
+  });
+
+  it('interrupted, keeps move: true in what it says to do', async () => {
+    failOnce('w');
+    const args = { name: 'Vianoce', photoIds: ['x', 'w'], move: true }, first = await call('create_series', args), told = `call update_series with series "${first.series.id}" and addPhotoIds ["w"] and move: true`;
+    expect(first.note).toContain(told);
+    expect((await call('create_series', args)).error).toContain(told);
+    expect((await call('create_series', { ...args, move: undefined })).error).toMatch(/only when the user wants .*move: true/);
+    expect(await call('update_series', { series: first.series.id, addPhotoIds: ['w'], move: true })).toMatchObject({ results: [{ done: true }], series: { photos: 2 } });
+  });
+
+  it('passes over photos that are deleted meanwhile, and does not tell to add them', async () => {
+    before = id => { if (id === 'a') for (const gone of ['x', 'y', 'z']) stored.delete(gone); if (id === 'b') offline(); };
+    const answer = await call('create_series', { name: 'Vianoce', photoIds: ['a', 'x', 'y', 'z', 'c', 'b'], move: true });
+    expect(done(answer)).toEqual(['a', 'c']);
+    expect(answer.results[1].reason).toContain('not in the archive any more');
+    expect(answer.note).toContain('addPhotoIds ["b"]');
   });
 
   it('makes no series when no photo can be in it', async () => {
@@ -189,13 +219,61 @@ describe('update_series', () => {
     before = (_id, attempt) => { if (attempt > count - 1) offline(); };
     const first = await call('update_series', args);
     expect(first.results.map((line: any) => line.photoId).sort()).toEqual(expect.arrayContaining(['a', 'x', 'z']));
-    expect(first.note).toContain('The same call again finishes the rest');
     before = () => {};
+    expect(first.note).toContain('series "s1"');
     expect((await call('update_series', args)).results.every((line: any) => line.done)).toBe(true);
     expect(await listed()).toMatchObject([{ id: 's1', name: 'Leto', photos: 4, coverPhotoId: 'z' }, { id: 's2' }]);
     expect([...stored.values()].filter(({ series }) => series?.cover).map(({ id }) => id)).toEqual(['z']);
     // The answer was lost and the call comes once more.
     expect((await call('update_series', args)).error).toMatch(/no series "Výlet do Vzorova", but there is "Leto" \[id s1/);
+  });
+
+  it('a rename with one failed add is finished as the note says', async () => {
+    failOnce('x');
+    const args = { series: 'Výlet do Vzorova', name: 'Leto', addPhotoIds: ['x'] }, first = await call('update_series', args);
+    expect(first.results.find((line: any) => line.photoId === 'x').done).toBe(false);
+    expect((await call('update_series', asTold(args, first.note))).results.every((line: any) => line.done)).toBe(true);
+    expect(seriesOf('x')).toEqual({ id: 's1', name: 'Leto' });
+  });
+
+  it('a rename with an add that is in another series says how to move it', async () => {
+    const args = { series: 'Výlet do Vzorova', name: 'Leto', addPhotoIds: ['w'] }, first = await call('update_series', args);
+    expect(first.note).toContain('only when the user wants');
+    await call('update_series', asTold(args, first.note));
+    expect(seriesOf('w')).toEqual({ id: 's1', name: 'Leto' });
+  });
+
+  it.each([['the connection', 'x'], ['another series', 'a']])('does not empty a series when the photo to be added fails because of %s', async (_cause, id) => {
+    failOnce('x');
+    const args = { series: 'Svadba', name: 'Sobáš', addPhotoIds: [id], removePhotoIds: ['w'] }, first = await call('update_series', args);
+    expect(first).toMatchObject({ saved: false, series: { ...WEDDING, photos: 1 }, results: [{ photoId: id, done: false }, { photoId: 'w', done: false, reason: expect.stringContaining('left empty') }] });
+    expect(seriesOf('w')).toEqual(WEDDING);
+    expect((await call('update_series', asTold(args, first.note))).results.every((line: any) => line.done)).toBe(true);
+    expect([seriesOf('w'), seriesOf(id)]).toEqual([undefined, { id: 's2', name: 'Sobáš', cover: true }]); // a rename fixes the shown cover, as in the app
+  });
+
+  it('a photo taken out meanwhile is not done, and as a new cover leaves the old one', async () => {
+    before = id => { if (id === 'a') delete stored.get('a')!.series; };
+    const args = { series: 's1', name: 'Leto', coverPhotoId: 'a' }, answer = await call('update_series', args);
+    expect(answer.results.find((line: any) => line.photoId === 'a')).toMatchObject({ done: false, reason: expect.stringContaining('not in the series any more') });
+    expect(seriesOf('b')).toEqual({ id: 's1', name: 'Leto', cover: true });
+  });
+
+  it('leaves out what a repeated call would be refused for', async () => {
+    let failed = false;
+    before = id => { if (id === 'a') delete stored.get('a')!.series; if (id === 'y') stored.delete('y'); if (id === 'x' && !failed) { failed = true; offline(); } };
+    const args = { series: 's1', name: 'Leto', coverPhotoId: 'a', addPhotoIds: ['x', 'y'] }, first = await call('update_series', args);
+    const second = await call('update_series', asTold(args, first.note));
+    expect(second.error).toBeUndefined();
+    expect(seriesOf('x')).toEqual({ id: 's1', name: 'Leto' });
+  });
+
+  it('says that nothing was written when all is as asked', async () => {
+    const answer = await call('update_series', { series: 's1', name: TRIP.name, coverPhotoId: 'b', removePhotoIds: ['x'] });
+    expect(answer).toMatchObject({ saved: false, note: expect.stringContaining('already as asked') });
+    expect(answer.note).not.toContain('Reload');
+    expect(answer.results.every((line: any) => line.done)).toBe(true);
+    expect(writes).toEqual([]);
   });
 
   it('one photo that cannot be saved does not stop the others', async () => {
@@ -244,7 +322,8 @@ describe('dissolve_series', () => {
     expect(done(first)).toHaveLength(1);
     expect(first.series.photos).toBe(2);
     before = () => {};
-    expect(await call('dissolve_series', { series: 'Výlet do Vzorova' })).toMatchObject({ saved: true, series: { photos: 0 } });
+    expect(first.note).toContain('series "s1"');
+    expect(await call('dissolve_series', { series: 's1' })).toMatchObject({ saved: true, series: { photos: 0 } });
     expect(stored.size).toBe(7);
     expect(await listed()).toMatchObject([{ id: 's2' }]);
     expect(stored.get('a')).not.toHaveProperty('notInSeries'); // as in the app

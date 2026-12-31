@@ -186,7 +186,7 @@ describe('suggestion tools against Firestore', () => {
     expect(firestore.get('photos/p1')).toMatchObject({ series: { id, name: 'Vzorov' }, ...SIGNED });
     const backups = async () => (await readFile(nodePath.join(home, 'backups', (await readdir(nodePath.join(home, 'backups')))[0]), 'utf8')).split('\n').length;
     const count = await backups();
-    expect((await call('update_series', { series: id, addPhotoIds: ['p1'] })).data).toMatchObject({ saved: true, results: [{ photoId: 'p1', done: true }] });
+    expect((await call('update_series', { series: id, addPhotoIds: ['p1'] })).data).toMatchObject({ saved: false, results: [{ photoId: 'p1', done: true }] });
     expect(firestore.docs.get('photos/p1')).toBe(before);
     expect(await backups()).toBe(count);
     await call('update_series', { series: id, removePhotoIds: ['p1'] });
@@ -201,6 +201,14 @@ describe('suggestion tools against Firestore', () => {
     expect(results).toMatchObject([{ done: true }, { photoId: 'p2', done: false, reason: expect.stringContaining('Svadba vo Vzorove') }, { done: true }]);
     expect(series.photos).toBe(2);
     expect((firestore.get('photos/p2') as any).series.id).toBe('other');
+  });
+
+  it('photos deleted meanwhile do not stop the others', async () => {
+    firestore.put('photos/p5', { ...structuredClone(rawPhotos[2]), id: 'p5' });
+    firestore.beforePatch = path => { if (path === 'photos/p1') for (const id of ['p2', 'p3', 'p4']) firestore.docs.delete(`photos/${id}`); };
+    const { results } = (await call('create_series', { name: 'Vzorov', photoIds: ['p1', 'p2', 'p3', 'p4', 'p5'] })).data;
+    expect(results.map((line: any) => line.done)).toEqual([true, false, false, false, true]);
+    expect(results[3].reason).toContain('not in the archive any more');
   });
 
   it('a refused sign-in is told once, not for each photo', async () => {

@@ -29,9 +29,10 @@ export const planPutInSeries = (photo: ArchivePhoto, series: { id: string; name:
 
 const staysElsewhere = (photo: ArchivePhoto) => new Error(`It is in the series "${photo.series!.name}" now and stays there.`);
 
-/** Renames the series and sets its cover, or dissolves it (null). A photo that is in another series by now is refused. */
+/** Renames the series and sets its cover, or dissolves it (null). A photo that is in another series by now is refused, for a rename or cover also one in none. */
 export const planEditSeries = (photo: ArchivePhoto, id: string, edit: { name: string; coverId: string } | null): PhotoPatch | null => {
   if (photo.series && photo.series.id !== id) throw staysElsewhere(photo);
+  if (edit && !photo.series) throw new Error('It is not in the series any more: somebody took it out meanwhile.');
   return difference(photo, stored => editSeries(stored, id, edit));
 };
 
@@ -52,6 +53,7 @@ export const listSeries = (photos: ArchivePhoto[], text = '') => {
   })) };
 };
 
+/** `saved`: this call changed something. */
 export interface SeriesAnswer { saved: boolean; series: { id: string; name: string; photos: number } | null; results: PhotoResult[]; note?: string }
 
 const cleanName = (name: string) => {
@@ -68,11 +70,11 @@ const open = (photos: ArchivePhoto[], writer: SuggestionWriter) => {
   const saver = new PhotoSaver(writer);
   const save = async (id: string, plan: (photo: ArchivePhoto) => PhotoPatch | null) => {
     const photo = await saver.save(id, plan);
-    if (photo) now.set(id, photo);
+    if (photo) now.set(id, photo); else if (saver.is(id, 'gone')) now.delete(id);
     return Boolean(photo);
   };
   return {
-    before, saver, save, all,
+    before, saver, save, all, loaded,
     known: (ids: string[]) => {
       const missing = [...new Set(ids)].filter(id => !loaded.has(id));
       if (missing.length) throw new Error(`Nothing was saved. No photo with id ${missing.map(id => `"${id}"`).join(', ')}.`);
@@ -92,17 +94,18 @@ const open = (photos: ArchivePhoto[], writer: SuggestionWriter) => {
       return true;
     },
     answer: (id: string, name: string, goOn: string): SeriesAnswer => {
-      const after = all(), series = after.find(item => item.id === id), was = before.some(item => item.id === id), saved = saver.anyDone;
+      const after = all(), series = after.find(item => item.id === id), was = before.some(item => item.id === id), saved = saver.written;
       const notes = [
         goOn,
         ...before.filter(old => !after.some(item => item.id === old.id)).map(old => `The series "${old.name}" has no photos left, so it is gone.`),
-        saved ? 'Reload the app to see the change.' : '',
+        saved ? 'Reload the app to see the change.' : saver.results.every(({ done }) => done) ? 'Everything was already as asked, so nothing was written.' : '',
       ].filter(Boolean);
       return { saved, series: series || was ? { id, name: series?.name ?? name, photos: series?.photos.length ?? 0 } : null, results: saver.results, ...(notes.length ? { note: notes.join(' ') } : {}) };
     },
   };
 };
-const AGAIN = 'Not everything is saved. The same call again finishes the rest and leaves what is done.';
+/** What to leave out of a repeated call: with an id that is not in the archive it would be refused as a whole. */
+const without = (gone: string[]) => gone.length ? `, without the photos ${JSON.stringify(gone)}, which are not in the archive any more` : '';
 
 export interface CreateSeries { name: string; photoIds: string[]; coverPhotoId?: string; move?: boolean }
 
@@ -112,31 +115,40 @@ export const createSeries = async (photos: ArchivePhoto[], writer: SuggestionWri
   if (ids.length > MAX_PHOTOS) throw new Error(`Give at most ${MAX_PHOTOS} photos in one call; add the others with update_series.`);
   archive.known(ids);
   if (coverPhotoId && !ids.includes(coverPhotoId)) throw new Error('coverPhotoId has to be one of photoIds.');
-  const goOn = (series: string, left: string[], cover: boolean) =>
-    `call update_series with series "${series}"${left.length ? ` and addPhotoIds ${JSON.stringify(left)}` : ''}${cover ? ` and coverPhotoId "${coverPhotoId}"` : ''}`;
+  /** The calls that finish it. Photos that would be refused without `move` are apart, because the user has to want that. */
+  const goOn = (series: string, left: string[], cover: boolean) => {
+    const elsewhere = left.filter(id => archive.saver.is(id, 'refused') || !move && archive.loaded.get(id)?.series), free = left.filter(id => !elsewhere.includes(id));
+    const update = (add: string[], withCover: boolean, moving: boolean) =>
+      `call update_series with series "${series}"${add.length ? ` and addPhotoIds ${JSON.stringify(add)}` : ''}${withCover ? ` and coverPhotoId "${coverPhotoId}"` : ''}${moving ? ' and move: true' : ''}`;
+    const coverElsewhere = cover && elsewhere.includes(coverPhotoId!), coverHere = cover && !coverElsewhere;
+    return [
+      ...(free.length || coverHere ? [`To finish it, ${update(free, coverHere, move && free.length > 0)}.`] : []),
+      ...(elsewhere.length ? [`For the photos in another series, only when the user wants to take them out of it, ${update(elsewhere, coverElsewhere, true)}.`] : []),
+    ].join(' ');
+  };
 
   const taken = seriesCalled(archive.before, name);
   if (taken.length) {
     // Perhaps this very call was interrupted before: then it says how to finish it. It never makes a second series.
     const [same] = taken, left = ids.filter(id => !same.photos.some(photo => photo.id === id)), cover = Boolean(coverPhotoId && same.cover.id !== coverPhotoId);
     const help = taken.length > 1 || left.length === ids.length ? 'To add photos to it use update_series with its id, or choose another name.'
-      : left.length || cover ? `${ids.length - left.length} of these ${counted(ids.length)} are in it already. If an earlier call was interrupted, ${goOn(same.id, left, cover)}.`
+      : left.length || cover ? `${ids.length - left.length} of these ${counted(ids.length)} are in it already. ${goOn(same.id, left, cover)}`
         : 'All these photos are in it already, so there is nothing left to do.';
     throw new Error(`Nothing was saved. There is already a series ${taken.map(named).join(' and ')}. ${help}`);
   }
 
   const series = { id: randomUUID(), name };
   for (const id of ids) await archive.put(id, series, move, id === coverPhotoId);
-  const left = archive.saver.results.filter(({ done }) => !done).map(({ photoId }) => photoId);
+  const { saver } = archive, left = ids.filter(id => !saver.is(id, 'done') && !saver.is(id, 'gone'));
   return archive.answer(series.id, name, !left.length ? ''
-    : archive.saver.anyDone ? `The series exists now, without the photos that are not done. Do not create it again. To add them, ${goOn(series.id, left, Boolean(coverPhotoId && left.includes(coverPhotoId)))}.`
-      : archive.saver.incomplete ? AGAIN : '');
+    : saver.anyDone ? `The series exists now, without the photos that are not done. Do not create it again. ${goOn(series.id, left, Boolean(coverPhotoId && left.includes(coverPhotoId)))}`
+      : saver.incomplete ? `The series was not made. Send the same call again${without(ids.filter(id => saver.is(id, 'gone')))}.` : '');
 };
 
 export interface UpdateSeries { series: string; name?: string; coverPhotoId?: string; addPhotoIds?: string[]; removePhotoIds?: string[]; move?: boolean }
 
 export const updateSeries = async (photos: ArchivePhoto[], writer: SuggestionWriter, input: UpdateSeries): Promise<SeriesAnswer> => {
-  const archive = open(photos, writer), { save, change, put } = archive, { coverPhotoId, move = false } = input;
+  const archive = open(photos, writer), { saver, save, change, put } = archive, { coverPhotoId, move = false } = input;
   const newName = input.name === undefined ? undefined : cleanName(input.name);
   const adding = [...new Set(input.addPhotoIds)], removing = [...new Set(input.removePhotoIds)];
   if (newName === undefined && !coverPhotoId && !adding.length && !removing.length) throw new Error('Give at least one of name, coverPhotoId, addPhotoIds or removePhotoIds.');
@@ -152,27 +164,37 @@ export const updateSeries = async (photos: ArchivePhoto[], writer: SuggestionWri
   const taken = fold(name) === fold(oldName) ? [] : seriesCalled(archive.before, name).filter(item => item.id !== id);
   if (taken.length) throw new Error(`Nothing was saved. There is already a series ${taken.map(named).join(' and ')}. Choose another name.`);
 
-  // The photos that were in the series are renamed last: until all is done one of them has the old name, by which the same call finds the series again.
+  // The photos that were in the series are renamed last: when a call breaks off without an answer, the same call still finds the series by the old name.
   for (const photoId of adding) await put(photoId, { id, name }, move, photoId === coverPhotoId);
-  for (const photoId of removing) await save(photoId, photo => {
-    if (photo.series && photo.series.id !== id) throw staysElsewhere(photo);
-    return planPutInSeries(photo, null, false);
-  });
+  // Without the photos that were to replace them, taking out the last ones would end the series.
+  const emptied = adding.some(photoId => !saver.is(photoId, 'done')) && Boolean(archive.all().find(item => item.id === id)?.photos.every(photo => removing.includes(photo.id)));
+  for (const photoId of removing) {
+    if (emptied) { saver.refuse(photoId, 'Not taken out: the photos to be added are not in the series, so it would be left empty.'); continue; }
+    await save(photoId, photo => {
+      if (photo.series && photo.series.id !== id) throw staysElsewhere(photo);
+      return planPutInSeries(photo, null, false);
+    });
+  }
   const current = archive.all().find(item => item.id === id);
   const newCover = current?.photos.some(photo => photo.id === coverPhotoId) ? coverPhotoId : undefined;
   if (current && (newName !== undefined || newCover)) {
-    // As in the app, name and cover go to each photo in one write. The new cover comes first: if it cannot be saved, the old one stays.
+    // As in the app, name and cover go to each photo in one write. The new cover comes first, on the photo as it is now: without it the old one stays.
     const edit = (coverId: string) => (photo: ArchivePhoto) => planEditSeries(photo, id, { name, coverId });
-    const covered = newCover ? await change(newCover, edit(newCover)) : false;
+    const covered = newCover ? await save(newCover, edit(newCover)) : false;
     if (newName !== undefined || covered) for (const photo of current.photos) {
       if (photo.id !== newCover && !removing.includes(photo.id)) await change(photo.id, edit(covered ? newCover! : current.cover.id));
     }
   }
-  return archive.answer(id, name, archive.saver.incomplete ? AGAIN : '');
+  // By its id: after a rename the old name finds nothing.
+  const asked = [...adding, ...removing, ...(coverPhotoId ? [coverPhotoId] : [])], refusedAdds = adding.some(photoId => saver.is(photoId, 'refused'));
+  const noCover = coverPhotoId && !adding.includes(coverPhotoId) && saver.is(coverPhotoId, 'refused');
+  return archive.answer(id, name, !(saver.incomplete || refusedAdds) || !archive.all().some(item => item.id === id) ? ''
+    : `Not everything is saved. To finish it, send the same call again with series "${id}"${without([...new Set(asked)].filter(photoId => saver.is(photoId, 'gone')))}${noCover ? ', without coverPhotoId, because that photo is not in the series any more' : ''}${
+      refusedAdds ? ', and with move: true, only when the user wants to take photos out of another series' : ''}. What is done stays.`);
 };
 
 export const dissolveSeries = async (photos: ArchivePhoto[], writer: SuggestionWriter, reference: string): Promise<SeriesAnswer> => {
   const archive = open(photos, writer), { id, name, photos: members } = findSeries(photos, reference);
   for (const photo of members) await archive.save(photo.id, stored => planEditSeries(stored, id, null));
-  return archive.answer(id, name, archive.saver.incomplete ? AGAIN : '');
+  return archive.answer(id, name, archive.saver.incomplete ? `Not everything is saved. To finish it, call dissolve_series again with series "${id}".` : '');
 };

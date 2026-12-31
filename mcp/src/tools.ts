@@ -390,7 +390,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       finally { source.invalidate(); }
     } catch (error) { return failure(error); }
   };
-  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why.';
+  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything; "note" says how to finish what is not done.';
   const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
   const moveShape = z.boolean().optional().describe('true: also take photos out of another series they are in. Only when the user wants that; otherwise they are refused.');
 
@@ -408,7 +408,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('update_series', {
     title: 'Change a photo series',
-    description: `Renames a series, sets its cover, adds photos or takes photos out. ${savesAtOnce} Photos that are taken out stay in the archive, and the app does not suggest this series for them again. A series without photos is gone. After an interruption the same call finishes the rest.`,
+    description: `Renames a series, sets its cover, adds photos or takes photos out. ${savesAtOnce} Photos that are taken out stay in the archive, and the app does not suggest this series for them again. A series without photos is gone. After an interruption send the same call again with the id of the series.`,
     inputSchema: {
       series: z.string().describe('Id or whole name, from list_series.'),
       name: z.string().max(MAX_SERIES_NAME).optional().describe('New name.'),
@@ -422,7 +422,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('dissolve_series', {
     title: 'Dissolve a photo series',
-    description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption the same call finishes the rest.`,
+    description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption send the call again with the id of the series.`,
     inputSchema: { series: z.string().describe('Id or whole name, from list_series.') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, ({ series }) => seriesTool((photos, writer) => dissolveSeries(photos, writer, series)));
