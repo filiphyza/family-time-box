@@ -53,7 +53,11 @@ test('a comment of an earlier download does not nest', () => {
   expect(again('Staré.\nDátum: 1989\nPôvodný komentár: Eva\ns kravou')).toBe('Nové.\nPôvodný komentár: Eva\ns kravou');
   expect(again('Staré.\r\nKomentár (doplnil Claude): Eva')).toBe('Nové.\nKomentár (doplnil Claude): Eva');
   expect(again('Staré.\nDátum: 1989')).toBe('Nové.');
-  // The scan agent writes the keyword, too; its mark is gone from every file that the app has written.
+  expect(again('Staré.\nNa rube: Pre babku')).toBe('Nové.');
+  // The scan agent wrote the keyword into many scans, too: without a label of the app the comment is the file's own.
+  expect(again('Eva s kravou')).toBe('Nové.\nPôvodný komentár: Eva s kravou');
+  expect(again('Eva, Dátum: 1989')).toBe('Nové.\nPôvodný komentár: Eva, Dátum: 1989');
+  // Claude's mark is gone from every file that the app has written.
   expect(again('Eva', undefined, { byClaude: true })).toBe('Nové.\nKomentár (doplnil Claude): Eva');
 });
 

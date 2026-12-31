@@ -37,11 +37,15 @@ const withoutSuggestedPeople = (photo: Photo): Photo => {
   return { ...photo, faceTags, people: (photo.people || []).filter(name => !brought.has(personNameKey(name)) || confirmed.has(personNameKey(name))) };
 };
 
-/** The comment the file came with. That of an earlier download holds it after a label, among texts of the app; a file with Claude's mark was not written by the app. */
+/**
+ * The comment the file came with. That of an earlier download holds it after a label, among texts of the app. The keyword alone
+ * does not tell: the scan agent wrote it into many scans, too. A file with Claude's mark was not written by the app.
+ */
 const originalComment = ({ comment = '', keywords, byClaude }: FileDetails): { label: string; text: string } | undefined => {
-  if (byClaude || !keywordParts(keywords).photoId) return { label: byClaude ? CLAUDES_LABEL : ORIGINAL_LABEL, text: comment.trim() };
-  const [line, label] = [CLAUDES_LABEL, ORIGINAL_LABEL].flatMap(label => { const at = `\n${comment}`.indexOf(`\n${label} `); return at < 0 ? [] : [[at, label] as const]; }).sort(([a], [b]) => a - b)[0] ?? [];
-  return label === undefined ? undefined : { label, text: comment.slice(line! + label.length).trim() };
+  const startOf = (label: string) => `\n${comment}`.indexOf(`\n${label} `), has = (label: string) => startOf(label) >= 0;
+  if (byClaude || !keywordParts(keywords).photoId || ![DATE_LABEL, BACK_LABEL, ORIGINAL_LABEL, CLAUDES_LABEL].some(has)) return { label: byClaude ? CLAUDES_LABEL : ORIGINAL_LABEL, text: comment.trim() };
+  const [label] = [ORIGINAL_LABEL, CLAUDES_LABEL].filter(has).sort((a, b) => startOf(a) - startOf(b));
+  return label ? { label, text: comment.slice(startOf(label) + label.length).trim() } : undefined;
 };
 
 const facesOn = (photo: Photo, nameOf: (person: PhotoPerson) => string, directory: PeopleDirectory, enhanced: boolean): DownloadDetails['faces'] => {
