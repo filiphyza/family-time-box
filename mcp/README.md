@@ -58,7 +58,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 |---|---|
 | `archive_overview` | Totals, photos per decade, gaps (undated, no people, unnamed faces), top people, places and tags |
 | `search_photos` | Words (accents ignored), person, tag, place, date range, gaps; paged |
-| `get_photo` | Full metadata, confirmed vs unconfirmed AI suggestions, detected vs named faces |
+| `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces. Not the [file details](../FILE_DETAILS.md) |
 | `view_photo` | Thumbnails (up to 8), or the restored or original scan (up to 2; over 3.75 MB falls back to the thumbnail) |
 | `list_people` | Family tree people with relationships to the person who is signed in and photo counts, plus names tagged but not in the tree |
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |
@@ -92,10 +92,11 @@ not cleared. The family edits notes and clears marks in the app.
 
 | Tool | What it does |
 |---|---|
-| `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, exactly as the app's **Upload** button does |
+| `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, like the app's **Upload** button, but without [file details](../FILE_DETAILS.md) |
 
 It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free part is `utils/imageUploadCore.ts`):
-- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`, and dated from its Windows comment when it has one.
+- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`, and dated from its Windows comment when it has one, without marking a guessed date as unsure.
+- Unlike the app, it keeps no file details and suggests nothing from the file.
 - The image goes to `photos/<id>/original` in Storage, then the photo record is created with no description, place, people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
 - Faces, scene similarity and the thumbnail are made by the app the next time it is open, as for any upload.
 - Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (editors and the owner only, images below 60 MB) apply.
@@ -128,6 +129,9 @@ Safety rules, enforced by the connector:
 
 - A suggestion only fills an empty field or replaces another unconfirmed suggestion. Anything the family entered
   or confirmed is never changed. A tree detail that differs from an existing one is refused.
+- A suggestion that comes from the photo's own file ("From the file") is not replaced either, and `suggest_face_name`
+  refuses a photo while the name in its file still waits for the app. The hosted connector does both only once it is
+  published again, with the later connector release.
 - Photo suggestions use the app's existing AI markers (`aiMetadata`, `aiSuggested` face tags), with
   `suggestedBy: "Claude"` and an optional reason. Until confirmed they are not reported as facts, and they are not used as evidence.
 - Tree suggestions are kept in their own record (Firestore `archive/treeSuggestions`), never inside the tree, so a tree save
