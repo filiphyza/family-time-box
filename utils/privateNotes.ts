@@ -14,5 +14,5 @@ export const PHOTO_FILES = 'photoFiles';
 export const withNotes = <T extends object>(record: T, stored: { notes?: unknown } | undefined): T =>
   typeof stored?.notes === 'string' ? { ...record, notes: stored.notes } : record;
 /** A photo with its file details. */
-export const withFiles = (record: Photo, stored: { scans?: unknown } | undefined): Photo =>
+export const withFiles = <T extends object>(record: T, stored: { scans?: unknown } | undefined): T =>
   stored?.scans ? { ...record, fileDetails: stored.scans as Photo['fileDetails'] } : record;

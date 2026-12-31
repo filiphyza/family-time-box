@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CachedArchive } from '../src/archive';
 import { FolderSource } from '../src/folderSource';
 import { createServer, MAX_IMAGE_BYTES } from '../src/server';
+import { instructions } from '../src/tools';
 import { rawPhotos, tree } from './fixtures';
 
 let folder: string;
@@ -44,21 +45,43 @@ const parsed = async (name: string, args: Record<string, unknown> = {}) => {
 describe('MCP server', () => {
   it('offers read, suggestion, direct edit and upload tools, plus usage instructions', async () => {
     const { tools } = await client.listTools();
-    const readTools = ['archive_overview', 'get_document', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'list_tree_suggestions', 'search_documents', 'search_photos', 'view_document', 'view_photo'];
+    const readTools = ['archive_overview', 'get_document', 'get_family_tree', 'get_person', 'get_photo', 'list_people', 'list_series', 'list_tree_suggestions', 'search_documents', 'search_photos', 'view_document', 'view_photo'];
     const suggestionTools = ['suggest_face_name', 'suggest_person_details', 'suggest_photo_details', 'suggest_relative', 'withdraw_suggestion'];
-    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools, 'add_document_pages', 'add_photo_notes', 'create_document', 'mark_photo_unconfirmed', 'update_document', 'upload_photos'].sort());
+    expect(tools.map(tool => tool.name).sort()).toEqual([...readTools, ...suggestionTools, 'add_document_pages', 'add_photo_notes', 'create_document', 'create_series', 'dissolve_series', 'edit_photo_note', 'mark_photo_unconfirmed', 'set_needs_rescan', 'update_document', 'update_file_details', 'update_series', 'upload_photos'].sort());
     for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(readTools.includes(tool.name));
     for (const tool of tools) if (tool.name.startsWith('suggest_')) expect(tool.annotations?.destructiveHint).toBe(false);
     expect(client.getInstructions()).toContain('only ever suggestions');
     expect(client.getInstructions()).toContain('upload_photos');
   });
 
-  it('says that its uploads keep no file details', async () => {
-    const { description } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
-    for (const text of [description!, client.getInstructions()!]) {
-      expect(text).toContain('no file details');
-      expect(text).not.toMatch(/exactly (?:like|as) the app's Upload button/);
+  it('says what the answers about series mean and how to go on', async () => {
+    const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
+    for (const tool of ['create_series', 'update_series', 'dissolve_series']) expect(about(tool)).toContain('"saved" says whether this call changed anything');
+    for (const tool of ['update_series', 'dissolve_series']) expect(about(tool)).toContain('with the id of the series');
+    expect(about('dissolve_series')).toContain('"There is no series"');
+  });
+
+  it('says that the direct edits save at once, and where file data belongs', async () => {
+    const { tools } = await client.listTools(), about = (tool: string) => tools.find(({ name }) => name === tool)!.description!;
+    for (const tool of ['set_needs_rescan', 'update_file_details', 'edit_photo_note']) {
+      expect(about(tool)).toMatch(/at once \(no review\), so only when the user asked for this change; then say what was saved/);
+      expect(client.getInstructions()).toContain(tool);
     }
+    for (const tool of ['suggest_photo_details', 'add_photo_notes', 'update_file_details']) expect(about(tool)).toMatch(/File data .*belongs? in|File data .*belongs here/);
+  });
+
+  it('keeps the instructions short, as some clients cut them off, and names every tool that saves at once', async () => {
+    for (const local of [true, false]) expect(instructions(local).length, instructions(local)).toBeLessThanOrEqual(2000);
+    for (const { name, annotations } of (await client.listTools()).tools)
+      if (!annotations?.readOnlyHint && !/^(suggest|withdraw)_/.test(name)) expect(instructions(true)).toMatch(new RegExp(`save at once, without review: [^\\n]*\\b${name}\\b`));
+    expect(instructions(false)).not.toMatch(/upload_photos|create_document|add_document_pages/);
+  });
+
+  it('says that its uploads keep the file details, and how to add a better scan', async () => {
+    const { description, inputSchema } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
+    for (const text of [description!, client.getInstructions()!]) expect(text).toContain('file details');
+    expect(client.getInstructions()).toContain('rescanOf');
+    expect(Object.keys(inputSchema.properties!)).toContain('rescanOf');
   });
 
   it('refuses uploads when reading an archive folder', async () => {
@@ -81,6 +104,13 @@ describe('MCP server', () => {
     expect((await parsed('get_person', { person: 'Filip Hyža', relativeTo: 'Ján Hyža' })).relationshipAsSeenFrom.relationship).toBe('Son');
     expect((await parsed('list_people', { query: 'hyz' })).people).toHaveLength(5);
     expect((await parsed('get_family_tree', { focus: 'palo', steps: 1 })).peopleCount).toBe(3);
+  });
+
+  it('offers the series and rescan filters', async () => {
+    expect((await parsed('search_photos', { needsRescan: false })).total).toBe(4);
+    expect(await parsed('search_photos', { needsRescan: true })).toMatchObject({ total: 0 });
+    expect((await call('search_photos', { series: 'Svadba' })).content[0].text).toContain('no series');
+    expect(await parsed('get_photo', { photoId: 'p1' })).toMatchObject({ needsRescan: false });
   });
 
   it('reports bad input as a tool error', async () => {

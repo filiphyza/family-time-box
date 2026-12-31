@@ -50,7 +50,7 @@ const describer = (language: Language, { directory, photos }: SuggestionTargets)
     if (DATES.has(field)) return formatPartialDate(String(value), language);
     if (PERSON_IDS.has(field)) return person(value) ?? String(value);
     if (field === 'notInSeries') return photos?.find(({ series }) => series?.id === value)?.series?.name ?? '…';
-    if (field === 'separateFrom' || field === 'notWith') { const photo = photos?.find(({ id }) => id === value); return photo ? photo.description || photo.fileName : '…'; } // one of them; a deleted photo has no name any more
+    if (field === 'separateFrom' || field === 'notWith' || field === 'rescanOf') { const photo = photos?.find(({ id }) => id === value) ?? photos?.find(({ mergedIds }) => mergedIds?.includes(String(value))); return photo ? photo.description || photo.fileName : '…'; } // one of them; a deleted photo has no name any more
     if (field === 'role') return h.roles[value as keyof Words['roles']] ?? String(value);
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
   };

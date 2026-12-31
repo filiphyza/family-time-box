@@ -13,21 +13,65 @@ export interface DetectedFaceBox { id: string; x: number; y: number; width: numb
 export type ArchivePhoto = Omit<Photo, 'faceRecognition' | 'similarityIndex' | 'duplicateCheck' | 'isRestoring'> & {
   detectedFaceCount?: number; // Faces the on-device detector found, named or not.
   detectedFaces?: DetectedFaceBox[]; // Their boxes; the embeddings are dropped.
+  detailsUnread?: true; // The file details could not be read, so nobody knows whether there are any.
 };
 
 export type ImageVariant = 'thumbnail' | 'restored' | 'original';
 
 export interface ArchiveImage { data: Buffer; mimeType: string }
 
-/** Field paths (dots for nested fields) to new values; `undefined` deletes the field. */
+/**
+ * Field paths (dots for nested fields) to new values; `undefined` deletes the field. A photo's patch may also have
+ * `fileDetails.<scanId>.<field>`: that goes to its record in photoFiles.
+ */
 export type FieldPatch = Record<string, unknown>;
+export type FieldValues = [path: string[], value: unknown][];
+
+/** What of a photo's patch goes to the photo and its notes, and what to its file details, as paths in their record. */
+export const splitPatch = (patch: FieldPatch): { photo: FieldPatch; details: FieldValues } => {
+  const photo: FieldPatch = {}, details: FieldValues = [];
+  for (const [path, value] of Object.entries(patch)) {
+    if (path.split('.')[0] !== 'fileDetails') { photo[path] = value; continue; }
+    // The id of a scan can have dots, the name of a field has none.
+    const [, scanId, field] = /^fileDetails\.(.+)\.([^.]+)$/s.exec(path) ?? [];
+    if (!scanId) throw new Error(`"${path}" is no path of a file detail (fileDetails.<scanId>.<field>).`);
+    details.push([['scans', scanId, field], value]);
+  }
+  return { photo, details };
+};
+
+/** The values as one nested record; the deleted ones are not in it. */
+export const nested = (values: FieldValues): Record<string, any> => {
+  const body: Record<string, any> = {};
+  for (const [path, value] of values) {
+    if (value === undefined) continue;
+    let target = body;
+    for (const part of path.slice(0, -1)) target = target[part] ??= {};
+    target[path[path.length - 1]] = value;
+  }
+  return body;
+};
+
+/** Without them a change would be planned as if there were none. Keeps the code, by which the Admin SDK decides whether to try again. */
+export const detailsUnreadable = (cause: unknown): never => {
+  const { message, code } = cause as Error & { code?: unknown };
+  throw Object.assign(new Error(`The file details of this photo cannot be read, so nothing was changed. ${message}`, { cause }), code === undefined ? {} : { code });
+};
+/** For reading, the photos are worth more than their file details; they are marked with `detailsUnread`. */
+export const withoutDetails = (error: unknown): undefined => { console.warn('The file details cannot be read. The photos are shown without them.', (error as Error).message); };
+
+/** There is no such photo, or no longer. */
+export class PhotoGone extends Error {
+  constructor(id: string) { super(`No photo with id "${id}".`); }
+}
 
 /**
  * Writes suggestions and document details. Each update reads the current record, lets `plan` decide the change, and
- * writes only those fields, and only if nobody changed the record in between (else it retries).
+ * writes only those fields, and only if nobody changed the record in between (else it retries). A photo's plan can also
+ * be null: nothing to do, so nothing is written or backed up.
  */
 export interface SuggestionWriter {
-  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch): Promise<{ before: ArchivePhoto; patch: FieldPatch }>;
+  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch | null): Promise<{ before: ArchivePhoto; patch: FieldPatch | null }>;
   updateDocument(id: string, plan: (document: ArchiveDocument) => FieldPatch): Promise<void>;
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
   updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
@@ -39,7 +83,8 @@ export interface SuggestionWriter {
  */
 export interface ArchiveUploader {
   uploadImage(objectPath: string, bytes: Buffer, contentType: string): Promise<string>;
-  createPhoto(record: Record<string, unknown>): Promise<void>;
+  /** With its file details, if it has some. False: stored without them, as they cannot be saved. */
+  createPhoto(record: Record<string, unknown>): Promise<boolean>;
   createDocument(record: ArchiveDocument): Promise<void>;
 }
 

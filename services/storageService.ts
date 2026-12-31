@@ -9,6 +9,7 @@ import { createThumbnail, displaySource, hasThumbnail, thumbnailSource } from '.
 import { parseSharedAiSettings, setSharedAiSettings, type SharedAiSettings } from './aiKeys';
 import { documentRelinker, relinker, takeBackDocumentNames, takeBackPhotoNames, withPeople, type PhotoPeople, type Renamed } from '../utils/personDirectory';
 import { BrowserPhotoStorage } from './browserPhotoStorage';
+import type { ShowStored } from './movePage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, EditRefusedError, FolderDocumentBackend, NotSentError, sendEdit, type DocumentBackend, type ResultChange } from './documentStorage';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
 import { parseTree, treeRecords, type TreeChange, type TreePart, type TreeWritten } from './treeStorage';
@@ -153,6 +154,7 @@ export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<s
 
 /** Joining and changing scans is rare and only for the owner, so its code is loaded when it is first needed. */
 const loadScanStorage = loadOnDemand(() => import('./scanStorage'));
+const loadPageTools = loadOnDemand(() => import('./movePage'));
 
 // --- Helper for Base64 <-> Blob ---
 
@@ -715,7 +717,7 @@ class CloudStorageAdapter implements StorageAdapter {
     await setDoc(doc(this.db, 'archive', 'settings'), { ai: parseSharedAiSettings(value), ...signed }, { mergeFields: ['ai', ...Object.keys(signed)] });
   }
 
-  documentBackend(): DocumentBackend { return reportRefused(new CloudDocumentBackend(this.db, this.storage, () => this.readsNotes()), ['createRecord', 'editRecord', 'changeRecord', 'deleteRecord', 'putImage']); }
+  documentBackend(): DocumentBackend { return reportRefused(new CloudDocumentBackend(this.db, this.storage, () => this.readsNotes()), ['createRecord', 'editRecord', 'changeRecord', 'putImage']); }
   async loadMember(): Promise<Member | null> { return this.opener = await readOwnMember(this.db); }
   private opener?: Member | null; // who the archive was opened for
   /** The internal notes are refused to relatives, so nobody asks for them on their behalf. */
@@ -1199,7 +1201,10 @@ class StorageService {
       return store.save(document, base, again);
     });
   }
-  public deleteDocument(id: string): Promise<void> { return this.withDocuments(store => store.delete(id)); }
+  /** `others`: the documents that the page shows besides it, see services/movePage.ts. */
+  public deleteDocument(id: string, archive?: string | null, others: ArchiveDocument[] = [], show: ShowStored = () => {}): Promise<void> {
+    return this.workOnPages(archive, ({ deleteDocument }, store) => deleteDocument(store, id, others, show));
+  }
 
   /** Stores the images of a new page; the page joins the document once the document is saved with it. */
   public async storeDocumentPage(documentId: string, dataUrl: string, fileName: string): Promise<DocumentPage> {
@@ -1229,6 +1234,16 @@ class StorageService {
       } : {};
       await store.saveResult(id, images, stored => check(stored, url => store.reference(url)), change);
       return images;
+    });
+  }
+
+  /** For what services/movePage.ts does with one page or several documents of `archive`. */
+  public async workOnPages(archive: string | null | undefined, work: (tools: typeof import('./movePage'), store: DocumentStore) => Promise<void>): Promise<void> {
+    const tools = await loadPageTools();
+    return this.withDocuments(store => {
+      const open = this.archiveKey();
+      if (archive && open && open !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      return work(tools, store);
     });
   }
 

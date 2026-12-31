@@ -26,6 +26,11 @@ const unique = <T>(items: T[], key: (item: T) => unknown = item => item): T[] =>
 /** An empty list or group says as much as none: which of them is stored depends on how it was emptied. */
 export const filled = (value: unknown) => typeof value === 'object' && value && !Object.keys(value).length ? undefined : value;
 const alreadyJoined = (kept: Photo, removed: Photo) => Boolean(kept.mergedIds?.includes(removed.id));
+/** When one of the two was added as a better scan of the other: that other one. The better scan gives only the picture; what the family entered is on the old photo. */
+export const oldPhoto = (one: Photo, other: Photo): Photo | undefined => {
+  const isBetter = (photo: Photo, of: Photo) => Boolean(photo.rescanOf && (photo.rescanOf === of.id || of.mergedIds?.includes(photo.rescanOf)));
+  return isBetter(one, other) === isBetter(other, one) ? undefined : isBetter(one, other) ? other : one;
+};
 
 // --- Date, place, description, notes, series
 
@@ -50,8 +55,8 @@ const decide = (kept: Photo, removed: Photo, field: JoinField): 'kept' | 'remove
 
 const isMorePrecise = (date: string, than: string) => isPartialDate(date) && isPartialDate(than) && date.startsWith(`${than}-`);
 
-export const preselected = (kept: Photo, removed: Photo, fields: JoinField[]): JoinChoices['fields'] => Object.fromEntries(fields.map(field => [field,
-  field === 'description' || field === 'notes' ? hasText(kept[field], removed[field]) ? 'kept' : hasText(removed[field], kept[field]) ? 'removed' : 'both' : field === 'dateOfPhoto' && isMorePrecise(plain(removed.dateOfPhoto), plain(kept.dateOfPhoto)) ? 'removed' : 'kept']));
+export const preselected = (kept: Photo, removed: Photo, fields: JoinField[], old = oldPhoto(kept, removed)): JoinChoices['fields'] => Object.fromEntries(fields.map(field => [field,
+  old && field !== 'notes' ? old === kept ? 'kept' : 'removed' : field === 'description' || field === 'notes' ? hasText(kept[field], removed[field]) ? 'kept' : hasText(removed[field], kept[field]) ? 'removed' : 'both' : field === 'dateOfPhoto' && isMorePrecise(plain(removed.dateOfPhoto), plain(kept.dateOfPhoto)) ? 'removed' : 'kept']));
 
 const joinSuggestions = (value: string, one: AiMetadataValue, other: AiMetadataValue): AiMetadataValue => {
   const reason = unique([one.reason, other.reason].filter(Boolean)).join('\n'), suggestedBy = one.suggestedBy || other.suggestedBy;
@@ -75,10 +80,10 @@ const joinTexts = (kept: Photo, removed: Photo, choices: JoinChoices['fields']):
   return Object.keys(aiMetadata).length ? { ...result, aiMetadata } : result;
 };
 
-/** A value is uncertain when everybody who entered it was unsure. */
-const isUnsure = (value: string | undefined, field: 'dateOfPhoto' | 'location', photos: Photo[]): boolean => {
+/** A value is uncertain when everybody who entered it was unsure; the file of a better scan makes nothing certain or uncertain that the old photo has, too. */
+const isUnsure = (value: string | undefined, field: 'dateOfPhoto' | 'location', photos: Photo[], old?: Photo): boolean => {
   const holders = photos.filter(photo => plain(value) && plain(photo[field]) === plain(value)), entered = holders.filter(photo => !isSuggested(photo, field));
-  const sources = entered.length ? entered : holders;
+  const all = entered.length ? entered : holders, sources = old && all.includes(old) ? [old] : all;
   return sources.length > 0 && sources.every(photo => photo.unconfirmed?.[field === 'dateOfPhoto' ? 'date' : 'location']);
 };
 
@@ -269,8 +274,9 @@ const joinRejected = (kept: Photo, { rejected, detected }: PlacedFaces): Rejecte
 
 // --- The whole photo
 
-/** Both photos with their people written the same way. */
-const comparable = (kept: Photo, removed: Photo): [Photo, Photo] => [withKnownIds(kept), withKnownIds(withNamesOf(kept, removed))];
+/** Both photos with their people written the same way: as on the kept photo, or on the old one when the other is a better scan of it. */
+const comparable = (kept: Photo, removed: Photo): [Photo, Photo] => oldPhoto(kept, removed) === removed
+  ? [withKnownIds(withNamesOf(removed, kept)), withKnownIds(removed)] : [withKnownIds(kept), withKnownIds(withNamesOf(kept, removed))];
 
 export const joinQuestions = (kept: Photo, removed: Photo, match: ScanMatch | null): JoinQuestions => {
   if (alreadyJoined(kept, removed)) return { fields: [], faces: [], unplaced: [], unplacedRejections: 0 };
@@ -290,22 +296,28 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
   const [first, second] = comparable(kept, removed), placed = placeFaces(first, second, match);
   const faceTags = joinFaceTags(first, second, placed, choices.faces), rejectedFaces = joinRejected(first, placed);
   const { unsure, ...people } = joinPeople(first, second, faceTags, placed.unplaced);
-  const texts = joinTexts(kept, removed, choices.fields), series = joinSeries(kept, removed, choices.fields.series);
+  const old = oldPhoto(kept, removed), texts = joinTexts(kept, removed, choices.fields), series = joinSeries(kept, removed, choices.fields.series);
   const unconfirmed: Photo['unconfirmed'] = {
-    ...(isUnsure(texts.dateOfPhoto, 'dateOfPhoto', [kept, removed]) ? { date: true } : {}),
-    ...(isUnsure(texts.location, 'location', [kept, removed]) ? { location: true } : {}), ...(unsure.length ? { people: unsure } : {}),
+    ...(isUnsure(texts.dateOfPhoto, 'dateOfPhoto', [kept, removed], old) ? { date: true } : {}),
+    ...(isUnsure(texts.location, 'location', [kept, removed], old) ? { location: true } : {}), ...(unsure.length ? { people: unsure } : {}),
   };
   const separateFrom = unique([...(kept.separateFrom || []), ...(removed.separateFrom || [])]).filter(id => id !== kept.id && id !== removed.id);
   // What was declined about series, unless it contradicts what the joined photo has.
   const notInSeries = unique([...(kept.notInSeries || []), ...(removed.notInSeries || [])]).filter(id => id !== series?.id);
   const notWith = unique([...(kept.notWith || []), ...(removed.notWith || [])]).filter(id => id !== kept.id && id !== removed.id);
-  const declined = { ...removed.notFromSeries, ...kept.notFromSeries };
+  const declined = old === removed ? { ...kept.notFromSeries, ...removed.notFromSeries } : { ...removed.notFromSeries, ...kept.notFromSeries };
   if (declined.date === texts.dateOfPhoto) delete declined.date;
   if (declined.location === texts.location) delete declined.location;
   const otherScans = unique([...(kept.otherScans || []), ...scans], scan => scan.id);
 
+  // What the other photo is a better scan of is taken over now, as nobody knows it once that one is deleted. Otherwise a mark that
+  // names the other photo stays until then (withoutOwnRescan): when the join is taken back, the two are a pair again.
+  const inKept = new Set([kept.id, ...kept.mergedIds || []]), nowJoined = new Set([...inKept, removed.id, ...removed.mergedIds || []]);
+  const [mine, others] = [kept, removed].map(photo => photo.rescanOf && !inKept.has(photo.rescanOf) ? photo.rescanOf : undefined);
+  const rescanOf = mine && !nowJoined.has(mine) ? mine : others && !nowJoined.has(others) ? others : mine;
+
   // Everything about the shown scan stays the kept photo's: images, file name, revision, enhanced version, needsRescan, and what was computed from it.
-  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, notInSeries: _notIn, notWith: _notWith, notFromSeries: _notFrom, ...own } = kept;
+  const { autoSuggestions: _auto, aiMetadata: _ai, unconfirmed: _unsure, series: _series, separateFrom: _separate, notInSeries: _notIn, notWith: _notWith, notFromSeries: _notFrom, rescanOf: _rescan, ...own } = kept;
   return {
     ...own, ...texts, ...people, faceTags,
     ...(kept.rejectedFaces || rejectedFaces.length ? { rejectedFaces } : {}),
@@ -314,8 +326,23 @@ export const joinPhotos = (kept: Photo, removed: Photo, match: ScanMatch | null,
     mergedIds: unique([...(kept.mergedIds || []), ...(removed.mergedIds || []), removed.id]).filter(id => id !== kept.id),
     ...(series ? { series } : {}), ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
     ...(notInSeries.length ? { notInSeries } : {}), ...(notWith.length ? { notWith } : {}), ...(Object.keys(declined).length ? { notFromSeries: declined } : {}),
-    ...(separateFrom.length ? { separateFrom } : {}), ...(otherScans.length ? { otherScans } : {}),
+    ...(separateFrom.length ? { separateFrom } : {}), ...(rescanOf ? { rescanOf } : {}), ...(otherScans.length ? { otherScans } : {}),
   };
+};
+
+/** The joined photo once the other one is gone: it is no better scan of itself. */
+export const withoutOwnRescan = (photo: Photo): Photo => {
+  if (!photo.rescanOf || photo.rescanOf !== photo.id && !photo.mergedIds?.includes(photo.rescanOf)) return photo;
+  const { rescanOf: _, ...rest } = photo;
+  return rest;
+};
+
+/** The joined photo with the join taken back. `before`: as the page knew it then. */
+export const withoutJoin = (photo: Photo, removed: Photo, before: Photo): Photo => {
+  const { rescanOf, ...rest } = photo;
+  // After a reload nobody knows whether the mark was taken over from `removed`. Then it names that photo, so that the two stay a pair.
+  const mark = !before.mergedIds?.includes(removed.id) ? before.rescanOf : rescanOf && rescanOf === removed.rescanOf ? removed.id : rescanOf;
+  return { ...rest, mergedIds: (photo.mergedIds || []).filter(id => id !== removed.id), ...(mark ? { rescanOf: mark } : {}) };
 };
 
 /** Whether the kept value says everything that the removed one does. */

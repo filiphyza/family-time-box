@@ -97,6 +97,8 @@ describe.skipIf(!emulated)('security rules', () => {
     row('forget what was joined', ownerOnly, changed('photos/joined', { mergedIds: ['x'] }));
     row('forget everything that was joined', ownerOnly, changed('photos/joined', { mergedIds: deleteField() }));
     row('add a photo with several scans', ownerOnly, (db, me) => setDoc(doc(db, 'photos/new'), { id: 'new', originalUrl: 'x', otherScans: SCANS, ...signed(me) }));
+    row('add a better scan of another photo', editors, (db, me) => setDoc(doc(db, 'photos/new'), { id: 'new', originalUrl: 'x', rescanOf: 'p', ...signed(me) }));
+    row('take back that a photo is a better scan', editors, changed('photos/p', { rescanOf: deleteField() }));
     row('add a photo that others were joined into', ownerOnly, (db, me) => setDoc(doc(db, 'photos/new'), { id: 'new', originalUrl: 'x', mergedIds: ['x'], ...signed(me) }));
     row('change another detail of a photo with several scans', editors, changed('photos/joined', { date: '1951', people: ['A', 'B'] }));
     row('save a whole photo with its scans as they are', editors, (db, me) => setDoc(doc(db, 'photos/joined'), { id: 'joined', date: '1951', originalUrl: 'one', people: ['A'], otherScans: SCANS, mergedIds: ['x', 'y'], ...signed(me) }));
