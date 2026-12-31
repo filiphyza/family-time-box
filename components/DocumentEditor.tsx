@@ -3,10 +3,12 @@ import { Loader2, MapPin, RotateCcw, Sparkles, Trash2, Undo2, Wand2, X } from 'l
 import type { ArchiveDocument, Correspondent, DocumentPage, Language, QuarterTurns } from '../types';
 import { translations } from '../utils/translations';
 import { documentTranslations } from '../utils/documentTranslations';
+import { movePageTranslations } from '../utils/movePageTranslations';
 import { normalizePersonName } from '../utils/people';
 import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirectory';
 import * as AiService from '../services/aiProvider';
 import { AiResultUnused, aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { PageNotMoved } from '../services/documentStorage';
 import { rotatePicture, storageService } from '../services/storageService';
 import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
@@ -50,7 +52,7 @@ const focusOn = (element: HTMLElement | null) => element?.focus(); // when it ap
 
 export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, family, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
   const t = translations[language];
-  const d = documentTranslations[language];
+  const d = documentTranslations[language], m = movePageTranslations[language];
   const id = useId();
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', document.id);
@@ -73,7 +75,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
   const rotating = rotation?.state === 'running';
   const [moving, setMoving] = useState<{ page: DocumentPage; number: number } | null>(null);
   const [movedTo, setMovedTo] = useState<string | null>(null); // the name of the document
-  const working = isAnalyzing || removingRestored || rotating || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
+  const [removingPage, setRemovingPage] = useState(false);
+  const working = isAnalyzing || removingRestored || removingPage || rotating || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
   useEscapeKey(onClose, !isDeleting);
   useEffect(() => saveTyped, []); // a field that disappears is not left
 
@@ -89,11 +92,20 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
     const failures = await api.addPages(document.id, files);
     if (failures.length) setError(failures.map(failure => `${failure.fileName}: ${d.importErrors[failure.reason]}`));
   };
-  const removePage = (removed: DocumentPage, number: number) => {
+  const removalError = (reason: unknown, other: string) => reason instanceof PageNotMoved
+    ? { only: m.only, unknown: m.unchecked, last: d.lastPage, unsaved: m.moveErrors.unsaved() }[reason.reason as string] ?? other : other;
+  const removePage = async (removed: DocumentPage, number: number) => {
     if (!window.confirm(d.removePageConfirm(number))) return;
     const position = document.pages.findIndex(item => item.id === removed.id);
+    const removal = api.removePage(document.id, removed.id);
+    if (removal) { // it is shown in another document, too
+      setError(null);
+      setRemovingPage(true);
+      try { await removal; }
+      catch (reason) { console.error('Could not remove the page', reason); setError([removalError(reason, d.saveFailed)]); return; }
+      finally { setRemovingPage(false); }
+    }
     if (removed.id === page.id) onPageChange((document.pages[position + 1] || document.pages[position - 1]).id);
-    update(current => current.pages.length > 1 ? { ...current, pages: current.pages.filter(item => item.id !== removed.id) } : current);
   };
   const pageMoved = (target: ArchiveDocument) => {
     const position = document.pages.findIndex(item => item.id === moving!.page.id);
@@ -194,7 +206,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
     try { await api.remove(document.id); onClose(); }
     catch (reason) {
       console.error('Could not delete the document', reason);
-      setError([d.deleteFailed]);
+      setError([removalError(reason, d.deleteFailed)]);
       deletingRef.current = false;
       setIsDeleting(false);
     }
@@ -235,9 +247,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
             <EditorSection title={d.pages}>
               <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={can.remove ? removePage : undefined} onAdd={addPages}
                 onMove={can.remove && api.documents.length > 1 ? (item, number) => { setMovedTo(null); setMoving({ page: item, number }); } : undefined}
-                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored || rotating} language={language} />
+                adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored || removingPage || rotating} language={language} />
               {/* The button that was pressed is gone with its page, so the focus comes here. */}
-              {movedTo !== null && <p ref={focusOn} tabIndex={-1} role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.pageMoved(movedTo)}</p>}
+              {movedTo !== null && <p ref={focusOn} tabIndex={-1} role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{m.done(movedTo)}</p>}
             </EditorSection>
 
             <EditorSection title={d.sectionPeople}>

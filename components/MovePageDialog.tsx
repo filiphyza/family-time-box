@@ -10,6 +10,7 @@ import { resolveCorrespondent, type PeopleDirectory } from '../utils/personDirec
 import { comparePhotoDates } from '../utils/photoDates';
 import { searchMatcher } from '../utils/textSearch';
 import { translations } from '../utils/translations';
+import { movePageTranslations } from '../utils/movePageTranslations';
 import { ModalDialog } from './ModalDialog';
 
 interface Props {
@@ -25,7 +26,7 @@ interface Props {
 
 /** Chooses the document a page goes to, and stays open until it is there. */
 export const MovePageDialog: React.FC<Props> = ({ number, documents, directory, language, onMove, onMoved, onClose }) => {
-  const d = documentTranslations[language], t = translations[language];
+  const d = documentTranslations[language], m = movePageTranslations[language], t = translations[language];
   const group = useId();
   const search = useRef<HTMLInputElement>(null), open = useRef(true);
   const [query, setQuery] = useState('');
@@ -47,13 +48,13 @@ export const MovePageDialog: React.FC<Props> = ({ number, documents, directory, 
     try { await onMove(target.id); if (open.current) onMoved(target); }
     catch (error) {
       console.error('Could not move the page', error);
-      const reason = error instanceof PageNotMoved ? error.reason : 'failed';
-      setProblem([isRefused(error) && t.noPermission, d.moveErrors[reason](documentTitle(target))].filter(Boolean).join(' '));
+      const reason = error instanceof PageNotMoved ? error.reason : 'unchanged';
+      setProblem([isRefused(error) && t.noPermission, m.moveErrors[reason](documentTitle(target))].filter(Boolean).join(' '));
       setMoving(false);
     }
   };
 
-  return <ModalDialog title={d.movePageTitle(number)} note={d.movePageHelp} language={language} busy={moving} onClose={onClose}>
+  return <ModalDialog title={m.title(number)} note={m.help} language={language} busy={moving} onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); void move(); }} className="space-y-4">
       <fieldset disabled={moving} className="min-w-0 space-y-3">
         <input ref={search} type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label={d.search} placeholder={d.search} autoComplete="off"
@@ -72,9 +73,9 @@ export const MovePageDialog: React.FC<Props> = ({ number, documents, directory, 
       {!shown.length && <p role="status" className="text-sm text-ink-soft">{d.none}</p>}
       {problem && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">{problem}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-hairline pt-4">
-        {moving && <p role="status" className="mr-auto flex items-center gap-2 text-sm text-ink-soft"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{d.movingPage}</p>}
+        {moving && <p role="status" className="mr-auto flex items-center gap-2 text-sm text-ink-soft"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{m.moving}</p>}
         <button type="button" disabled={moving} onClick={onClose} className="min-h-[44px] rounded border border-edge bg-paper px-4 text-sm font-semibold hover:border-ink-soft disabled:opacity-45 sm:min-h-[36px]">{t.treeCancel}</button>
-        <button type="submit" disabled={!target || moving} className="min-h-[44px] rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-[36px]">{d.movePageSubmit}</button>
+        <button type="submit" disabled={!target || moving} className="min-h-[44px] rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-[36px]">{m.submit}</button>
       </div>
     </form>
   </ModalDialog>;

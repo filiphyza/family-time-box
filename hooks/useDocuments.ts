@@ -12,6 +12,7 @@ import { AppPartError } from '../utils/lazyLoad';
 import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 import { holdUnsent, trackWork } from '../utils/unsavedWork';
 import { EditRefusedError, NotSentError, PageNotMoved, type ResultChange } from '../services/documentStorage';
+import type { ShowStored } from '../services/movePage';
 import { SLOW_MS, useRetry } from './useRetry';
 import type { UploadProgress } from '../components/UploadZone';
 
@@ -323,35 +324,57 @@ export const useDocuments = () => {
     }
   };
 
-  /**
-   * Moves a stored page to the end of another document, and saves nothing else. It takes its turn with the saves of
-   * both. After a failure the page may be in both documents; doing it again never adds it twice.
-   */
-  const movePage = (from: string, pageId: string, to: string): Promise<void> => trackWork(async () => {
-    const archive = loadedArchive.current;
-    if (!archive) throw new ArchiveNotOpenError('The documents are being loaded.');
-    const saves = () => [from, to].flatMap(id => saving.current.get(id) ?? []);
-    // A save can wait for a connection for as long as there is none.
-    const tooLong = new Promise<never>((_, reject) => { window.setTimeout(() => reject(new PageNotMoved('unsaved')), 3 * SLOW_MS); });
-    tooLong.catch(() => {});
-    while (saves().length) await Promise.race([Promise.all(saves()), tooLong]);
-    if ([from, to].some(id => holds.current.has(id))) throw new PageNotMoved('unsaved');
-    if ((get(from)?.pages.length ?? 0) < 2) throw new PageNotMoved('last');
-    const moved = storageService.moveDocumentPage(archive, from, pageId, to, showStored);
-    const turn = () => moved.catch(() => {});
-    flush(from, turn);
-    flush(to, turn);
-    await moved;
-  });
-
-  const remove = (id: string): Promise<void> => trackWork(async () => {
+  /** The document is gone; so is everything this page keeps about it. */
+  const forget = (id: string) => {
     dirty.current.delete(id);
-    await saving.current.get(id);
-    await storageService.deleteDocument(id);
     release(id);
     show(latest.current.filter(document => document.id !== id));
     setSaveErrors(({ [id]: _, ...rest }) => rest);
     setLostEdits(current => current.filter(lost => lost.documentId !== id));
+  };
+
+  /** Runs `work` between the saves of these documents, and saves nothing else. The first one is open. `show`: see ShowStored. */
+  const inTurn = async (ids: string[], work: (show: ShowStored) => Promise<void>) => {
+    const saves = () => ids.flatMap(id => saving.current.get(id) ?? []);
+    // A save can wait for a connection for as long as there is none.
+    const tooLong = new Promise<never>((_, reject) => { window.setTimeout(() => reject(new PageNotMoved('unsaved')), 3 * SLOW_MS); });
+    tooLong.catch(() => {});
+    while (saves().length) await Promise.race([Promise.all(saves()), tooLong]);
+    const done = work((id, stored) => {
+      const base = committed.current.get(id);
+      if (!ids.includes(id) && saving.current.has(id)) return; // that save goes by what it knew
+      if (stored && base) showStored(id, document => rebase(base, document, stored));
+      else if (!stored && id !== ids[0]) forget(id);
+    });
+    for (const id of ids) flush(id, () => done.catch(() => {}));
+    await done;
+  };
+  const refuseUnsaved = (ids: string[]) => { if (ids.some(id => holds.current.has(id))) throw new PageNotMoved('unsaved'); };
+  const showing = (id: string, pageIds: string[]) => latest.current.filter(document => document.id !== id && document.pages.some(page => pageIds.includes(page.id))).map(document => document.id);
+
+  /** Moves a stored page to the end of another document. After a failure, doing it again never adds it twice. */
+  const movePage = (from: string, pageId: string, to: string): Promise<void> => trackWork(() => inTurn([from, to], async show => {
+    refuseUnsaved([from, to]);
+    await storageService.workOnPages(loadedArchive.current, (tools, store) => tools.movePage(store, from, pageId, to, show));
+  }));
+
+  /** Removes a page. One that is shown in another document as well is removed only while that one is stored: then it returns the work. */
+  const removePage = (id: string, pageId: string): Promise<void> | null => {
+    const others = showing(id, [pageId]);
+    if (others.length) return trackWork(() => inTurn([id, ...others], async show => {
+      refuseUnsaved([id]);
+      await storageService.workOnPages(loadedArchive.current, (tools, store) => tools.removeCopy(store, id, pageId, others, show));
+    }));
+    update(id, current => current.pages.length > 1 ? { ...current, pages: current.pages.filter(page => page.id !== pageId) } : current);
+    return null;
+  };
+
+  const remove = (id: string): Promise<void> => trackWork(async () => {
+    dirty.current.delete(id);
+    await saving.current.get(id);
+    await inTurn([id, ...showing(id, get(id)?.pages.map(page => page.id) ?? [])], show =>
+      storageService.deleteDocument(id, loadedArchive.current, latest.current.filter(document => document.id !== id), show));
+    forget(id);
   });
 
   /** Storage already updated the senders and recipients after a family tree change; show the same. */
@@ -367,6 +390,6 @@ export const useDocuments = () => {
   useEffect(() => anyLost ? holdUnsent() : undefined, [anyLost]);
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, updateStored, create, addPages, movePage, saveResult, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, updateStored, create, addPages, movePage, removePage, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;
