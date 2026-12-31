@@ -196,10 +196,28 @@ test("a maker's block and a preview that lie in or across the next segment stay"
     expect(segments(file).found.slice(0, 2).map(({ body }) => body.length)).toEqual([65_006, block.length - 65_000 + 6]);
     expect(written(file, given).equals(file)).toBe(true);
   }
-  // The main directory may be in the second segment itself.
-  const late = readExif(wholeExif(written(jpegWith(...exifSegments(old)))));
-  expect(late.exif.get(0x927c)).toEqual(readExif(old).exif.get(0x927c));
-  expect([late.next, ...late.main.keys()]).toEqual([66_000, 0x010f, 0x8769]);
+});
+
+test('an orientation that browsers do not read, as its directory lies in a further segment, does not begin to count', async ({ page }) => {
+  const main = { 0x010f: ascii('Vymyslená'), 0x0112: short(6) }, size = 2 + 3 * 12 + 4;
+  const block = filler => tiff({ main, exif: { 0x927c: raw(Buffer.alloc(filler, 7)) } }), start = block(40_000).readUInt32LE(4);
+  const split = (bytes, at) => [segment(0xe1, 'Exif\0\0', bytes.subarray(0, at)), ...exifSegments(bytes.subarray(at))];
+  const cases = { late: split(block(40_000), 20_000), 'late, too long for one': split(block(90_000), 65_000), 'cut before the orientation': split(block(40_000), start + 2 + 12), 'cut after the orientation': split(block(40_000), start + 2 + 24), 'whole in the first': split(block(40_000), start + size) };
+  await page.goto('/');
+  const shown = await page.evaluate(async ({ cases, details }) => {
+    const { writeMetadata } = await import('/utils/writeMetadata.ts'), canvas = Object.assign(document.createElement('canvas'), { width: 90, height: 61 });
+    const plain = new Uint8Array(await (await new Promise(done => canvas.toBlob(done, 'image/jpeg'))).arrayBuffer());
+    const size = async bytes => { const picture = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })); return [picture.width, picture.height]; };
+    const shown = {};
+    for (const [name, parts] of Object.entries(cases)) {
+      const file = new Uint8Array([...plain.subarray(0, 2), ...parts, ...plain.subarray(2)]), after = writeMetadata(file, details);
+      shown[name] = [await size(file), await size(after), new TextDecoder().decode(after).match(/stArea:x="(.*?)" stArea:y="(.*?)"/).slice(1).map(Number)];
+    }
+    return shown;
+  }, { cases: Object.fromEntries(Object.entries(cases).map(([name, parts]) => [name, [...Buffer.concat(parts)]])), details });
+  for (const [name, [before, after, face]] of Object.entries(shown)) { expect(after, name).toEqual(before); expect(face, name).toEqual(before[0] === 61 ? [0.5, 0.75] : [0.25, 0.5]); }
+  expect(shown.late[0]).toEqual([90, 61]);
+  expect(shown['whole in the first'][0]).toEqual([61, 90]);
 });
 
 test('segments after the first table of the picture, and second ones, keep no old texts and lose nothing else', () => {

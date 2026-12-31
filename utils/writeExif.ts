@@ -72,6 +72,11 @@ const kept = (block: ExifBlock, details: DownloadDetails): Record<'main' | 'exif
 };
 
 const mainStart = ({ bytes, littleEndian }: ExifBlock) => viewOf(bytes).getUint32(4, littleEndian);
+/** Whether these bytes hold the main directory to its last row. */
+export const holdsMainDirectory = (bytes: Uint8Array) => {
+  const block = readExif(bytes), start = block && mainStart(block);
+  return Boolean(block && start) && start! + 2 + viewOf(bytes).getUint16(start!, block!.littleEndian) * 12 <= bytes.length;
+};
 const MARK = [0x46, 0x54, 0x42, 0x31]; // "FTB1", then the length of the whole block
 /** Where an earlier download began to write; a second one takes that place again, so that the block does not grow. */
 const oursStart = (block: ExifBlock) => {

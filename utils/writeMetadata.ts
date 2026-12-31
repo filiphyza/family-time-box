@@ -2,7 +2,7 @@ import type { DownloadDetails } from './downloadDetails';
 import { entryNumber, readExif, type ExifBlock } from './exif';
 import { big, EXIF_HEADER, PHOTOSHOP_HEADER, PNG_XMP, readFileMetadata, small, startsWith, XMP_HEADER } from './fileMetadata';
 import { isDeviceText } from './fileDetails';
-import { appendExif, cleanText, shortened, withoutOutdated } from './writeExif';
+import { appendExif, cleanText, holdsMainDirectory, shortened, withoutOutdated } from './writeExif';
 import { FTB, mergeXmp, withoutOldXmp, type StoredPixels } from './writeXmp';
 import { readXmp } from './xmp';
 
@@ -149,13 +149,16 @@ const isExif = isPart(0xe1, EXIF_HEADER), isXmp = isPart(0xe1, XMP_HEADER), isEx
 const isPhotoshop = isPart(0xed, PHOTOSHOP_HEADER), isPictureList = isPart(0xe2, MPF_HEADER);
 const isJfif = (segment: Segment) => isPart(0xe0, 'JFIF\0')(segment) || isPart(0xe0, 'JFXX\0')(segment);
 
-/** EXIF blocks that can be read. One of more than 64 kB goes on in the next segments, so these are read as one. */
+/**
+ * EXIF blocks that can be read. One of more than 64 kB goes on in the next segments, so these are read as one. But browsers read
+ * only the first: with a directory beyond it, an orientation that they do not know would begin to count.
+ */
 const exifParts = (all: Segment[]) => {
   const parts: Segment[][] = [], content = ({ body }: Segment) => body.subarray(EXIF_HEADER.length);
   for (const segment of all.filter(isExif)) {
     const before = parts.at(-1)?.at(-1), isStart = ['II*\0', 'MM\0*'].some(header => startsWith(content(segment), header));
     if (isStart) parts.push([segment]);
-    else if (before && before.start + before.bytes.length === segment.start) parts.at(-1)!.push(segment);
+    else if (before && before.start + before.bytes.length === segment.start && holdsMainDirectory(content(parts.at(-1)![0]))) parts.at(-1)!.push(segment);
   }
   return parts.flatMap(segments => { const block = readExif(joined(...segments.map(content))); return block ? [{ segments, block }] : []; });
 };
