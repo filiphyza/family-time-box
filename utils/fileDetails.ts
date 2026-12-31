@@ -37,10 +37,15 @@ const calculatedPrintSize = ({ pixels, dpi }: FileMetadata) => {
 
 // "Vzorov?" or "Vzorov (?)"
 const unsureMark = /(?:\?+|\(\?+\))$/;
-const isUnsure = (value: string) => unsureMark.test(value);
-const withoutMark = (value: string) => value.replace(unsureMark, '').trim();
+export const isUnsure = (value: string) => unsureMark.test(value);
+export const withoutMark = (value: string) => value.replace(unsureMark, '').trim();
+/** The "?" of an unsure name at its end, also when years were written after it: "Ján Vzor? (1920)". */
+const writtenName = (value: string) => {
+  const [, name = value, mark, years = ''] = /^(.*?)\s*(\?+|\(\?+\))\s*(\([^()]*\d[^()]*\))?$/.exec(value) ?? [], whole = normalizePersonName(`${name} ${years}`);
+  return whole && mark ? `${whole}?` : whole;
+};
 
-/** What the keywords of the scans mean. A place keeps the "?" of an unsure one; with two different places there is none. */
+/** What the keywords of the scans mean. A place and a name keep the "?" of an unsure one; with two different places there is none. */
 export const keywordParts = (keywords: string[] = []): { place?: string; people: string[]; series?: string; printSize?: string; originalScan?: string; estimated: boolean; photoId?: string; other: string[] } => {
   const places = new Map<string, string>(), people = new Map<string, string>(), found: { series?: string; printSize?: string; originalScan?: string; photoId?: string } = {}, other: string[] = [];
   let estimated = false;
@@ -52,8 +57,8 @@ export const keywordParts = (keywords: string[] = []): { place?: string; people:
       const key = foldText(withoutMark(value));
       if (key && (!places.has(key) || isUnsure(value))) places.set(key, value);
     } else if (label === 'osoba') {
-      const name = normalizePersonName(withoutMark(value)), key = personNameKey(name);
-      if (name && !people.has(key)) people.set(key, name);
+      const name = writtenName(value), key = personNameKey(withoutMark(name)), before = people.get(key);
+      if (key && !before) people.set(key, name); else if (before && isUnsure(name) && !isUnsure(before)) people.set(key, `${before}?`);
     } else if (label === 'seria') found.series ??= value || undefined;
     else if (label === 'povodny sken') found.originalScan ??= value || undefined;
     else if (label === 'family time box foto') found.photoId ??= value || undefined;
@@ -109,8 +114,8 @@ export const newPhotoFrom = (id: string, details: FileDetails, automatic: boolea
 /** Names may have years typed after them on the photo: "Ján Vzor (1920)". */
 export const withoutYears = (name: string) => name.replace(/\s*\([\s\d*†?–-]+\)\s*$/, '');
 export const nameKey = (name: string) => personNameKey(withoutYears(name));
-/** The people the file names who are not on the photo, not even as a suggestion. */
+/** The people the file names who are not on the photo, not even as a suggestion. An unsure name has its "?". */
 export const namesNotOnPhoto = (photo: Photo, details: FileDetails): string[] => {
   const present = new Set([...photo.people || [], ...(photo.faceTags || []).map(({ name }) => name)].map(nameKey));
-  return keywordParts(details.keywords).people.filter(name => !present.has(nameKey(name)));
+  return keywordParts(details.keywords).people.filter(name => !present.has(nameKey(withoutMark(name))));
 };

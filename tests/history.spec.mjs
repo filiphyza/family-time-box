@@ -202,12 +202,13 @@ for (const action of ['created', 'deleted']) test(`the file details of a ${actio
 
 test('file details are named as in the photo editor, in Slovak too, and one scan needs no name', async ({ page }) => {
   const record = { kind: 'photo', targetId: 'one', scans: { s1: { fileName: 'lake.tif' }, s2: { fileName: 'hill.tif' } } };
-  const changes = [change('scans.s1.back', undefined, 'Pre Evu'), change('scans.s1.camera.make', undefined, 'Vzor'), change('scans.s1.printSizeCalculated', true)];
+  const changes = [change('scans.s1.back', undefined, 'Pre Evu'), change('scans.s1.originalScan', undefined, 'img12'), change('scans.s1.camera.make', undefined, 'Vzor'), change('scans.s1.printSizeCalculated', true)];
   await openCloudApp(page, { data: data({ h1: entry(1, { kind: 'file', targets: ['photo:one'], changes, record }) }), role: 'editor', language: 'sk' });
   await page.getByRole('button', { name: 'Nastavenia', exact: true }).click();
   await page.getByRole('dialog', { name: 'Konfigurácia', exact: true }).getByRole('button', { name: 'História zmien', exact: true }).click();
   const shown = page.getByRole('list', { name: 'Zmeny', exact: true }).locator(':scope > li');
   await expect(shown).toContainText('Text na rube: nič → Pre Evu');
+  await expect(shown).toContainText('Číslo pôvodného skenu: nič → img12');
   await expect(shown).toContainText('Fotoaparát: nič → Vzor');
   await expect(shown).not.toContainText(/printSize|lake\.tif/);
 });

@@ -30,7 +30,7 @@ const row = (page, name) => panel(page).locator('dl > div').filter({ has: page.l
 const labels = page => panel(page).locator('dt').allTextContents();
 const stored = page => page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadPhotos()).find(({ id }) => id === 'one'));
 const details = async page => Object.values((await stored(page)).fileDetails ?? {})[0];
-const EMPTY = ['File', 'Path on disk', 'Original scan', 'Print size', 'Text on the back'];
+const EMPTY = ['File', 'Path on disk', 'Earlier scan number', 'Print size', 'Text on the back'];
 
 test('closed at first, and opened and closed with Enter', async ({ page }) => {
   await seed(page, FULL);
@@ -50,7 +50,7 @@ test('closed at first, and opened and closed with Enter', async ({ page }) => {
 test('everything the file says is there in order, only four fields can be changed', async ({ page }) => {
   await seed(page, FULL);
   await fold(page).click();
-  expect(await labels(page)).toEqual(['File', 'Path on disk', 'Original scan', 'Print size', 'Title', 'Comment', 'Subject', 'Keywords', 'Author', 'Taken', 'Camera', 'GPS position', 'Text on the back']);
+  expect(await labels(page)).toEqual(['File', 'Path on disk', 'Earlier scan number', 'Print size', 'Title', 'Comment', 'Subject', 'Keywords', 'Author', 'Taken', 'Camera', 'GPS position', 'Text on the back']);
   for (const [name, text] of [['File', 'img100.tif'], ['Subject', 'Leto'], ['Keywords', 'leto; Osoba: Eva Vzorová; Osoba: Ján Vzor'], ['Author', 'Oskar Vzor'], ['Taken', 'July 12, 1975, 14:05'], ['Camera', 'Vzor V1'], ['GPS position', '48.12346, 17.50000']]) await expect(row(page, name)).toHaveText(text);
   await expect(row(page, 'Title')).toContainText('Pri jazere');
   await expect(row(page, 'Comment')).toContainText('Na člnkoch 1975');
@@ -63,7 +63,7 @@ test('everything the file says is there in order, only four fields can be change
 test('empty fields are left out, and a comment that only repeats the title is shown once', async ({ page }) => {
   await seed(page, { fileName: 'img100.tif', title: 'Pri jazere', comment: 'Pri jazere ', printSize: '9 × 13 cm' });
   await fold(page).click();
-  expect(await labels(page)).toEqual(['File', 'Path on disk', 'Original scan', 'Print size', 'Title', 'Text on the back']);
+  expect(await labels(page)).toEqual(['File', 'Path on disk', 'Earlier scan number', 'Print size', 'Title', 'Text on the back']);
   await expect(panel(page)).not.toContainText(/Claude|about/);
 });
 
@@ -73,7 +73,7 @@ test('a photo without details offers the fields that can be entered', async ({ p
   expect(await labels(page)).toEqual(EMPTY);
   await expect(row(page, 'File')).toHaveText('one.png'); // only shown, not stored
   await box(page, 'Text on the back').fill('Pre Evu');
-  await box(page, 'Original scan').focus();
+  await box(page, 'Earlier scan number').focus();
   await expect.poll(() => details(page)).toEqual({ back: 'Pre Evu' });
 });
 
@@ -102,7 +102,7 @@ test('a text is saved when its field is left, and Escape undoes it', async ({ pa
 test('closing the photo from the field saves its text, too', async ({ page }) => {
   await seed(page, FULL);
   await fold(page).click();
-  await box(page, 'Original scan').fill('img200');
+  await box(page, 'Earlier scan number').fill('img200');
   await editor(page).getByRole('button', { name: 'Close', exact: true }).click();
   await expect.poll(async () => (await details(page)).originalScan).toBe('img200');
 });
@@ -124,7 +124,7 @@ test('Escape also undoes a text that was saved while it was still typed', async 
 test('an emptied field goes, and an entered print size is not a calculated one any more', async ({ page }) => {
   await seed(page, FULL);
   await fold(page).click();
-  await box(page, 'Original scan').fill('');
+  await box(page, 'Earlier scan number').fill('');
   await box(page, 'Print size').fill('10 × 15 cm');
   await box(page, 'Print size').blur();
   const { originalScan, printSizeCalculated, ...others } = FULL;
@@ -234,6 +234,52 @@ test('a name that nobody in the tree has is added without its years', async ({ p
   await addEva(page);
   await expect.poll(() => peopleOf(page)).toEqual({ people: ['Eva Vzorová'], personIds: [] });
   await expect(nameList(page)).toHaveCount(0);
+});
+
+test('an unsure name keeps its question mark in the list, and is added without it, as unsure', async ({ page }) => {
+  await seed(page, { keywords: ['Osoba: Eva Vzorová?', 'Osoba: Ján Vzor (?)'] }, { ...TWO_EVAS });
+  await fold(page).click();
+  await expect(nameList(page).getByRole('listitem')).toContainText(['Eva Vzorová?', 'Ján Vzor?']);
+  await nameList(page).getByRole('button', { name: 'Add to photo: Ján Vzor?', exact: true }).click();
+  await expect.poll(async () => { const { people, unconfirmed } = await stored(page); return { people, unconfirmed }; }).toEqual({ people: ['Ján Vzor'], unconfirmed: { people: [{ name: 'Ján Vzor' }] } });
+  await addEva(page);
+  await expect(pickerOf(page)).toHaveValue('Eva Vzorová');
+  await listed(page).getByRole('option', { name: /1950/ }).click();
+  await expect.poll(async () => (await stored(page)).unconfirmed.people).toEqual([{ name: 'Ján Vzor' }, { name: 'Eva Vzorová', personId: 'eva-2' }]);
+  await expect(nameList(page)).toHaveCount(0);
+});
+
+test('a text on the back of another scan is shown while the shown scan has none', async ({ page }) => {
+  const others = ['scan-2', 'scan-3', 'scan-4'].map(id => ({ id, originalUrl: 'data:,', fileName: `${id}.png`, width: 1, height: 1 }));
+  await seed(page, { fileName: 'img100.tif' }, { otherScans: others });
+  await page.evaluate(async scan => {
+    const { storageService } = await import('/services/storageService.ts'), known = (await storageService.loadPhotos()).find(({ id }) => id === 'one');
+    await storageService.adapter.savePhoto({ ...known, fileDetails: { [scan]: { fileName: 'img100.tif' }, 'scan-2': { back: 'Pre krstnú\nmamu' }, 'scan-3': { back: 'Pre krstnú\nmamu' }, 'scan-4': { back: 'Leto' }, 'scan-2~x': { back: 'Unseen' }, gone: { back: 'Gone' } } });
+  }, SCAN);
+  await page.goto('/?photo=one&edit');
+  await fold(page).click();
+  const other = row(page, 'Text on the back (another scan)');
+  await expect(other).toHaveText(['Pre krstnú\nmamu', 'Leto']);
+  await expect(other.getByRole('textbox')).toHaveCount(0);
+  await expect(box(page, 'Text on the back')).toHaveValue('');
+  await box(page, 'Text on the back').fill('Pre Evu');
+  await box(page, 'Text on the back').blur();
+  await expect(other).toHaveCount(0);
+  expect((await stored(page)).fileDetails['scan-2'].back).toBe('Pre krstnú\nmamu');
+});
+
+test('a typed text has at most 8,000 letters, and a longer one that is stored is not cut', async ({ page }) => {
+  const long = 'ž'.repeat(9000);
+  await seed(page, { back: long, path: 'c/a.tif' });
+  await fold(page).click();
+  for (const name of ['Path on disk', 'Earlier scan number', 'Print size', 'Text on the back']) await expect(box(page, name)).toHaveAttribute('maxlength', '8000');
+  await expect(box(page, 'Text on the back')).toHaveValue(long);
+  await box(page, 'Text on the back').press('Control+End');
+  await page.keyboard.type('a');
+  await box(page, 'Text on the back').press('Backspace');
+  await box(page, 'Text on the back').blur();
+  await expect.poll(async () => (await details(page)).back).toBe(long.slice(1));
+  expect((await details(page)).path).toBe('c/a.tif');
 });
 
 test('search finds the texts of all scans that the photo has', async ({ page }) => {
@@ -381,11 +427,11 @@ for (const [how, leave] of [
 });
 
 test('a kept text can replace another one, and both are shown before', async ({ page }) => {
-  await typeDuring(page, 'turn', () => box(page, 'Original scan').fill('img200'));
-  await box(page, 'Original scan').fill('img300');
-  await box(page, 'Original scan').blur();
+  await typeDuring(page, 'turn', () => box(page, 'Earlier scan number').fill('img200'));
+  await box(page, 'Earlier scan number').fill('img300');
+  await box(page, 'Earlier scan number').blur();
   await expect.poll(async () => (await shownDetails(page))?.originalScan).toBe('img300');
-  const item = kept(page).filter({ hasText: 'Original scan' });
+  const item = kept(page).filter({ hasText: 'Earlier scan number' });
   await expect(item).toContainText('img200');
   await expect(item).toContainText('img300');
   await expect(item.getByRole('button', { name: 'Use here', exact: true })).toHaveCount(0);
@@ -395,9 +441,9 @@ test('a kept text can replace another one, and both are shown before', async ({ 
 });
 
 test('a text typed right before "Use here" is pressed is not replaced unseen', async ({ page }) => {
-  await typeDuring(page, 'turn', () => box(page, 'Original scan').fill('img200'));
-  const item = kept(page).filter({ hasText: 'Original scan' });
-  await box(page, 'Original scan').fill('img300');
+  await typeDuring(page, 'turn', () => box(page, 'Earlier scan number').fill('img200'));
+  const item = kept(page).filter({ hasText: 'Earlier scan number' });
+  await box(page, 'Earlier scan number').fill('img300');
   await press(item, 'Use here');
   await expect(item.getByRole('button', { name: 'Replace', exact: true })).toBeVisible();
   await expect.poll(async () => (await shownDetails(page))?.originalScan).toBe('img300');
@@ -548,13 +594,13 @@ test('failed kept texts that are used again are not added twice', async ({ page 
 });
 
 test('"Use here" counts a text that is still being typed', async ({ page }) => {
-  await typeDuring(page, 'turn', () => box(page, 'Original scan').fill('img200'));
+  await typeDuring(page, 'turn', () => box(page, 'Earlier scan number').fill('img200'));
   await expect(kept(page)).toHaveCount(2);
   const pressAtOnce = item => item.getByRole('button', { name: 'Use here', exact: true }).evaluate(button => button.click()); // the field keeps the focus
   await back(page).fill('Album');
   await pressAtOnce(kept(page).filter({ hasText: 'Pre Evu' }));
   await expect.poll(async () => (await shownDetails(page))?.back).toBe('Album\nPre Evu');
-  await box(page, 'Original scan').fill('img300');
+  await box(page, 'Earlier scan number').fill('img300');
   const item = kept(page).filter({ hasText: 'img200' });
   await pressAtOnce(item);
   await expect(item.getByRole('button', { name: 'Replace', exact: true })).toBeVisible();

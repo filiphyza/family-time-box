@@ -25,7 +25,7 @@ import { JobsButton, type PhotoSimilarityJob } from './JobsButton';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
 import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoFaceTag, removePhotoPerson, resolveFaceTag, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
-import { nameKey as fileNameKey, withDetail, withoutYears, type EditableDetail } from '../utils/fileDetails';
+import { isUnsure, nameKey as fileNameKey, withDetail, withoutMark, withoutYears, type EditableDetail } from '../utils/fileDetails';
 import { FROM_FILE, hasScan } from '../utils/fileSource';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { PhotoAnalysis } from '../services/captionPrompt';
@@ -345,20 +345,22 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
   // --- Sidebar Logic ---
 
-  const addPerson = (choice: PersonChoice) => {
+  const [choosing, setChoosing] = useState<{ name: string; unsure: boolean }>(); // a name from the file that several people have
+  const addPerson = (choice: PersonChoice & { unsure?: boolean }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const person = knownPerson(directory, choice);
     if (!person.name || directory.onPhoto(current).some(item => item.key === choiceKey(person))) return;
-    onUpdate({ ...addPhotoPerson(current, person),
+    const added = addPhotoPerson(current, person), unsure = choosing?.unsure && fileNameKey(choosing.name) === fileNameKey(person.name);
+    setChoosing(undefined);
+    onUpdate({ ...(choice.unsure || unsure ? setUnconfirmedPerson(added, person, true) : added),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
   };
 
-  const [choosing, setChoosing] = useState<{ name: string }>(); // a name from the file that several people have
   const addNamed = (written: string) => {
-    const name = withoutYears(written), [person, ...namesakes] = familyPeople.filter(({ name }) => fileNameKey(name) === fileNameKey(written));
-    if (namesakes.length) setChoosing({ name });
-    else addPerson(person ? { name: person.name, personId: person.id } : { name });
+    const unsure = isUnsure(written), name = withoutYears(withoutMark(written)), [person, ...namesakes] = familyPeople.filter(item => fileNameKey(item.name) === fileNameKey(name));
+    if (namesakes.length) setChoosing({ name, unsure });
+    else addPerson({ ...(person ? { name: person.name, personId: person.id } : { name }), unsure });
   };
 
   const removePerson = (person: PhotoPerson) => {
@@ -668,6 +670,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                     {peopleOnPhoto.map(person => { const suggested = aiPersonTag(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
                         <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : unsure ? 'border border-dashed border-oxblood bg-paper text-ink' : 'bg-slate-700 text-slate-200'}`}>
                             <span>{label}</span>
+                            {suggested && unsure && <UnconfirmedBadge language={language} compact />}
                             {suggested && <><AiSuggestionBadge by={suggested.suggestedBy} language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
                             {!suggested && <button type="button" aria-pressed={unsure} aria-label={`${t.unconfirmed}: ${label}`} title={unsure ? t.markConfirmed : t.markUnconfirmed} onClick={() => togglePersonUnconfirmed(person)}
                               className={unsure ? '' : 'flex h-5 w-5 items-center justify-center rounded-full border border-edge font-semibold text-ink-soft hover:border-oxblood hover:text-oxblood'}>{unsure ? <UnconfirmedBadge language={language} /> : '?'}</button>}

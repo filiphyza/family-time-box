@@ -58,14 +58,14 @@ test('a comment equal to the title stays; only an EXIF description that repeats 
 });
 
 test('long texts and many keywords are cut to what a record can hold', () => {
-  const many = 40_000, limit = 32_768;
+  const many = 40_000, limit = 8_000;
   const long = readFileMetadata(tiff({ main: { 0x9c9b: windowsText('ž'.repeat(many)), 0x9c9c: windowsText(`a${'😀'.repeat(many)}`), 0x9c9d: windowsText('x'.repeat(limit)), 0x0131: ascii('y'.repeat(many)) } }));
   expect([long.title.length, long.author.length, long.software.length]).toEqual([limit, limit, limit]);
   expect(long.comment === `a${'😀'.repeat(limit / 2 - 1)}`).toBe(true); // no half of a pair at the end
   const words = readFileMetadata(jpeg({ exif: tiff({ main: { 0x9c9e: windowsText(Array.from({ length: 499 }, (_, index) => `w${index}`).join(';')) } }), iptc: iptc([2, 25, 'a'], [2, 25, 'b'], [2, 25, 'c']) })).keywords;
   expect(words).toHaveLength(500);
   expect(words.at(-1)).toBe('a');
-  expect(readFileMetadata(tiff({ main: { 0x9c9e: windowsText(`${'a'.repeat(30_000)};${'b'.repeat(30_000)};c`) } })).keywords.map(word => word.length)).toEqual([30_000, limit - 30_000]);
+  expect(readFileMetadata(tiff({ main: { 0x9c9e: windowsText(`${'abcde'.split('').map(letter => letter.repeat(many)).join(';')};f`) } })).keywords.map(word => word.length)).toEqual([limit, limit, limit, limit, 768]); // together as many as before
   // A large packet is still read, and a text's limit counts bytes, whatever the type of its values.
   expect(readFileMetadata(tiff({ main: { 700: raw(Buffer.concat([packet, Buffer.alloc(1_000_000, 32)])) } }))).toEqual(texts);
   const wide = Buffer.alloc(5_000_000, 97);

@@ -5,7 +5,7 @@ import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { reviewFace, type ReviewItem } from '../utils/photoReview';
-import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
+import { choiceKey, isUnconfirmedPerson, type PeopleDirectory } from '../utils/personDirectory';
 import { AiSuggestionBadge, aiPersonTag } from './AiSuggestionBadge';
 import { FaceCutout } from './FaceCutout';
 import { FamilySuggestionList } from './lazyDialogs';
@@ -57,7 +57,8 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
           return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' ? 'flex-wrap' : ''}`}>
             {face && <FaceCutout src={photo.originalUrl} {...face} side={72} />}
             <div className={`min-w-0 space-y-1 ${face ? 'flex-1' : ''}`}>
-              <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge by={suggestedBy(item)} language={language} compact /> : <UnconfirmedBadge language={language} />}</p>
+              <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge by={suggestedBy(item)} language={language} compact /> : <UnconfirmedBadge language={language} />}
+                {item.source === 'ai' && item.field === 'person' && isUnconfirmedPerson(photo, item.person) && <UnconfirmedBadge language={language} compact />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>
             <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : 'contents'}>

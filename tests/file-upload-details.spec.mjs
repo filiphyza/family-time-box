@@ -174,6 +174,25 @@ for (const [what, options, texts] of [
   expect(await settled(page)).toMatchObject({ faceTags: [], people: [], autoSuggestions: { file: false } });
 });
 
+test('an unsure name is shown with its mark in the suggestion and in the review, and is unsure when it was confirmed, like a place', async ({ page }) => {
+  await open(page, { faces: 1 });
+  await upload(page, scan({ [KEYWORDS]: 'Osoba: Eva Vzorová?' }));
+  const photo = await settled(page);
+  expect(photo).toMatchObject({ people: ['Eva Vzorová'], faceTags: [{ name: 'Eva Vzorová', suggestedBy: 'file' }], unconfirmed: { people: [{ name: 'Eva Vzorová', personId: 'eva' }] } });
+  await page.goto(`/?photo=${photo.id}&edit`);
+  const confirm = editor(page).getByRole('button', { name: /^Confirm name: Eva Vzorová/ });
+  await expect(confirm.locator('xpath=..').getByRole('note', { name: 'Unconfirmed', exact: true })).toBeVisible();
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Review \(\d+\)$/ }).click();
+  const review = editor(page).getByRole('region', { name: 'Review', exact: true });
+  await expect(review.getByRole('listitem').filter({ hasText: 'Eva Vzorová' }).getByRole('note', { name: 'Unconfirmed', exact: true })).toBeVisible();
+  await page.goto(`/?photo=${photo.id}&edit`);
+  await confirm.click();
+  await expect.poll(async () => { const { faceTags: [{ aiSuggested }], unconfirmed } = await uploaded(page); return [Boolean(aiSuggested), unconfirmed.people]; }).toEqual([false, [{ name: 'Eva Vzorová', personId: 'eva' }]]);
+  await editor(page).getByRole('button', { name: /^Unconfirmed: Eva Vzorová/, pressed: true }).click();
+  await expect.poll(async () => (await uploaded(page)).unconfirmed.people).toEqual([]);
+});
+
 test('two names in the file wait for nothing', async ({ page }) => {
   await open(page, { faces: 1 });
   expect(await upload(page, scan({ [KEYWORDS]: 'Osoba: Eva Vzorová;Osoba: Anna' }))).not.toHaveProperty('autoSuggestions');

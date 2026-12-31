@@ -5,7 +5,9 @@ import type { Language, Photo } from '../types';
 import { storageService } from '../services/storageService';
 import { detailsOfShownScan, namesNotOnPhoto, shownScanId, type EditableDetail } from '../utils/fileDetails';
 import { fileDetailsTranslations, formatTaken } from '../utils/fileDetailsTranslations';
+import { MOST_LETTERS } from '../utils/fileSource';
 import { dropText, keepText, keptTexts, onKeptTexts, type KeptText } from '../utils/keptTexts';
+import { addText } from '../utils/movedDetails';
 import { translations } from '../utils/translations';
 import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 
@@ -33,7 +35,7 @@ const DetailField: React.FC<{ field: EditableDetail; label: string; value: strin
     });
   };
   const box = {
-    id, value: text, 'aria-describedby': help && draft === undefined ? `${id}-help` : undefined, onFocus: () => { before.current = undefined; },
+    id, value: text, maxLength: MOST_LETTERS, 'aria-describedby': help && draft === undefined ? `${id}-help` : undefined, onFocus: () => { before.current = undefined; },
     onKeyDown: (event: React.KeyboardEvent) => {
       const old = before.current ?? value;
       if (event.key !== 'Escape' || event.nativeEvent.isComposing || text === old) return;
@@ -51,7 +53,7 @@ const DetailField: React.FC<{ field: EditableDetail; label: string; value: strin
 
 /** Adds a kept text to the present one, unless that has it: from an earlier press whose save failed, or entered by hand. */
 const joinedText = (present: string, { value, using }: KeptText) =>
-  using !== undefined && present.includes(value) || `\n${present}\n`.includes(`\n${value}\n`) ? present : value.startsWith(`${present}\n`) ? value : `${present}\n${value}`;
+  using !== undefined && present.includes(value) ? present : addText(present, value);
 
 interface Props {
   photo: Photo;
@@ -91,7 +93,9 @@ export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange,
   };
   /** Before `place`, which has the focus, goes away. */
   const focusBeside = (place: Element | null) => ((place?.nextElementSibling ?? place?.previousElementSibling)?.querySelector('button') ?? toggle.current)?.focus();
-  const { fileName = photo.fileName, printSize, printSizeCalculated, title, comment, subject, keywords, author, taken, camera, gps, byClaude } = details ?? {};
+  const { fileName = photo.fileName, printSize, printSizeCalculated, title, comment, subject, keywords, author, taken, camera, gps, byClaude, back } = details ?? {};
+  // What is on the print is not hidden while a scan is shown that does not say it.
+  const otherBacks = back?.trim() ? [] : new Set((photo.otherScans ?? []).flatMap(({ id }) => { const text = photo.fileDetails?.[id]?.back; return text?.trim() ? [text] : []; }));
   const field = (name: EditableDetail, help?: string) => <DetailField key={`${scanId} ${name}`} field={name} label={f.fields[name]} value={details?.[name] ?? ''} help={help} onChange={change} onFocusLost={() => { leftBehind.current = scanId; }} />;
   const text = (name: keyof typeof f.fields, value?: string, claude = false) => value ? <Row label={f.fields[name]}>{value}{claude && <span className="ml-2 whitespace-nowrap rounded border border-hairline px-1 text-xs text-ink-soft">{f.byClaude}</span>}</Row> : null;
   const add = (event: React.MouseEvent<HTMLButtonElement>, name: string) => {
@@ -136,6 +140,7 @@ export const FileDetailsSection: React.FC<Props> = ({ photo, language, onChange,
           {text('camera', camera && [camera.make, camera.model].filter(Boolean).join(' '))}
           {text('gps', gps && `${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)}`)}
           {field('back')}
+          {[...otherBacks].map(text => <Row key={text} label={f.otherBack}>{text}</Row>)}
         </dl>
         {names.length > 0 && <div className="space-y-2 border-t border-hairline pt-3">
           <p id={`${panelId}-names`} className="text-ink-soft">{f.notOnPhoto}</p>

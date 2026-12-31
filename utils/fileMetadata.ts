@@ -1,4 +1,5 @@
 import { entryBytes, entryNumber, readExif, undeclaredText, undeclaredTexts, userCommentText, utf16Text, utf8Text, type ExifBlock, type ExifEntry } from './exif';
+import { MOST_LETTERS } from './fileSource';
 import { readXmp } from './xmp';
 
 /**
@@ -29,7 +30,7 @@ interface Parts {
 // Longer parts are damage, or offsets into the pixels of a scan.
 const MOST_BYTES = 1 << 22;
 // The texts are stored in a cloud record, which holds at most 1 MB.
-const MOST_LETTERS = 32_768, MOST_KEYWORDS = 500;
+const MOST_KEYWORDS = 500, LETTERS_OF_KEYWORDS = 32_768;
 /** The start of a text, without half of a surrogate pair at its end. */
 const cut = (text: string, limit = MOST_LETTERS) => text.length <= limit ? text : text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(limit - 1)) ? limit - 1 : limit).trimEnd();
 const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0', PHOTOSHOP_HEADER = 'Photoshop 3.0\0', EXIF_HEADER = 'Exif\0\0', PNG_XMP = 'XML:com.adobe.xmp\0';
@@ -164,10 +165,10 @@ const takenAt = (text = '') => {
 /** Each keyword once, as many as a record can hold. */
 const limitKeywords = (words: string[]) => {
   const kept = new Set<string>();
-  let left = MOST_LETTERS;
+  let left = LETTERS_OF_KEYWORDS;
   for (const word of words) {
     if (kept.size >= MOST_KEYWORDS || !left) break;
-    const text = cut(word.trim(), left);
+    const text = cut(word.trim(), Math.min(left, MOST_LETTERS));
     if (!text || kept.has(text)) continue;
     kept.add(text);
     left -= text.length;

@@ -121,7 +121,7 @@ test('a comment without a clear date gives none, and long ones take no time', ()
 test('keywords: known ones by any case, accents and spaces, the others as they are', () => {
   expect(keywordParts(['MIESTO :Vymyslená  Lúka', 'osoba: Eva Vzorová?', 'Osoba:Ján Vzor', 'OSOBA: eva vzorová', 'Seria: Žatva: deň 1', 'Povodny  sken : img100', 'family time box foto: abc-1',
     'Datum odhadnuty', 'format: 13x9cm', 'voz', 'Zdroj: album', 'Formát: neznámy'])).toEqual({
-    place: 'Vymyslená  Lúka', people: ['Eva Vzorová', 'Ján Vzor'], series: 'Žatva: deň 1', originalScan: 'img100', photoId: 'abc-1', estimated: true, printSize: '9 × 13 cm',
+    place: 'Vymyslená  Lúka', people: ['Eva Vzorová?', 'Ján Vzor'], series: 'Žatva: deň 1', originalScan: 'img100', photoId: 'abc-1', estimated: true, printSize: '9 × 13 cm',
     other: ['voz', 'Zdroj: album', 'Formát: neznámy'],
   });
   expect(keywordParts()).toEqual({ people: [], estimated: false, other: [] });
@@ -162,7 +162,8 @@ test('the camera\'s date is a suggestion, when the comment has none', () => {
 
 test('"(?)" makes a place and a name unsure, too', () => {
   expect(suggested({ keywords: ['Miesto: Vzorov (?)'] })).toMatchObject({ location: 'Vzorov', unconfirmed: { location: true } });
-  expect(keywordParts(['Osoba: Eva Vzorová (?)', 'Osoba: Ján Vzor ?', 'Osoba: (?)']).people).toEqual(['Eva Vzorová', 'Ján Vzor']);
+  expect(keywordParts(['Osoba: Eva Vzorová (?)', 'Osoba: Ján Vzor ?', 'Osoba: (?)']).people).toEqual(['Eva Vzorová?', 'Ján Vzor?']);
+  expect(keywordParts(['Osoba: Eva Vzorová', 'Osoba: eva vzorová?', 'Osoba: Ján Vzor? (1920)', 'Osoba: Oto Vzor (1920 – ?)']).people).toEqual(['Eva Vzorová?', 'Ján Vzor (1920)?', 'Oto Vzor (1920 – ?)']);
 });
 
 test('one place is suggested, two are not, and "?" makes it unsure', () => {
@@ -235,5 +236,6 @@ test('details belong to the scan that is shown', () => {
 
 test('names of the file that are not on the photo', () => {
   const file = details({ keywords: ['Osoba: Eva Vzorová', 'Osoba: Ján Vzor?', 'Osoba: Peter Vzor', 'Osoba: Mária Vzorová'] });
-  expect(namesNotOnPhoto({ people: ['eva  vzorová', 'Peter Vzor (1920)'], faceTags: [{ id: 't', name: 'Mária Vzorová', x: 1, y: 1 }] }, file)).toEqual(['Ján Vzor']);
+  expect(namesNotOnPhoto({ people: ['eva  vzorová', 'Peter Vzor (1920)'], faceTags: [{ id: 't', name: 'Mária Vzorová', x: 1, y: 1 }] }, file)).toEqual(['Ján Vzor?']);
+  expect(namesNotOnPhoto({ people: ['Ján Vzor'] }, details({ keywords: ['Osoba: Ján Vzor?'] }))).toEqual([]);
 });

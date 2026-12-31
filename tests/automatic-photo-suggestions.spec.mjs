@@ -231,6 +231,20 @@ test('a name somebody gave the face, or refused for it, wins over the file', asy
   expect(none).toEqual([null, null, null, null, null]);
 });
 
+test('an unsure name in the file is suggested as unsure, without its question mark', async ({ page }) => {
+  await page.goto('/');
+  const [added, listed] = await page.evaluate(async () => {
+    const { applyAutomaticPhotoSuggestions } = await import('/utils/automaticPhotoSuggestions.ts'), { SFACE_MODEL_ID } = await import('/services/faceRecognition.ts');
+    const face = { id: 'f', x: 10, y: 20, width: 20, height: 30, confidence: 1, embedding: Array.from({ length: 128 }, (_, index) => Number(index === 0)) };
+    const photo = { id: 'p', people: [], faceTags: [], faceRecognition: { modelId: SFACE_MODEL_ID, faces: [face] }, fileDetails: { 'p-legacy-v1': { keywords: ['Osoba: Eva Vzorová?'] } }, autoSuggestions: { faces: false, metadata: false, file: true } };
+    return [photo, { ...photo, people: ['Eva Vzorová'] }].map(item => applyAutomaticPhotoSuggestions(item, [], [{ id: 'eva', name: 'Eva Vzorová' }], { faces: false, metadata: false, file: true }));
+  });
+  expect(added).toMatchObject({ people: ['Eva Vzorová'], faceTags: [{ name: 'Eva Vzorová', personId: 'eva', aiSuggested: true, suggestedBy: 'file' }], unconfirmed: { people: [{ name: 'Eva Vzorová', personId: 'eva' }] } });
+  // The family named her on the photo already.
+  expect(listed.faceTags).toHaveLength(1);
+  expect(listed).not.toHaveProperty('unconfirmed');
+});
+
 test('queued editor saves preserve automatic results and failed automatic writes remain retryable', async ({ page }) => {
   await seed(page);
   const result = await page.evaluate(async () => {
