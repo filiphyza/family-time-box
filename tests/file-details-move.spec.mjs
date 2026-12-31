@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ascii, jpeg, loadSource, long, rational, raw, short, tiff, windowsText, xmp, xmpList } from './metadata-files.mjs';
 import { readParts, run } from '../scripts/move-file-details.mjs';
 
-const { diskPath, planMove, unaccounted } = await loadSource('utils/fileDetailsMove.ts');
+const { diskPath, markOf, planMove, unaccounted } = await loadSource('utils/fileDetailsMove.ts');
 const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
 
 // Everything here is invented.
@@ -67,6 +67,36 @@ test('a comment quoted as the family’s is not marked as Claude’s', () => {
   expect(plan(block(['Komentár zo súboru: žiadny']), { ...file, byClaude: undefined }).notes).toBe(block(['Komentár zo súboru: žiadny']));
 });
 
+test('a comment that the notes have anywhere else is not marked as Claude’s', () => {
+  const marked = (notes, comment, more) => plan(notes, { ...fromFile, comment, byClaude: true, ...more }).details.byClaude === true, long = 'Eva a Ján na dvore u babky';
+  for (const notes of [block([`Text na rube / pôvodný komentár: ${long}`], CONTEXT), `Na rube / poznámka: ${long}`, `Iné\n\n${long}\n\nIné`, `Komentár zo súboru (zo skenu img12): „${long}“ (doplnil Claude 1. 2. 2026).`, 'Eva a Ján\n na  dvore u babky',
+    `Babka povedala: ${long}, v lete.`, oneLine([`Názov: ${long}`, 'Miesto: neuvedené'])]) expect(marked(notes, long)).toBe(false);
+  for (const notes of ['', `${long}bkyn`, block([`Komentár zo súboru: žiadny (krátky popis doplnil Claude: „Leto – ${long}“)`]), 'Eva a Ján']) expect(marked(notes, long)).toBe(true);
+  // A short one has to be a whole line or value.
+  for (const notes of ['1975', 'Poznámka: 1975', 'Komentár na skene bol „1975“ a nič viac.', block(['Text na rube / pôvodný komentár: 1975'], CONTEXT), oneLine(['Komentár zo súboru: „1975“', 'Miesto: neuvedené'])]) expect(marked(notes, '1975')).toBe(false);
+  for (const notes of ['V roku 1975 na dvore.', block([`Súbor na disku: ${FILE}`]), 'Leto 1975']) expect(marked(notes, '1975')).toBe(true);
+  // Claude's own title repeats what Claude wrote; a person's paragraph does not.
+  const own = block([`Komentár zo súboru: žiadny (krátky popis doplnil Claude: „${long}“)`, `Názov: ${long}`]);
+  expect([marked(own, long), marked(`${long}\n\n${own}`, long)]).toEqual([true, false]);
+  expect(plan(`${long}\n\n${own}`, { ...fromFile, comment: long, title: long, byClaude: true }).notes).toContain('krátky popis doplnil Claude');
+});
+test('a mark that the archive has already keeps the line that denies it', () => {
+  const notes = block(['Komentár zo súboru: „U babky“', 'Miesto: neuvedené']), { title } = fromFile;
+  expect(plan(notes, { ...fromFile, comment: 'U babky' }, { title, comment: 'U babky', byClaude: true })).toMatchObject({ notes: block(['Komentár zo súboru: „U babky“']), details: { byClaude: true } });
+});
+test('why there is a mark, and a title that is a paragraph of the notes', () => {
+  const file = { ...fromFile, byClaude: true }, families = `Na dvore\n\n${block(['Miesto: neuvedené'])}`, options = { familyTitles: true };
+  const about = (notes, more) => markOf(notes, file, planMove(notes, file, {}, more).details);
+  expect(about('Leto')).toEqual({ mark: 'tag only', familyTitle: false });
+  expect(about(block(LINES))).toEqual({ mark: 'confirmed', familyTitle: false });
+  expect(about(block(['Komentár zo súboru: „cca 1975 – Na dvore“']))).toEqual({ mark: 'quoted', familyTitle: false });
+  expect(about(families)).toEqual({ mark: 'tag only', familyTitle: true });
+  expect(about(families, options)).toEqual({ mark: 'title', familyTitle: true });
+  for (const notes of ['Na dvore, leto', 'Na dvore\n(doplnil Claude)', block(['Názov: Na dvore'])]) expect(about(notes, options)).toEqual({ mark: 'tag only', familyTitle: false });
+  expect(planMove(families, file, {}).details.byClaude).toBe(true);
+  expect(planMove(families, file, { title: 'Na dvore', byClaude: true }, options).details.byClaude).toBe(true);
+});
+
 test('the newest place wins, and an older one that nothing else holds stays together with it', () => {
   const said = block([`Súbor na disku: ${FILE}`], CONTEXT), second = `Nové umiestnenie súboru (Claude 5. 2. 2026, podľa dátumu v aplikácii): ${MOVED}`;
   expect(diskPath(said)).toBe(FILE);
@@ -90,6 +120,7 @@ test('from the context of the archive only file data goes', () => {
 
 test('text on the back goes to its own field', () => {
   expect(plan(block(['Text na rube: „Eva – leto“.', 'Rub: Vzorov', 'Zadná strana: Vzorov']))).toMatchObject({ notes: '', details: { back: 'Eva – leto\nVzorov' } });
+  for (const line of ['Text na rube: žiadny', 'Rub: Žiadny.', 'Zadná strana: neuvedené.']) for (const notes of [block([line]), oneLine([line])]) expect([plan(notes).notes, plan(notes).details]).toEqual(['', fromFile]);
   expect(plan(block(['Text na rube: „Eva“'], CONTEXT))).toMatchObject({ notes: '', details: { back: 'Eva' } });
   for (const line of ['Text na rube: rub nebol skenovaný – Tvár neoznačená.', 'Rub: Eva – Poznámka: písané ceruzkou']) expect(plan(oneLine([line]))).toMatchObject({ notes: oneLine([line]), details: fromFile });
 });
@@ -126,6 +157,13 @@ test('a lost or an invented line is noticed', () => {
   expect(unaccounted(before, { notes: '', removed: [] })).toHaveLength(3);
   expect(unaccounted(before, { notes: `${before}\nEva`, removed: [] })).toEqual(['Eva']);
   expect(unaccounted(oneLine(['Miesto: neuvedené', 'Popis: Dvor']), { notes: META, removed: [{ line: 'Miesto: neuvedené' }] })).not.toEqual([]);
+});
+
+test('odd spaces in a block on one line are no alarm, a changed word is', () => {
+  const notes = `${META} – Miesto: neuvedené   – Osoby: susedia  – Názov: Na dvore  `;
+  expect(plan(notes)).toMatchObject({ notes: `${META} – Osoby: susedia `, removed: [{ why: 'says nothing' }, { why: 'in details' }] });
+  const { notes: after, removed } = planMove(notes, fromFile);
+  expect(unaccounted(notes, { notes: after.replace('susedia', 'susedi'), removed })).not.toEqual([]);
 });
 
 // --- The script
@@ -366,4 +404,78 @@ test('reading only parts of a file gives what the whole file gives', async () =>
     fs.writeFileSync(file, bytes);
     expect(readFileMetadata(await readParts(file))).toEqual(readFileMetadata(bytes));
   }
+});
+
+test('the first photos only, then the rest, and one restore for both', async () => {
+  const archive = setUp(Object.fromEntries(['p2', 'p3', 'p4', 'p5'].map(id => [id, [NOTES]]))), ids = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  const moved = () => ids.filter(id => archive.db.get('photoNotes', id).notes === AFTER);
+  await archive.makeReport();
+  archive.db.put('photoNotes', 'p1', { notes: 'Nové' }); // is not one of the first
+  for (const count of ['0', 'x', '1.5']) expect(await archive.call('--apply', '--report', archive.report, '--first', count)).toBe(1);
+  expect(await archive.makeReport('--first', '2')).toBe(1);
+  expect(await archive.call('--apply', '--report', archive.report, '--first', '2')).toBe(0);
+  expect(moved()).toEqual(['p2', 'p3']);
+  expect(archive.printed.join('\n')).toContain('still to move: 2');
+  await archive.call('--apply', '--report', archive.report, '--first', '1');
+  expect(moved()).toEqual(['p2', 'p3', 'p4']);
+  // Also with a new report, which knows nothing of the first photos.
+  await archive.makeReport();
+  expect(await archive.apply()).toBe(0);
+  expect(moved()).toEqual(['p2', 'p3', 'p4', 'p5']);
+  expect(await archive.call('--restore', archive.backups().sort().at(-1))).toBe(0);
+  expect(ids.map(id => archive.db.get('photoNotes', id).notes)).toEqual(['Nové', NOTES, NOTES, NOTES, NOTES]);
+  expect(ids.slice(1).map(id => archive.db.get('photoFiles', id).scans)).toEqual([{}, {}, {}, {}]);
+});
+
+test('a photo that was moved twice goes back to its first notes', async () => {
+  const archive = setUp(), away = `${archive.file}.away`;
+  fs.renameSync(archive.file, away); // without the file only a part is moved
+  await archive.makeReport(); await archive.apply();
+  const between = archive.db.get('photoNotes', 'p1').notes;
+  fs.renameSync(away, archive.file);
+  await archive.makeReport(); await archive.apply();
+  expect([between === NOTES, between === AFTER, archive.db.get('photoNotes', 'p1').notes]).toEqual([false, false, AFTER]);
+  const newest = archive.backups().sort().at(-1);
+  expect(await archive.call('--restore', newest)).toBe(0);
+  expect([archive.db.get('photoNotes', 'p1').notes, archive.db.get('photoFiles', 'p1').scans]).toEqual([NOTES, {}]);
+  // What somebody wrote between the two moves stays.
+  await archive.apply();
+  archive.db.put('photoNotes', 'p1', { notes: `${NOTES}\nEva` });
+  await archive.makeReport(); await archive.apply();
+  expect(await archive.call('--restore', archive.backups().sort().at(-1))).toBe(0);
+  expect(archive.db.get('photoNotes', 'p1').notes).toBe(`${NOTES}\nEva`);
+});
+
+test('a backup that is not whole restores nothing', async () => {
+  const archive = setUp({ p2: [NOTES] });
+  await archive.makeReport(); await archive.apply();
+  const [backup] = archive.backups(), whole = JSON.parse(fs.readFileSync(backup, 'utf8')), { writes } = archive.db;
+  expect(whole.count).toBe(2);
+  for (const change of [data => { data.moves.pop(); }, data => { data.moves.pop(); data.count = 1; }, data => { delete data.moves[1].before; }, data => { delete data.checksum; }, data => { data.moves[0].before = 'x'; }, data => { delete data.moves; }]) {
+    const next = structuredClone(whole);
+    change(next);
+    fs.writeFileSync(backup, JSON.stringify(next));
+    expect(await archive.call('--restore', backup)).toBe(1);
+    expect(archive.printed.join('\n')).toContain('The backup is not whole');
+  }
+  expect(archive.db.writes).toBe(writes);
+  fs.writeFileSync(backup, JSON.stringify(whole));
+  expect(await archive.call('--restore', backup)).toBe(0);
+  expect(archive.db.get('photoNotes', 'p2').notes).toBe(NOTES);
+});
+
+test('the report counts the marks, and keeps the decision about the titles for apply', async () => {
+  const tagged = `Na dvore\n\n${block([`Súbor na disku: ${FILE}`], CONTEXT)}`, quoted = `cca 1975 – Na dvore\n\n${tagged}`;
+  const archive = setUp({ p2: [tagged], p3: [quoted] }), says = (...lines) => { for (const line of lines) expect(archive.printed.join('\n')).toContain(line); };
+  await archive.makeReport();
+  says('confirmed by the notes: 1', 'by the tag only: 1', 'not marked, the notes quote the comment: 1', 'title is a paragraph of the notes: 1');
+  expect(fs.readFileSync(archive.report.replace('.json', '.txt'), 'utf8')).toMatch(/p2\t1975\t/);
+  await archive.makeReport('--part', '1/2', '--family-titles');
+  await archive.makeReport('--part', '2/2'); // of the other decision
+  expect(fs.existsSync(archive.report)).toBe(false);
+  await archive.makeReport('--part', '2/2', '--family-titles');
+  says('not marked, the title is the family’s: 1');
+  expect(await archive.call('--apply', '--report', archive.report, '--family-titles')).toBe(1);
+  expect(await archive.apply()).toBe(0);
+  expect(['p1', 'p2', 'p3'].map(id => archive.db.get('photoFiles', id).scans[`${id}-legacy-v1`].byClaude)).toEqual([true, undefined, undefined]);
 });

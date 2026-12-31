@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // One-off: moves what the scans' files say out of the internal notes into the file details (utils/fileDetailsMove.ts has the rules).
 //
-//   node scripts/move-file-details.mjs --key <service-account.json> --folder <folder that the paths in the notes start in> --report <file.json> [--part 1/6] [--new]
-//   node scripts/move-file-details.mjs --key <service-account.json> --report <file.json> --apply
+//   node scripts/move-file-details.mjs --key <service-account.json> --folder <folder that the paths in the notes start in> --report <file.json> [--part 1/6] [--new] [--family-titles]
+//   node scripts/move-file-details.mjs --key <service-account.json> --report <file.json> --apply [--first 20]
 //   node scripts/move-file-details.mjs --key <service-account.json> --restore <backup.json>
 //
 // The first form only reads: the archive and the scans. It writes the whole plan to the report, and beside it a text to look
@@ -10,8 +10,13 @@
 // --part does one part, and may be repeated; the last missing part joins them all. The parts are about the archive as the first
 // one read it; --new reads it again, and the other parts are then done anew, too.
 //
+// --family-titles: where the file's title is a paragraph of the notes, title and comment are not marked as added by Claude. The
+// report keeps that decision for --apply.
+//
 // --apply does what the report says, and nothing for a photo that changed since. It first saves all notes and file details next to
-// the key. It may be stopped and started again. --restore undoes it, except where something changed since.
+// the key. It may be stopped and started again. --first does only the first photos that are ready to move; later runs go on from
+// there. --restore undoes it, except where something changed since. The newest backup holds the moves of all runs.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,12 +25,12 @@ import { build } from 'esbuild';
 const { outputFiles: [{ text: code }] } = await build({ bundle: true, write: false, platform: 'node', format: 'esm', stdin: { resolveDir: fileURLToPath(new URL('..', import.meta.url)), contents: `
   export { entryBytes, entryNumber, readExif } from './utils/exif'; export { readFileMetadata } from './utils/fileMetadata'; export { toFileDetails } from './utils/fileDetails';
   export { hasScan, shownScanId } from './utils/fileSource'; export { sameValue } from './utils/photoChanges'; export { PHOTO_FILES, PHOTO_NOTES } from './utils/privateNotes';
-  export { diskPath, editedByHand, placesNamed, planMove, unaccounted } from './utils/fileDetailsMove';` } });
-const { diskPath, editedByHand, entryBytes, entryNumber, hasScan, PHOTO_FILES, PHOTO_NOTES, placesNamed, planMove, readExif, readFileMetadata, sameValue, shownScanId, toFileDetails, unaccounted }
+  export { diskPath, editedByHand, markOf, placesNamed, planMove, unaccounted } from './utils/fileDetailsMove';` } });
+const { diskPath, editedByHand, entryBytes, entryNumber, hasScan, markOf, PHOTO_FILES, PHOTO_NOTES, placesNamed, planMove, readExif, readFileMetadata, sameValue, shownScanId, toFileDetails, unaccounted }
   = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 const REPORT = 'file-details-move-report', PART = 'file-details-move-part', ARCHIVE = 'file-details-move-archive', BACKUP = 'file-details-move-backup';
-const SIGNATURE = { changedBy: 'script', changedVia: 'script' }, AT_ONCE = 4, FILES_AT_ONCE = 2, MOST_FAILURES = 10, EXAMPLES = 20;
+const SIGNATURE = { changedBy: 'script', changedVia: 'script' }, AT_ONCE = 4, FILES_AT_ONCE = 2, MOST_FAILURES = 10, EXAMPLES = 20, TITLES = 10;
 class Refused extends Error {}
 
 /** Calls `work` for each item, a few at a time. */
@@ -118,27 +123,29 @@ const scanNamed = (photo, places) => {
   if (named.length === 1) return named[0].id;
   return scans.length === 1 && !imageNumber(photo.fileName) ? scans[0].id : undefined; // a name that has no number tells nothing
 };
-const planPhoto = async (id, archive, folder) => {
+const planPhoto = async (id, archive, folder, options) => {
   const photo = { ...archive.photos[id], id }, before = archive.notes[id]?.notes, scans = archive.files[id]?.scans ?? {};
   if (typeof before !== 'string') return typeof photo.notes === 'string' && diskPath(photo.notes) ? { id, status: 'skipped', reason: 'the notes are still in the record of the photo' } : { id, status: 'nothing' };
-  const skipped = reason => ({ id, status: 'skipped', reason, before }), place = diskPath(before);
+  // After a move only the details name the place; the file may be there or say more by now.
+  const [moved, ...more] = placesNamed(before).length ? [] : Object.entries(scans).filter(([name, entry]) => !name.includes('~') && hasScan(photo, name) && entry.path);
+  const skipped = reason => ({ id, status: 'skipped', reason, before }), place = diskPath(before) ?? (more.length ? undefined : moved?.[1].path);
   if (!place) return placesNamed(before).length ? skipped('the newest place in the notes cannot be read') : { id, status: 'nothing', before, kept: planMove(before, {}).kept };
-  const scanId = scanNamed(photo, placesNamed(before));
+  const scanId = moved?.[0] ?? scanNamed(photo, placesNamed(before));
   if (!scanId) return skipped('not certain which scan the file is');
   const file = path.resolve(folder, place.replaceAll('\\', path.sep));
   if (path.isAbsolute(place) || path.win32.isAbsolute(place) || !inside(file, folder)) return skipped('the path leads out of the folder');
   const read = await lookAt(file), byScript = archive.files[id]?.changedVia === 'script';
   // Names with "~" are copies that a join keeps for itself.
   if (!byScript && Object.entries(scans).some(([name, entry]) => !name.includes('~') && editedByHand(entry, name === scanId ? read.fromFile : {}))) return skipped('a person edited the file details');
-  const stored = scans[scanId] ?? {}, { notes: after, details, removed, kept } = planMove(before, read.fromFile, stored), lost = unaccounted(before, { notes: after, removed });
+  const stored = scans[scanId] ?? {}, { notes: after, details, removed, kept } = planMove(before, read.fromFile, stored, options), lost = unaccounted(before, { notes: after, removed });
   const added = Object.fromEntries(Object.entries(details).filter(([field]) => stored[field] === undefined));
-  const plan = { id, scanId, place, ...read, scans, before, after, added, removed, kept, unaccounted: lost };
+  const plan = { id, scanId, place, ...read, scans, before, after, added, removed, kept, unaccounted: lost, ...stored.byClaude ? {} : markOf(before, read.fromFile, details) };
   if (lost.length) return { ...plan, status: 'skipped', reason: 'lines unaccounted for' };
   return { ...plan, status: after === before && !Object.keys(added).length ? 'nothing' : 'move' };
 };
 /** Whether the rules of today still say what the report says: it may be of an older version, or changed by hand. */
-const isSound = ({ scanId, before, after, added, scans, fromFile }) => {
-  const stored = scans[scanId] ?? {}, plan = planMove(before, fromFile, stored);
+const isSound = ({ scanId, before, after, added, scans, fromFile }, options) => {
+  const stored = scans[scanId] ?? {}, plan = planMove(before, fromFile, stored, options);
   return plan.notes === after && sameValue(plan.details, { ...stored, ...added }) && !Object.keys(added).some(field => stored[field] !== undefined) && !unaccounted(before, plan).length;
 };
 
@@ -153,8 +160,14 @@ const examplesOf = moves => {
   for (let turn = 0; chosen.length < Math.min(EXAMPLES, moves.length); turn++) for (const [kind, photos] of kinds) if (photos[turn] && chosen.length < EXAMPLES) chosen.push([kind, photos[turn]]);
   return chosen;
 };
+const isMarked = ({ mark }) => mark === 'confirmed' || mark === 'tag only', aboutTitles = photos => photos.filter(({ status, familyTitle, mark }) => status === 'move' && familyTitle && (isMarked({ mark }) || mark === 'title'));
+/** Some for the owner to judge, spread over the years. */
+const titlesOf = photos => {
+  const all = aboutTitles(photos).map(photo => ({ ...photo, year: /[\\/](\d{4})[\\/]/.exec(photo.place)?.[1] ?? '?' })).sort((a, b) => a.year < b.year ? -1 : a.year > b.year ? 1 : 0), count = Math.min(TITLES, all.length);
+  return Array.from({ length: count }, (_, at) => all[Math.floor((at + 0.5) * all.length / count)]);
+};
 const totalsOf = photos => {
-  const moves = photos.filter(({ status }) => status === 'move'), gone = moves.flatMap(({ removed }) => removed), why = reason => gone.filter(line => line.why === reason).length;
+  const moves = photos.filter(({ status }) => status === 'move'), marks = mark => moves.filter(photo => photo.mark === mark).length, gone = moves.flatMap(({ removed }) => removed), why = reason => gone.filter(line => line.why === reason).length;
   return [
     `photos: ${photos.length}`, `to move: ${moves.length}, of them with changed notes: ${moves.filter(({ before, after }) => before !== after).length}`, `nothing to do: ${photos.filter(({ status }) => status === 'nothing').length}`,
     ...countBy(photos.filter(({ status }) => status === 'skipped').map(({ reason }) => reason)).map(([reason, count]) => `skipped, ${reason}: ${count}`),
@@ -163,6 +176,9 @@ const totalsOf = photos => {
     ...countBy(gone.map(({ line }) => labelOf(line))).map(([label, count]) => `  ${label}: ${count}`),
     `lines of these blocks that stay: ${photos.reduce((sum, { kept = [] }) => sum + kept.length, 0)}`,
     `fields to fill: ${countBy(moves.flatMap(({ added }) => Object.keys(added))).map(([field, count]) => `${field} ${count}`).join(', ')}`,
+    `marked as added by Claude, confirmed by the notes: ${marks('confirmed')}`, `marked as added by Claude, by the tag only: ${marks('tag only')}`,
+    `not marked, the notes quote the comment: ${marks('quoted')}`, `not marked, the title is the family’s: ${marks('title')}`,
+    `photos with such a mark whose title is a paragraph of the notes: ${aboutTitles(photos).length}`,
     `lines unaccounted for: ${photos.reduce((sum, { unaccounted: lost = [] }) => sum + lost.length, 0)}`,
   ];
 };
@@ -172,13 +188,14 @@ const describe = ({ photos, project, readAt }) => {
   return [
     `${project}, read ${readAt}`, ...totalsOf(photos),
     ...examplesOf(moves).flatMap(([kind, { id, before, after, added }], index) => [heading(`Example ${index + 1}: ${id} (${kind})`), '--- notes before', before, '--- notes after', after, '--- file details added', JSON.stringify(added, null, 1)]),
+    heading('Titles that are a paragraph of the notes: who wrote them?'), ...titlesOf(photos).map(({ id, year, fromFile, scans, scanId }) => [id, year, scans[scanId]?.title ?? fromFile.title, scans[scanId]?.comment ?? fromFile.comment ?? ''].join('\t')),
     heading(`Files that are missing or cannot be read: ${files.length}`), ...files.map(({ id, file, place }) => `${id}\t${file}\t${place}`),
     heading(`Skipped photos: ${skipped.length}`), ...skipped.map(({ id, reason }) => `${id}\t${reason}`),
     ...[...kept].sort((a, b) => b[1].length - a[1].length).flatMap(([label, lines]) => [heading(`Stays: ${label}, ${lines.length}`), ...lines.map(({ id, line }) => `${id}\t${line}`)]),
   ].join('\n');
 };
 
-const report = async ({ db, project, folder, target, part, anew, log }) => {
+const report = async ({ db, project, folder, target, part, anew, familyTitles, log }) => {
   const name = target.replace(/\.json$/i, ''), archiveFile = `${name}.archive.json`, [number, count] = part ?? [1, 1], partFile = at => `${name}.part-${at}-of-${count}.json`;
   const old = part && !anew && fs.existsSync(archiveFile) ? readJson(archiveFile, ARCHIVE) : undefined;
   if (old && old.project !== project) throw new Refused('The parts there are of another archive.');
@@ -187,18 +204,18 @@ const report = async ({ db, project, folder, target, part, anew, log }) => {
   const ids = Object.keys(archive.photos).sort(), chosen = ids.slice(Math.floor((number - 1) * ids.length / count), Math.floor(number * ids.length / count)), since = performance.now();
   const seconds = () => `${((performance.now() - since) / 1000).toFixed(0)} s`, photos = [];
   let done = 0;
-  await each(chosen, FILES_AT_ONCE, async (id, index) => { photos[index] = await planPhoto(id, archive, folder); if (++done % 100 === 0) log(`${done} of ${chosen.length}, ${seconds()}`); });
+  await each(chosen, FILES_AT_ONCE, async (id, index) => { photos[index] = await planPhoto(id, archive, folder, { familyTitles }); if (++done % 100 === 0) log(`${done} of ${chosen.length}, ${seconds()}`); });
   const { readAt } = archive;
   let all = photos;
   if (part) {
-    writeJson(partFile(number), { kind: PART, project, readAt, folder, photos });
+    writeJson(partFile(number), { kind: PART, project, readAt, folder, familyTitles, photos });
     log(`Part ${number} of ${count}: ${chosen.length} photos, ${seconds()}, archive read ${readAt}`);
     const parts = Array.from({ length: count }, (_, at) => fs.existsSync(partFile(at + 1)) ? readJson(partFile(at + 1), PART) : undefined);
-    const missing = parts.flatMap((data, at) => data?.readAt === readAt && data.project === project && data.folder === folder ? [] : [at + 1]);
+    const missing = parts.flatMap((data, at) => data?.readAt === readAt && data.project === project && data.folder === folder && data.familyTitles === familyTitles ? [] : [at + 1]);
     if (missing.length) { fs.rmSync(target, { force: true }); log(`Parts still to do: ${missing.join(', ')}`); return; } // an older report is not left to be taken for this one
     all = parts.flatMap(data => data.photos);
   }
-  const result = { kind: REPORT, project, readAt, folder, photos: all };
+  const result = { kind: REPORT, project, readAt, folder, familyTitles, photos: all };
   writeJson(target, result);
   fs.writeFileSync(`${name}.txt`, describe(result));
   for (const line of totalsOf(all)) log(line);
@@ -239,20 +256,42 @@ const changeEach = async ({ db, log }, items, change) => {
 };
 const holds = (entry, fields) => Object.entries(fields).every(([field, value]) => sameValue(entry?.[field], value));
 
-const apply = async ({ db, project, target, keyFile, log }) => {
+const checksum = ({ checksum: _own, ...data }) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+/** A cut or changed backup would put back only a part, or something wrong. */
+const readBackup = file => {
+  const data = readJson(file, BACKUP), text = value => typeof value === 'string', group = value => Boolean(value) && typeof value === 'object';
+  if (!Array.isArray(data.moves) || data.count !== data.moves.length || data.checksum !== checksum(data)
+    || !data.moves.every(({ id, scanId, before, after, stored, added }) => [id, scanId, before, after].every(text) && group(added) && (stored === null || group(stored)))) throw new Refused('The backup is not whole. Nothing was changed.');
+  return data;
+};
+const isMoved = ({ scanId, after, added }, notes, scans) => notes === after && holds(scans[scanId], added);
+/** The moves of earlier runs, oldest first, and then these: a photo may be moved again after a new report. */
+const withEarlier = (folder, project, moves) => {
+  const names = fs.readdirSync(folder).filter(file => file.startsWith(`file-details-backup-${project}-`) && file.endsWith('.json')).sort();
+  const earlier = names.flatMap(name => readBackup(path.join(folder, name)).moves), own = new Set(moves.map(move => JSON.stringify(move)));
+  return [...new Map(earlier.map(move => [JSON.stringify(move), move])).entries()].flatMap(([text, move]) => own.has(text) ? [] : [move]).concat(moves);
+};
+
+const apply = async ({ db, project, target, keyFile, first, log }) => {
   const data = readJson(target, REPORT);
   if (data.project !== project) throw new Refused('The report is of another archive.');
-  const moves = data.photos.filter(({ status }) => status === 'move');
-  if (!moves.every(isSound)) throw new Refused('The report does not say what the script would do now. Make a new one.');
-  if (!moves.length) { log('Nothing to move.'); return 0; }
-  const { notes, files } = await readArchive(db, project), at = new Date().toISOString(), backup = path.join(path.dirname(path.resolve(keyFile)), `file-details-backup-${project}-${at.replace(/[:.]/g, '-')}.json`);
-  writeJson(backup, { kind: BACKUP, project, at, notes, files, moves: moves.map(({ id, scanId, before, after, scans, added }) => ({ id, scanId, before, after, stored: scans[scanId] ?? null, added })) });
-  readJson(backup, BACKUP);
+  const all = data.photos.filter(({ status }) => status === 'move');
+  if (!all.every(photo => isSound(photo, { familyTitles: data.familyTitles }))) throw new Refused('The report does not say what the script would do now. Make a new one.');
+  if (!all.length) { log('Nothing to move.'); return 0; }
+  const { notes, files } = await readArchive(db, project), scansOf = id => files[id]?.scans ?? {};
+  const ready = all.filter(move => !isMoved(move, notes[move.id]?.notes, scansOf(move.id)) && notes[move.id]?.notes === move.before && sameValue(scansOf(move.id), move.scans)), moves = first ? ready.slice(0, first) : all;
+  if (!moves.length) { log('Nothing left to move.'); return 0; }
+  const at = new Date().toISOString(), folder = path.dirname(path.resolve(keyFile)), backup = path.join(folder, `file-details-backup-${project}-${at.replace(/[:.]/g, '-')}.json`);
+  const saved = withEarlier(folder, project, all.map(({ id, scanId, before, after, scans, added }) => ({ id, scanId, before, after, stored: scans[scanId] ?? null, added })));
+  const content = JSON.parse(JSON.stringify({ kind: BACKUP, project, at, notes, files, count: saved.length, moves: saved }));
+  writeJson(backup, { ...content, checksum: checksum(content) });
+  readBackup(backup);
   log(`All notes and file details saved to ${backup}`);
+  if (first) log(`still to move: ${ready.length - moves.length}`);
   return changeEach({ db, log }, moves, ({ scanId, before, after, scans: planned, added }, { photo, notes: present, scans }) => {
     if (!photo) return { result: 'left alone, the photo is gone' };
     if (!hasScan(photo, scanId)) return { result: 'left alone, the scan is gone' };
-    if (present === after && holds(scans[scanId], added)) return { result: 'already moved' };
+    if (isMoved({ scanId, after, added }, present, scans)) return { result: 'already moved' };
     if (present !== before) return { result: 'left alone, the notes changed since the report' };
     if (!sameValue(scans, planned)) return { result: 'left alone, the file details changed since the report' };
     return { result: 'moved', ...(after === before ? {} : { notes: after }), ...(Object.keys(added).length ? { scans: { ...scans, [scanId]: { ...scans[scanId], ...added } } } : {}) };
@@ -260,9 +299,9 @@ const apply = async ({ db, project, target, keyFile, log }) => {
 };
 
 const restore = async ({ db, project, backup, log }) => {
-  const data = readJson(backup, BACKUP);
+  const data = readBackup(backup);
   if (data.project !== project) throw new Refused('The backup is of another archive.');
-  return changeEach({ db, log }, data.moves, ({ scanId, before, after, stored, added }, { photo, notes, scans }) => {
+  const undo = ({ scanId, before, after, stored, added }, { photo, notes, scans }) => {
     if (!photo) return { result: 'left alone, the photo is gone' };
     const entry = scans[scanId], filled = Object.keys(added).length > 0, own = sameValue(entry ?? {}, { ...stored, ...added });
     // Without the old notes the details have to stay: they are the only place left for what was moved.
@@ -270,37 +309,43 @@ const restore = async ({ db, project, backup, log }) => {
     if (before === after && (!own || !filled)) return { result: sameValue(entry ?? null, stored) ? 'already as before' : 'left alone, the file details changed since the move' };
     const { [scanId]: _entry, ...others } = scans;
     return { result: own ? 'put back' : 'notes put back, the file details changed since the move and stay', ...(before === after ? {} : { notes: before }), ...(own && filled ? { scans: stored ? { ...scans, [scanId]: stored } : others } : {}) };
-  });
+  };
+  // The newest move of each photo first, then the one before it.
+  const rounds = [...Map.groupBy(data.moves, ({ id }) => id).values()].flatMap(moves => moves.reverse().map((move, round) => ({ move, round })));
+  for (let round = 0, now; (now = rounds.filter(item => item.round === round)).length; round++) if (await changeEach({ db, log }, now.map(({ move }) => move), undo)) return 1;
+  return 0;
 };
 
 const optionsOf = args => {
   const options = {};
   for (let index = 0; index < args.length; index++) {
     const name = args[index].replace(/^--/, '');
-    if (['apply', 'new'].includes(name) && args[index] !== name) options[name] = true;
-    else if (['key', 'folder', 'report', 'restore', 'part'].includes(name) && args[index] !== name && args[index + 1] && !args[index + 1].startsWith('--')) options[name] = args[++index];
+    if (['apply', 'new', 'family-titles'].includes(name) && args[index] !== name) options[name] = true;
+    else if (['key', 'folder', 'report', 'restore', 'part', 'first'].includes(name) && args[index] !== name && args[index + 1] && !args[index + 1].startsWith('--')) options[name] = args[++index];
     else throw new Refused(`What is ${args[index]}? The first lines of the script show how to call it.`);
   }
   return options;
 };
 export const run = async (args, { connect, log = console.log }) => {
   try {
-    const { key, folder, report: target, restore: backup, part: partText, new: anew, ...options } = optionsOf(args);
+    const { key, folder, report: target, restore: backup, part: partText, new: anew, 'family-titles': familyTitles, first, ...options } = optionsOf(args);
     if (!key || !fs.existsSync(key)) throw new Refused('Pass --key <service-account.json> (Firebase console > Project settings > Service accounts).');
     let account;
     try { account = JSON.parse(fs.readFileSync(key, 'utf8')); } catch { throw new Refused('The key cannot be read.'); }
     const project = account.project_id;
     if (!project) throw new Refused('The key names no project.');
     if (backup) {
-      if (target || folder || partText || anew || options.apply) throw new Refused('--restore goes only with --key.');
+      if (target || folder || partText || anew || familyTitles || first || options.apply) throw new Refused('--restore goes only with --key.');
       return await restore({ db: await connect(account), project, backup, log });
     }
     if (!target || !/\.json$/i.test(target)) throw new Refused('Pass --report <file.json>.');
     if (options.apply) {
-      if (folder || partText || anew) throw new Refused('--apply goes only with --key and --report.');
+      if (folder || partText || anew || familyTitles) throw new Refused('--apply goes only with --key, --report and --first. The rest is in the report.');
+      if (first !== undefined && !/^[1-9]\d*$/.test(first)) throw new Refused('--first is a number of photos.');
       checkPrivate(key);
-      return await apply({ db: await connect(account), project, target, keyFile: key, log });
+      return await apply({ db: await connect(account), project, target, keyFile: key, first: first && Number(first), log });
     }
+    if (first) throw new Refused('--first goes only with --apply.');
     if (!folder || !fs.existsSync(folder)) throw new Refused('Pass --folder <the folder that the paths in the notes start in>.');
     checkPrivate(target);
     if (inside(target, folder)) throw new Refused('The report has to be outside the scans.');
@@ -308,7 +353,7 @@ export const run = async (args, { connect, log = console.log }) => {
     const part = partText?.split('/').map(Number);
     if (part && !(part.length === 2 && part.every(Number.isInteger) && part[0] >= 1 && part[0] <= part[1])) throw new Refused('--part is a number of parts, such as 1/6.');
     fs.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
-    await report({ db: await connect(account), project, folder: path.resolve(folder), target: path.resolve(target), part, anew, log });
+    await report({ db: await connect(account), project, folder: path.resolve(folder), target: path.resolve(target), part, anew, familyTitles: Boolean(familyTitles), log });
     return 0;
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
