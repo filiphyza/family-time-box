@@ -285,8 +285,9 @@ test.describe('joining', () => {
     await page.evaluate(async () => {
       const { storageService } = await import('/services/storageService.ts'), { joinPhotos, loadFamilyTree } = storageService;
       storageService.joinPhotos = (...args) => {
-        const onKept = args.pop();
-        return joinPhotos.call(storageService, ...args, async () => { await new Promise(resolve => { window.goOn = resolve; }); await onKept(); }).finally(() => { window.joinEnded = true; });
+        const onKept = args[5];
+        args[5] = async () => { await new Promise(resolve => { window.goOn = resolve; }); await onKept(); };
+        return joinPhotos.apply(storageService, args).finally(() => { window.joinEnded = true; });
       };
       storageService.loadFamilyTree = async () => { window.treeLoading = true; await new Promise(resolve => { window.treeAnswers = resolve; }); return loadFamilyTree.call(storageService); };
     });
@@ -329,6 +330,110 @@ test.describe('joining', () => {
     await expect(joining(page).getByRole('alert')).not.toContainText('nothing was changed');
     await expect(button(joining(page), 'Try again')).toHaveCount(0);
   });
+});
+
+test('a text whose save had failed is saved before two photos are joined, or they are not', async ({ page }) => {
+  await start(page, { address: '?page=photos&edit' });
+  const [shown, other] = ['b', 'a'];
+  await tile(page, shown).click();
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto } = adapter;
+    adapter.savePhoto = async () => { throw new Error('Test failure'); };
+    window.online = () => { adapter.savePhoto = savePhoto; };
+  });
+  await editorOf(page).getByRole('button', { name: 'File details', exact: true }).click();
+  const back = editorOf(page).getByRole('textbox', { name: 'Text on the back', exact: true });
+  await back.fill('Pre Evu');
+  await back.blur();
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+  await editorOf(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+  await join(page);
+  await expect(joining(page).getByRole('alert')).toBeVisible();
+  expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'b']);
+  await page.evaluate(() => window.online());
+  await button(joining(page), 'Try again').click();
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  const photos = await stored(page);
+  expect(photos[shown]).toBeUndefined();
+  expect(Object.values(photos[other].fileDetails)).toEqual([{ back: 'Pre Evu' }]);
+});
+
+/** The page has something in `b` that could not be saved, and another device joins the two photos. */
+const typedThenJoinedElsewhere = async (page, type) => {
+  await start(page, { address: '?page=photos&edit' });
+  await tile(page, 'b').click();
+  await page.evaluate(async () => {
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { savePhoto } = adapter;
+    adapter.savePhoto = async () => { throw new Error('Test failure'); };
+    window.online = () => { adapter.savePhoto = savePhoto; };
+  });
+  await type();
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+  await editorOf(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+  await startJoining(page);
+  await page.evaluate(async () => {
+    online();
+    const { storageService: { adapter } } = await import('/services/storageService.ts'), { joinPhotos } = await import('/services/scanStorage.ts');
+    const photos = new Map((await adapter.loadPhotos()).map(photo => [photo.id, photo])), [a, b] = ['a', 'b'].map(id => photos.get(id));
+    await joinPhotos(work => work({ adapter, photos: () => [...photos.values()], remember: () => {}, forget: () => {} }), a, b, [a, b], null, { fields: {}, faces: {} }, async () => {});
+  });
+  await button(joining(page), 'Join photos').click();
+};
+test('a file text that was not saved waits at the kept photo when another device joined the two', async ({ page }) => {
+  await typedThenJoinedElsewhere(page, async () => {
+    await editorOf(page).getByRole('button', { name: 'File details', exact: true }).click();
+    const back = editorOf(page).getByRole('textbox', { name: 'Text on the back', exact: true });
+    await back.fill('Pre Evu');
+    await back.blur();
+  });
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  expect(Object.keys(await stored(page))).toEqual(['a']);
+  await button(dialog(page), 'Close').last().click();
+  await expect(tile(page, 'b')).toHaveCount(0);
+  await tile(page, 'a').click();
+  await expect(editorOf(page).getByRole('list', { name: 'Texts that were not saved', exact: true })).toContainText('Pre Evu');
+  await button(editorOf(page), 'Use here').click();
+  await expect.poll(async () => Object.values((await stored(page)).a.fileDetails ?? {}).map(({ back }) => back).filter(Boolean)).toEqual(['Pre Evu']);
+});
+test('another text that was not saved keeps its photo on the page when another device joined the two', async ({ page }) => {
+  await typedThenJoinedElsewhere(page, async () => {
+    const description = editorOf(page).getByRole('textbox', { name: 'Description', exact: true });
+    await description.fill('Typed description');
+    await description.blur();
+  });
+  await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+  await button(dialog(page), 'Close').last().click();
+  await tile(page, 'b').click();
+  await expect(editorOf(page).getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Typed description');
+  await expect(editorOf(page)).toContainText('Changes could not be saved');
+});
+
+test('what is read again while the joining is still loading is not undone by it', async ({ page }) => {
+  await start(page);
+  let load, asked;
+  const wait = new Promise(resolve => { load = resolve; }), loading = new Promise(resolve => { asked = resolve; });
+  await page.route('**/services/scanStorage.ts*', async route => { asked(); await wait; await route.continue(); });
+  await startJoining(page);
+  const before = await stored(page), changed = Object.fromEntries(['a', 'b'].map(id => [id, { description: `New ${id}`, fileDetails: { [before[id].originalRevision]: { back: `Back ${id}` } } }]));
+  for (const id of ['a', 'b']) await elsewhere(page, id, changed[id]);
+  await button(joining(page), 'Join photos').click();
+  await loading;
+  await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); for (const id of ['a', 'b']) await storageService.refreshPhoto(id); });
+  load();
+  await expect(joining(page).getByRole('alert')).toBeVisible();
+  expect(await stored(page)).toMatchObject(changed);
+});
+
+test('file texts that wait to be used go along to the kept photo', async ({ page }) => {
+  await start(page, { prints: [['a', 'b']] });
+  const waiting = () => page.evaluate(async () => { const { keptTexts } = await import('/utils/keptTexts.ts'); return ['a', 'b'].map(id => keptTexts(id).map(({ value }) => value).sort()); });
+  await page.evaluate(async () => { const { keepText } = await import('/utils/keptTexts.ts'); for (const id of ['a', 'b']) keepText(id, { scanId: `${id}-gone`, field: 'back', value: `Text ${id}` }); });
+  await join(page);
+  await expect.poll(async () => (await waiting()).sort()).toEqual([[], ['Text a', 'Text b']]);
+  const [left] = await page.evaluate(async () => (await (await import('/services/storageService.ts')).storageService.loadPhotos()).map(({ id }) => id));
+  expect((await waiting())[left === 'a' ? 0 : 1]).toHaveLength(2);
 });
 
 test('a relative’s suggestion and a portrait of the removed photo belong to the kept one', async ({ page }) => {
@@ -530,7 +635,7 @@ test.describe('scans in the editor', () => {
   test('deleting asks first', async ({ page }) => {
     await joined(page);
     const before = await stored(page), remove = other(page).getByRole('button', { name: /^Delete this scan/ });
-    page.once('dialog', async asked => { expect(asked.message()).toContain('b.png'); expect(asked.message()).toContain('cannot be undone'); await asked.dismiss(); });
+    page.once('dialog', async asked => { expect(asked.message()).toContain('b.png'); expect(asked.message()).toContain('cannot be undone'); expect(asked.message()).not.toContain('Text on the back'); await asked.dismiss(); });
     await remove.click();
     expect(await stored(page)).toEqual(before);
     // It fails once, is told, and can be repeated.
@@ -542,6 +647,33 @@ test.describe('scans in the editor', () => {
     await expect(scans(page)).toHaveCount(0);
     await expect(editorOf(page).getByRole('status').filter({ hasText: 'deleted' })).toBeVisible();
     expect((await stored(page)).a.otherScans).toBeUndefined();
+  });
+
+  test('deleting a scan with file details says what stays and what goes', async ({ page }) => {
+    await joined(page, { b: { fileDetails: { 'b-legacy-v1': { path: 'c/b.tif', back: 'Pre Evu' } } } });
+    const ask = async (remove, text) => {
+      let message;
+      page.once('dialog', async asked => { message = asked.message(); await asked.dismiss(); });
+      await other(page).getByRole('button', { name: remove }).click();
+      expect(message).toContain(text);
+    };
+    await ask(/^Delete this scan/, '“Text on the back” stays with the photo; “Path on disk”, “Earlier scan number” and a “Print size” that differs from the shown scan are deleted with the scan.');
+    await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); storageService.saveSettings({ ...storageService.getSettings(), language: 'sk' }); });
+    await page.reload();
+    page.once('dialog', async asked => { expect(asked.message()).toContain('„Text na rube“ zostane pri fotografii; „Cesta na disku“, „Číslo pôvodného skenu“ a „Formát fotky“, ktorý sa líši od zobrazeného skenu, sa odstránia so skenom.'); await asked.dismiss(); });
+    await page.getByRole('button', { name: /^Odstrániť tento sken/ }).click();
+  });
+
+  test('a change of the scans that cannot reach something says that it may be the file details', async ({ page }) => {
+    await joined(page);
+    await page.evaluate(async () => {
+      const { storageService, PictureUnavailable } = await import('/services/storageService.ts');
+      storageService.deleteScan = async () => { throw new PictureUnavailable('offline'); };
+    });
+    page.on('dialog', asked => asked.accept());
+    await other(page).getByRole('button', { name: /^Delete this scan/ }).click();
+    await expect(editorOf(page).getByRole('alert')).toContainText('A picture or the file details cannot be reached right now, so this could not be finished. Nothing was lost.');
+    expect(await page.evaluate(async () => (await import('/utils/duplicateTranslations.ts')).duplicateTranslations.sk.unavailable)).toContain('Obrázok alebo údaje zo súboru sa teraz nedajú načítať');
   });
 
   test('editors see the pictures without the buttons, relatives nothing', async ({ page, browser }) => {

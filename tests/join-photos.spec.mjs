@@ -352,3 +352,99 @@ test('positions follow when another scan is shown', async ({ page }) => {
   expect(moved[1]).toEqual({ faceTags: [tag('k', 'Anna', 50, 70)], rejectedFaces: [{ x: 50, y: 70, name: 'Cyril' }] });
   expect(moved[2]).toEqual({ faceTags: [] });
 });
+
+test('file details are no detail of the photo: they are neither asked nor missed, and those of the kept photo stay', async ({ page }) => {
+  const [a, b] = [photo('a', { fileDetails: { 'a-1': { fileName: 'a.tif' } } }), photo('b', { fileDetails: { 'b-1': { fileName: 'b.tif', back: 'To Eva' } } })];
+  const { questions, result } = await join(page, a, b);
+  expect(questions.fields).toEqual([]);
+  expect(result.fileDetails).toEqual(a.fileDetails); // scanStorage.ts copies the others, step by step
+  expect(await page.evaluate(async ({ result, b, match }) => (await import('/utils/joinPhotos.ts')).missesDetails(result, b, match), { result, b, match: SAME })).toBe(false);
+});
+
+test('file details are compared three ways: whoever changed a field last has the say, and only a conflict keeps both', async ({ page }) => {
+  await page.goto('/');
+  const merge = (base, source, target) => page.evaluate(async sides => (await import('/utils/movedDetails.ts')).mergeDetails(...sides.map(side => side ?? undefined)), [base, source, target]);
+  const all = { fileName: 'b.tif', title: 'Lake', byClaude: true, printSize: '9 × 13 cm', printSizeCalculated: true, camera: { make: 'Vzor' }, back: '1975' };
+  expect(await merge(null, all, null)).toEqual({ details: all, conflict: false });
+  expect(await merge(null, all, { ...all, path: 'c' })).toEqual({ details: { ...all, path: 'c' }, conflict: false });
+  // Without a copy in between, nobody knows who is right. A mark is about a value, so it does not go to another one.
+  expect(await merge(null, all, { back: '1976', printSize: '10 × 15 cm' })).toEqual({ details: { ...all, back: '1976', printSize: '10 × 15 cm', printSizeCalculated: undefined }, conflict: true });
+  const { back: _back, ...cleared } = all, { printSizeCalculated: _mark, ...sized } = { ...all, printSize: '10 × 15 cm' };
+  expect(await merge(all, cleared, all)).toEqual({ details: cleared, conflict: false });
+  expect(await merge(all, all, cleared)).toEqual({ details: cleared, conflict: false });
+  expect(await merge(all, sized, { ...all, back: '1976' })).toEqual({ details: { ...sized, back: '1976' }, conflict: false });
+  expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1976' })).toEqual({ details: { ...all, back: '1976' }, conflict: false });
+  expect(await merge(all, { ...all, back: '1976' }, { ...all, back: '1977' })).toEqual({ details: { ...all, back: '1977' }, conflict: true });
+});
+
+test('a mark of Claude that would be dropped keeps both sides, unless somebody took it away', async ({ page }) => {
+  await page.goto('/');
+  const merge = (base, source, target) => page.evaluate(async sides => (await import('/utils/movedDetails.ts')).mergeDetails(...sides.map(side => side ?? undefined)), [base, source, target]);
+  const claude = { title: 'Lake', byClaude: true };
+  expect(await merge(null, claude, { comment: 'By hand' })).toEqual({ details: { title: 'Lake', comment: 'By hand' }, conflict: true });
+  expect(await merge(null, claude, { title: 'Lake', comment: 'By hand' })).toMatchObject({ conflict: true });
+  // What has none does not come under the kept photo's own mark: it is shown, and the mark goes.
+  expect(await merge(null, { title: 'Lake', comment: 'By hand' }, claude)).toEqual({ details: { title: 'Lake', comment: 'By hand' }, conflict: false });
+  expect(await merge(null, { title: 'Lake' }, { ...claude, comment: 'Pier' })).toEqual({ details: { ...claude, comment: 'Pier' }, conflict: true });
+  expect(await merge(claude, claude, { title: 'By hand' })).toEqual({ details: { title: 'By hand' }, conflict: false });
+  expect(await merge(null, claude, null)).toEqual({ details: claude, conflict: false });
+});
+
+test('a title or comment that is not by Claude never gets that mark', async ({ page }) => {
+  await page.goto('/');
+  const merge = (base, source, target) => page.evaluate(async sides => (await import('/utils/movedDetails.ts')).mergeDetails(...sides.map(side => side ?? undefined)), [base, source, target]);
+  const title = { title: 'Lake' }, comment = { comment: 'Pier' }, byClaude = { byClaude: true };
+  for (const [base, source, target, details] of [
+    [null, { ...title, ...byClaude }, title, title],
+    [null, { ...title, ...comment, ...byClaude }, title, { ...title, ...comment }],
+    [null, title, { ...title, ...byClaude }, { ...title, ...byClaude }],
+    [null, { title: 'Sea', ...comment }, { ...title, ...byClaude }, { ...title, ...comment }],
+  ]) expect(await merge(base, source, target), JSON.stringify([source, target])).toEqual({ details, conflict: true });
+  // Both texts are shown, so nothing has to be kept beside them.
+  for (const [base, source, target, details] of [
+    [null, comment, { ...title, ...byClaude }, { ...title, ...comment }], [null, title, { ...comment, ...byClaude }, { ...title, ...comment }],
+    [{ ...title, ...byClaude }, { ...title, ...comment }, { title: 'Sea', ...byClaude }, { title: 'Sea', ...comment }],
+  ]) expect(await merge(base, source, target), JSON.stringify([source, target])).toEqual({ details, conflict: false });
+  // Only one side changed: that is how it is now. The other fields are not held up.
+  expect(await merge(title, { ...title, ...comment, ...byClaude }, title)).toEqual({ details: { ...title, ...comment, ...byClaude }, conflict: false });
+  expect(await merge(title, title, { ...title, ...byClaude })).toEqual({ details: { ...title, ...byClaude }, conflict: false });
+  expect(await merge(null, { ...comment, back: '1975' }, { ...title, ...byClaude })).toEqual({ details: { ...title, ...comment, back: '1975' }, conflict: false });
+});
+
+test('what was copied is trusted only for the same two entries, and only while both photos know it', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { copyDetails, withEntries } = await import('/utils/movedDetails.ts');
+    const photo = (id, scans, fileDetails) => ({ id, originalRevision: `${id}-0`, otherScans: scans.map(scan => ({ id: scan })), fileDetails });
+    const b = photo('b', ['x'], { x: { back: 'Of b' } }), a = photo('a', ['x', 'x-b'], { 'x-b': { back: 'Of a' } });
+    const [kept, other] = copyDetails(a, 'x', b, 'x'), entries = ([{ fileDetails }]) => Object.fromEntries(Object.entries(fileDetails).filter(([name]) => !name.endsWith('~base')));
+    const corrected = withEntries(kept, { x: { back: 'Corrected' } });
+    return [entries(copyDetails(corrected, 'x', other, 'x')), entries(copyDetails(kept, 'x-b', other, 'x')), entries(copyDetails(corrected, 'x', b, 'x'))];
+  });
+  expect(result[0]).toEqual({ x: { back: 'Corrected' }, 'x-b': { back: 'Of a' } });
+  expect(result[1]).toEqual({ x: { back: 'Of b' }, 'x-b': { back: 'Of a' }, 'x-b~b': { back: 'Of b' } });
+  expect(result[2]).toEqual({ x: { back: 'Corrected' }, 'x-b': { back: 'Of a' }, 'x~b': { back: 'Of b' } });
+});
+
+test('what a photo said about a scan never replaces something else that it said before', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { copyAllDetails, copyDetails, isCopied, moveDetails, renameDetails } = await import('/utils/movedDetails.ts');
+    const photo = (id, scans, fileDetails) => ({ id, originalRevision: `${id}-0`, otherScans: scans.map(scan => ({ id: scan })), fileDetails });
+    const entries = ({ fileDetails }) => Object.fromEntries(Object.entries(fileDetails).filter(([name]) => !name.endsWith('~base')).map(([name, { back }]) => [name, back]));
+    const own = photo('a', ['x'], { x: { back: 'Own' }, 'x~b': { back: 'Earlier' } }), b = photo('b', ['x'], { x: { back: 'Now' } }), gone = photo('b', [], { x: { back: 'Now' } });
+    const names = new Map([['b-0', 'b-0']]), [joined, other] = copyAllDetails(own, gone, names), twice = copyAllDetails(joined, other, names)[0];
+    return { copied: entries(copyDetails(own, 'x', b, 'x')[0]), moved: entries(moveDetails(own, b, 'x')[0]), joined: entries(joined), twice: entries(twice), complete: isCopied(twice, other, names), before: isCopied(own, gone, names),
+      turned: entries(renameDetails({ ...photo('a', ['y'], { x: { back: 'Typed' }, y: { back: 'Own' }, 'x~a': { back: 'Earlier' } }) }, 'x', 'y', undefined)) };
+  });
+  const both = { x: 'Own', 'x~b': 'Earlier', 'x~b~b': 'Now' };
+  expect(result).toEqual({ copied: both, moved: both, joined: both, twice: both, complete: true, before: false, turned: { y: 'Own', 'y~a': 'Typed', 'y~a~a': 'Earlier' } });
+});
+
+test('no text is lost in thousands of archives in which scans move, changes break off and another device types', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.evaluate(async () => {
+    const [{ findLostText }, rules, { hasScan, shownScanId }] = await Promise.all([import('/tests/moved-details-model.mjs'), import('/utils/movedDetails.ts'), import('/utils/fileSource.ts')]);
+    return findLostText({ rules, hasScan, shownScanId }, { seeds: 15000 });
+  })).toBeNull();
+});

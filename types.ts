@@ -79,7 +79,7 @@ export interface PhotoSimilarityIndex {
 export interface AiMetadataValue {
   value: string;
   sourcePhotoIds: string[];
-  suggestedBy?: string; // e.g. 'Claude' when proposed through the MCP connector.
+  suggestedBy?: string; // e.g. 'Claude' when proposed through the MCP connector, 'file' when the photo's file says so.
   reason?: string; // Short evidence shown to the reviewer.
 }
 
@@ -88,6 +88,26 @@ export interface SeriesRef {
   id: string;
   name: string;
   cover?: boolean; // This photo stands for the series in the gallery.
+}
+
+/** What the file of one scan says, in its own words, and what is known about that file and its print. */
+export interface FileDetails {
+  fileName?: string; // At upload; missing when somebody entered the first detail by hand.
+  path?: string;
+  originalScan?: string;
+  printSize?: string; // "9 × 13 cm"
+  printSizeCalculated?: true; // From pixels and resolution.
+  back?: string; // Text on the back of the print.
+  title?: string;
+  comment?: string;
+  commentSource?: 'ImageDescription'; // Where scanners write their own text, too; missing for every other source.
+  subject?: string;
+  author?: string;
+  keywords?: string[];
+  taken?: string; // YYYY-MM-DDTHH:mm:ss, by a camera.
+  camera?: { make: string; model?: string };
+  gps?: { latitude: number; longitude: number };
+  byClaude?: true; // Title and comment were written by the scan agent.
 }
 
 export interface Photo {
@@ -125,12 +145,14 @@ export interface Photo {
   notFromSeries?: { date?: string; location?: string }; // The date or place of its series that is not this photo's.
   mergedIds?: string[]; // Ids of photos that were joined into this one.
   otherScans?: ScanRef[]; // The shown scan is in originalUrl and restoredUrl.
+  fileDetails?: Record<string, FileDetails>; // By scan id; only editors and the owner have them.
 
   // What the family is not sure about; set by hand, unlike aiMetadata.
   unconfirmed?: { date?: boolean; location?: boolean; people?: { name: string; personId?: string }[] };
 
   // Automatic application is opted into only for photos uploaded in automatic mode.
-  autoSuggestions?: { faces: boolean; metadata: boolean };
+  // file: the name in the file still waits for the faces.
+  autoSuggestions?: { faces: boolean; metadata: boolean; file?: boolean };
   aiMetadata?: { dateOfPhoto?: AiMetadataValue; location?: AiMetadataValue; description?: AiMetadataValue };
 
   // Not used any more: older versions saved true here while they restored the photo.

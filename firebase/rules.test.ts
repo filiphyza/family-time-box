@@ -24,13 +24,13 @@ const seedRecords = (me: string): Record<string, object> => {
     'members/other@example.com': member('relative', old), 'members/leaving@example.com': member('editor', marked),
     'members/owner2@example.com': member('owner', marked),
     'photos/p': { id: 'p', date: '1950', originalUrl: 'one', ...old }, 'photos/joined': { id: 'joined', date: '1950', originalUrl: 'one', people: ['A'], otherScans: SCANS, mergedIds: ['x', 'y'], ...old }, 'photos/marked': { id: 'marked', originalUrl: 'one', ...marked },
-    'photoNotes/p': { notes: 'Album', ...old }, 'photoNotes/marked': { notes: 'Album', ...marked }, 'documentNotes/d': { notes: 'Attic', ...old }, 'photos/unmoved': { id: 'unmoved', originalUrl: 'one', notes: 'Album', ...old },
+    'photoNotes/p': { notes: 'Album', ...old }, 'photoNotes/marked': { notes: 'Album', ...marked }, 'documentNotes/d': { notes: 'Attic', ...old }, 'photoFiles/p': { scans: {}, ...old }, 'photoFiles/marked': { scans: {}, ...marked }, 'photos/unmoved': { id: 'unmoved', originalUrl: 'one', notes: 'Album', ...old },
     'photoIndexes/p': { a: 1 }, 'documents/d': { id: 'd', name: 'Letter', pages: [{ id: '1' }, { id: '2' }], ...old }, 'documents/marked': { id: 'marked', pages: [], ...marked },
     'archive/familyTree': { rootId: 'a', people: [{ id: 'a' }, { id: 'b' }], families: [], ...old },
     'archive/treeSuggestions': { suggestions: [], ...old }, 'archive/settings': { ai: { keys: { gemini: 'k' } }, ...old },
     'access/allowlist': { emails: ['stranger@example.com', me] },
     'suggestions/mine': suggestion('mine', me), 'suggestions/used': suggestion('used', me, 'confirmed'), 'suggestions/other': suggestion('other', 'someone@example.com'),
-    'history/photo': entry('photo'), 'history/member': entry('member'), 'history/settings': entry('settings'),
+    'history/photo': entry('photo'), 'history/file': entry('file'), 'history/member': entry('member'), 'history/settings': entry('settings'),
   };
 };
 const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail', 'photos/p/original-scan-1', 'photos/p/original-scan-1-restored', 'documents/d/1_original_x', 'documents/d/original_x', 'documents/d/restored_x'];
@@ -38,7 +38,7 @@ const seedFiles = ['photos/p/original', 'photos/p/restored', 'photos/p/thumbnail
 type Attempt = (db: Firestore, me: string, files: FirebaseStorage, role: string) => Promise<unknown>;
 type Answer = 'yes' | 'no';
 const NAMES = ['relative', 'editor', 'owner'] as const;
-const KINDS = ['photo', 'document', 'person', 'family', 'treeSuggestion', 'suggestion'];
+const KINDS = ['photo', 'document', 'notes', 'file', 'person', 'family', 'treeSuggestion', 'suggestion'];
 
 describe.skipIf(!emulated)('security rules', () => {
   let env: RulesTestEnvironment;
@@ -149,6 +149,21 @@ describe.skipIf(!emulated)('security rules', () => {
     row('read another collection', nobody, db => getDocs(collection(db, 'mcpBackups')));
   });
 
+  describe('file details', () => {
+    const file = (me: string, extra = {}) => ({ scans: { s: { comment: 'x' } }, ...signed(me), ...extra });
+    row('read the file details of a photo', editors, db => getDoc(doc(db, 'photoFiles/p')));
+    row('list the file details', editors, db => getDocs(collection(db, 'photoFiles')));
+    row('add file details', editors, (db, me) => setDoc(doc(db, 'photoFiles/new'), file(me)));
+    row('change file details', editors, (db, me) => setDoc(doc(db, 'photoFiles/p'), file(me)));
+    row('add file details without a signature', nobody, db => setDoc(doc(db, 'photoFiles/new'), { scans: {} }));
+    row('change file details without a signature', nobody, db => setDoc(doc(db, 'photoFiles/p'), { scans: {} }));
+    row('add file details whose scans are no map', nobody, (db, me) => setDoc(doc(db, 'photoFiles/new'), file(me, { scans: 'x' })));
+    row('change file details so that the scans are no map', nobody, (db, me) => setDoc(doc(db, 'photoFiles/p'), file(me, { scans: [] })));
+    row('delete file details', ownerOnly, db => deleteDoc(doc(db, 'photoFiles/marked')));
+    row('delete file details nobody marked', nobody, db => deleteDoc(doc(db, 'photoFiles/p')));
+    row('delete file details that are not there', ownerOnly, db => deleteDoc(doc(db, 'photoFiles/none')));
+  });
+
   describe('what only editors need', () => {
     row('read search data', editors, db => getDocs(collection(db, 'photoIndexes')));
     row('add search data', editors, db => setDoc(doc(db, 'photoIndexes/new'), { a: 1 }));
@@ -211,6 +226,7 @@ describe.skipIf(!emulated)('security rules', () => {
     row('list what editors may see', editors, db => getDocs(query(collection(db, 'history'), where('kind', 'in', KINDS))));
     row('list one kind', editors, db => getDocs(query(collection(db, 'history'), where('kind', '==', 'photo'))));
     row('list everything', ownerOnly, db => getDocs(collection(db, 'history')));
+    row('read about file details', editors, db => getDoc(doc(db, 'history/file')));
     row('read about a member', ownerOnly, db => getDoc(doc(db, 'history/member')));
     row('read about the settings', ownerOnly, db => getDoc(doc(db, 'history/settings')));
     row('write an entry', nobody, (db, me) => setDoc(doc(db, 'history/new'), { kind: 'photo', by: me, ...signed(me) }));

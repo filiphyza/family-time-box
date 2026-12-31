@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { historyEntries } from '../../utils/history';
+import { historyEntries, historyObjects } from '../../utils/history';
 import { catchUp, recordChange, startHistory } from '../src/history';
 
 const EVA = { changedBy: 'eva@example.com', changedVia: 'app' }, CLAUDE = { changedBy: 'eva@example.com', changedVia: 'claude' };
@@ -88,6 +88,24 @@ describe('what goes into the history', () => {
     expect(historyEntries('photoNotes/p1', undefined, { notes: 'Album 3', changedVia: 'script' })).toEqual([]);
   });
 
+  it('file details, shown at their photo, each detail of each scan on its own', () => {
+    const record = (comment: string) => ({ scans: { s: { comment } } });
+    expect(historyObjects('photoFiles/p', record('x'))).toEqual([{ kind: 'file', targetId: 'p', label: 'p', targets: ['photo:p'], record: { ...record('x'), kind: 'photo', targetId: 'p' } }]);
+    expect(historyEntries('photoFiles/p', record('x'), { ...record('y'), ...EVA })).toMatchObject([{ kind: 'file', action: 'changed', by: 'eva@example.com', changes: [{ field: 'scans.s.comment', before: 'x', after: 'y' }] }]);
+  });
+
+  it('what a join keeps for itself until it is done is no file detail', () => {
+    const own = { s: { comment: 'x' } }, marked = { scans: { ...own, 's~b~s~base': { comment: 'x' } } };
+    expect(historyObjects('photoFiles/p', marked)).toEqual(historyObjects('photoFiles/p', { scans: own }));
+    expect(historyEntries('photoFiles/p', { scans: own }, { ...marked, ...EVA })).toEqual([]);
+    expect(historyEntries('photoFiles/p', marked, { scans: own, ...EVA })).toEqual([]);
+    const base = { scans: { 's~b~s~base': { comment: 'x' } } }, empty = { scans: {} };
+    for (const [before, after] of [[undefined, base], [base, empty], [empty, base], [undefined, empty], [empty, {}]]) expect(historyEntries('photoFiles/p', before, { ...after, ...EVA })).toEqual([]);
+    expect(historyObjects('photoFiles/p', empty)).toEqual([]);
+    // Details that somebody cleared are not nothing.
+    for (const after of [empty, base]) expect(historyEntries('photoFiles/p', { scans: own }, { ...after, ...EVA })).toEqual([expect.objectContaining({ kind: 'file', action: 'deleted', record: expect.objectContaining({ scans: own }) })]);
+  });
+
   it('suggestions of the AI for the tree, and people with access', () => {
     const suggestion = { id: 't1', kind: 'relative', personId: 'a', name: 'New Person' };
     expect(historyEntries('archive/treeSuggestions', { suggestions: [] }, { suggestions: [suggestion], ...CLAUDE })).toEqual([expect.objectContaining({ kind: 'treeSuggestion', targetId: 't1', action: 'created', label: 'New Person', targets: ['treeSuggestion:t1', 'person:a'], via: 'claude' })]);
@@ -116,7 +134,7 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
     if (!emulated) { db = memory(); return; }
     const [{ initializeApp, getApps }, { getFirestore }] = await Promise.all([import('firebase-admin/app'), import('firebase-admin/firestore')]);
     db = getFirestore(getApps()[0] ?? initializeApp({ projectId: 'demo-ftb' }));
-    for (const name of ['photos', 'documents', 'photoNotes', 'documentNotes', 'archive', 'members', 'suggestions', 'history', 'historyHeads']) await db.recursiveDelete(db.collection(name));
+    for (const name of ['photos', 'documents', 'photoNotes', 'documentNotes', 'photoFiles', 'archive', 'members', 'suggestions', 'history', 'historyHeads']) await db.recursiveDelete(db.collection(name));
   });
   const entries = async () => (await db.collection('history').get()).docs.map((item: any) => item.data()).sort((a: any, b: any) => a.at - b.at);
   /** Saves a record and returns what the trigger would get. */
@@ -180,6 +198,13 @@ describe(`keeping it (${emulated ? 'emulator' : 'in memory'})`, () => {
     expect(await known()).not.toBe(before); // looked up once, not every night
     await save('photoNotes/p1', { notes: 'Album 4', ...EVA });
     expect(await catchUp(db, LATER)).toBe(1);
+  });
+
+  it('the nightly check looks at file details too', async () => {
+    await startHistory(db, { apply: true });
+    await save('photoFiles/p1', { scans: { s: { comment: 'x' } }, ...EVA });
+    expect(await catchUp(db, LATER)).toBe(1);
+    expect(await entries()).toEqual([expect.objectContaining({ kind: 'file', targetId: 'p1', action: 'created', late: true })]);
   });
 
   it('leaves alone what was saved just now: its own entry may still come', async () => {

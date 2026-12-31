@@ -25,6 +25,8 @@ import { JobsButton, type PhotoSimilarityJob } from './JobsButton';
 import { UnconfirmedBadge, UnconfirmedCheckbox } from './Unconfirmed';
 import { isUnconfirmedPerson, setUnconfirmedPerson, addPhotoPerson, captionContext, choiceKey, idKey, knownPerson, nameKey, removePhotoFaceTag, removePhotoPerson, resolveFaceTag, type PeopleDirectory, type PersonChoice, type PhotoPerson } from '../utils/personDirectory';
 import { detectFaces, hasFaceTag, type DetectedFace } from '../services/faceDetection';
+import { isUnsure, nameKey as fileNameKey, withDetail, withoutMark, withoutYears, type EditableDetail } from '../utils/fileDetails';
+import { FROM_FILE, hasScan } from '../utils/fileSource';
 import { prepareImageUpload } from '../utils/imageUpload';
 import type { PhotoAnalysis } from '../services/captionPrompt';
 import type { useBackgroundFaceRecognition } from '../hooks/useBackgroundFaceRecognition';
@@ -36,7 +38,8 @@ import { SeparateShots } from './SeparateShots';
 import { ScanProgress, ScanQuestionDialog, ScansSection } from './ScansSection';
 import { useScanChange, type ScanChanges } from '../hooks/useScanChange';
 import { DownloadLink } from './DownloadLink';
-import { AiSuggestionBadge, isAiMetadata, isAiPerson, hasAiSuggestions } from './AiSuggestionBadge';
+import { FileDetailsSection } from './lazyDialogs';
+import { AiSuggestionBadge, aiPersonTag, isAiMetadata, hasAiSuggestions, suggestedOnlyBy } from './AiSuggestionBadge';
 import { aiSuggestionTranslations } from '../utils/aiSuggestionTranslations';
 import { ReviewPanel } from './ReviewPanel';
 import type { SeriesAnswers } from './SeriesReview';
@@ -68,7 +71,7 @@ interface PhotoEditorProps {
   onSimilarityJobChange: (job: PhotoSimilarityJob | null) => void;
   saveError?: string | null;
   /** `typing`: saved when the field is left. */
-  onUpdate: (updatedPhoto: Photo, typing?: boolean) => void;
+  onUpdate: (updatedPhoto: Photo, typing?: boolean) => Promise<boolean | void>; // whether it was saved
   /** Saves a result into the photo it was ordered for, also when that is not open any more. */
   onAiResult: (archive: string, source: Photo, result: PhotoAiResult) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -342,13 +345,22 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
   // --- Sidebar Logic ---
 
-  const addPerson = (choice: PersonChoice) => {
+  const [choosing, setChoosing] = useState<{ name: string; unsure: boolean }>(); // a name from the file that several people have
+  const addPerson = (choice: PersonChoice & { unsure?: boolean }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const person = knownPerson(directory, choice);
     if (!person.name || directory.onPhoto(current).some(item => item.key === choiceKey(person))) return;
-    onUpdate({ ...addPhotoPerson(current, person),
+    const added = addPhotoPerson(current, person), unsure = choosing?.unsure && fileNameKey(choosing.name) === fileNameKey(person.name);
+    setChoosing(undefined);
+    onUpdate({ ...(choice.unsure || unsure ? setUnconfirmedPerson(added, person, true) : added),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) });
+  };
+
+  const addNamed = (written: string) => {
+    const unsure = isUnsure(written), name = withoutYears(withoutMark(written)), [person, ...namesakes] = familyPeople.filter(item => fileNameKey(item.name) === fileNameKey(name));
+    if (namesakes.length) setChoosing({ name, unsure });
+    else addPerson({ ...(person ? { name: person.name, personId: person.id } : { name }), unsure });
   };
 
   const removePerson = (person: PhotoPerson) => {
@@ -371,6 +383,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     onUpdate(updated, typing);
   };
 
+  /** Another scan may be shown by now, so this looks for the one that the text is about. */
+  const updateDetail = (scanId: string, field: EditableDetail, value: string) => {
+    const current = getCurrentPhoto(photo.id);
+    if (!current || !hasScan(current, scanId)) return false;
+    return onUpdate(withDetail(current, scanId, field, value));
+  };
+
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
     const current = getCurrentPhoto(photo.id);
     if (current && current.originalUrl === photo.originalUrl) onUpdate({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } });
@@ -380,6 +399,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
+  const describedBy = photo.aiMetadata?.description?.suggestedBy;
   const waitingItems = reviewItems(photo, directory.index, recognized, suggested, seriesFor);
   const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
   const confirmReviewItem = (item: ReviewItem) => {
@@ -555,7 +575,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                          <div className={`absolute flex items-center gap-2 whitespace-nowrap rounded bg-black/80 px-2 py-1 text-xs text-white transition-opacity ${tag.y > 85 ? 'bottom-3' : 'top-3'} ${tag.aiSuggested ? 'border border-dashed border-violet-400' : ''} ${open ? 'opacity-100' : touch ? 'pointer-events-none opacity-0' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'}`}
                            style={{ transform: `translateX(-${Math.max(0, Math.min(100, tag.x))}%)` }}>
                             {directory.tagLabel(tag, photo)}
-                            {tag.aiSuggested && <AiSuggestionBadge language={language} compact />}
+                            {tag.aiSuggested && <AiSuggestionBadge by={tag.suggestedBy} language={language} compact />}
                             <button aria-label={`${ai.removeFace}: ${directory.tagLabel(tag, photo)}`} type="button" onClick={(e) => { e.stopPropagation(); removeFaceTag(tag.id); }} className={`flex items-center justify-center hover:text-red-400 ${touch ? '-my-1 -mr-2 h-9 w-9' : ''}`}>
                                 <X size={touch ? 16 : 10} />
                             </button>
@@ -610,14 +630,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             {reviewOthersLeft !== undefined && <ReviewPanel seriesAnswers={seriesAnswers} notice={reviewNotice} photo={photo} items={chosenItems} family={family} scope={reviewScope(reviewTypes, language, Boolean(suggested))} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
               othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
 
-            {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{ai.reviewHelp}</p>}
+            {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{suggestedOnlyBy(photo) ? ai.fromFileHelp : ai.reviewHelp}</p>}
 
             <EditorSection title={t.sectionWhenWhere}>
             {/* Date */}
             <div className={isAiMetadata(photo, 'dateOfPhoto') ? 'space-y-3 rounded-lg border border-dashed border-violet-500 bg-violet-950/20 p-3' : 'space-y-2'}>
               <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date, true)} />
               {photo.dateOfPhoto && !isAiMetadata(photo, 'dateOfPhoto') && <UnconfirmedCheckbox language={language} field={t.dateTaken} checked={Boolean(photo.unconfirmed?.date)} onChange={value => setUnconfirmed('date', value)} />}
-              {isAiMetadata(photo, 'dateOfPhoto') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmDate} onClick={() => confirmAiMetadata('dateOfPhoto')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDate}</button></div>}
+              {isAiMetadata(photo, 'dateOfPhoto') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge by={photo.aiMetadata?.dateOfPhoto?.suggestedBy} language={language} /><button type="button" aria-label={ai.confirmDate} onClick={() => confirmAiMetadata('dateOfPhoto')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDate}</button></div>}
             </div>
 
             {/* Location */}
@@ -639,7 +659,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 {/* Places already used in the archive, suggested while typing (like people's names). */}
                 <datalist id={locationListId}>{knownLocations.map(place => <option key={place} value={place} />)}</datalist>
                 {photo.location?.trim() && !isAiMetadata(photo, 'location') && <UnconfirmedCheckbox language={language} field={t.location} checked={Boolean(photo.unconfirmed?.location)} onChange={value => setUnconfirmed('location', value)} />}
-                {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmPlace} onClick={() => confirmAiMetadata('location')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmPlace}</button></div>}
+                {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge by={photo.aiMetadata?.location?.suggestedBy} language={language} /><button type="button" aria-label={ai.confirmPlace} onClick={() => confirmAiMetadata('location')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmPlace}</button></div>}
             </div>
             </EditorSection>
 
@@ -647,17 +667,18 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             {/* People */}
             <div className="space-y-2">
                 <div className="flex flex-wrap gap-2 mb-2">
-                    {peopleOnPhoto.map(person => { const suggested = isAiPerson(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
+                    {peopleOnPhoto.map(person => { const suggested = aiPersonTag(photo, person, directory.index), label = directory.label(person), unsure = isUnconfirmedPerson(photo, person); return (
                         <span key={person.key} className={`px-2 py-1 rounded text-xs flex flex-wrap items-center gap-1 ${suggested ? 'border border-dashed border-violet-400 bg-violet-950/40 text-violet-100' : unsure ? 'border border-dashed border-oxblood bg-paper text-ink' : 'bg-slate-700 text-slate-200'}`}>
                             <span>{label}</span>
-                            {suggested && <><AiSuggestionBadge language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
+                            {suggested && unsure && <UnconfirmedBadge language={language} compact />}
+                            {suggested && <><AiSuggestionBadge by={suggested.suggestedBy} language={language} compact /><button type="button" aria-label={`${ai.confirmName}: ${label}`} onClick={() => confirmAiName(person)} className="ml-1 text-violet-200 underline hover:text-white">{ai.confirmName}</button></>}
                             {!suggested && <button type="button" aria-pressed={unsure} aria-label={`${t.unconfirmed}: ${label}`} title={unsure ? t.markConfirmed : t.markUnconfirmed} onClick={() => togglePersonUnconfirmed(person)}
                               className={unsure ? '' : 'flex h-5 w-5 items-center justify-center rounded-full border border-edge font-semibold text-ink-soft hover:border-oxblood hover:text-oxblood'}>{unsure ? <UnconfirmedBadge language={language} /> : '?'}</button>}
                             <button aria-label={`${t.removePerson}: ${label}`} onClick={() => removePerson(person)} className="hover:text-red-400" type="button"><X size={12}/></button>
                         </span>
                     ); })}
                 </div>
-                <PersonPicker people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
+                <PersonPicker offered={choosing} people={directory.people} excludedKeys={peopleOnPhoto.map(person => person.key)} language={language} onSelect={addPerson} />
                 <p className="text-xs text-slate-400">{t.choosePersonHint}</p>
             </div>
             </EditorSection>
@@ -680,11 +701,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 </button>
                 <AiFailure target={describeTarget} language={language} />
                 {isAiMetadata(photo, 'description') && <div className="space-y-2">
-                  {(photo.aiMetadata?.description?.suggestedBy || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
-                    {photo.aiMetadata?.description?.suggestedBy && <>{ai.suggestedBy}: {photo.aiMetadata.description.suggestedBy}. </>}
+                  {(describedBy && describedBy !== FROM_FILE || photo.aiMetadata?.description?.reason) && <p className="text-xs leading-relaxed text-violet-200" data-testid="description-suggestion-note">
+                    {describedBy && describedBy !== FROM_FILE && <>{ai.suggestedBy}: {describedBy}. </>}
                     {photo.aiMetadata?.description?.reason && <>{ai.why}: {photo.aiMetadata.description.reason}</>}
                   </p>}
-                  <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge language={language} /><button type="button" aria-label={ai.confirmDescription} onClick={() => confirmAiMetadata('description')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDescription}</button></div>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge by={describedBy} language={language} /><button type="button" aria-label={ai.confirmDescription} onClick={() => confirmAiMetadata('description')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDescription}</button></div>
                 </div>}
             </div>
 
@@ -700,6 +721,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 />
                 <p id={`${notesId}-help`} className="text-xs text-slate-400">{t.internalNotesHelp}</p>
             </div>
+
+            <FileDetailsSection photo={photo} language={language} onChange={updateDetail} onAddPerson={addNamed} />
             </EditorSection>
 
             {/* Recognition runs by itself; its details stay out of the way until asked for. */}

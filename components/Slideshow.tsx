@@ -7,7 +7,7 @@ import { screenImage } from '../utils/screenImage';
 import type { Language, Photo } from '../types';
 import { translations } from '../utils/translations';
 import { PhotoStage, UNZOOMED } from './PhotoStage';
-import { AiSuggestionBadge, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
+import { AiSuggestionBadge, aiPersonTag, isAiMetadata, isAiPerson } from './AiSuggestionBadge';
 import { modalDialogOpen } from '../hooks/useOverlay';
 import { UnconfirmedBadge } from './Unconfirmed';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
@@ -290,14 +290,14 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
               <span className="inline-flex flex-wrap items-center justify-center gap-2">
                 {field === 'location' && <MapPin strokeWidth={1.5} className="h-4 w-4 shrink-0 sm:h-6 sm:w-6" aria-hidden="true" />}
                 <span>{playing ? markUnconfirmed(text, unsure) : text}</span>
-                {!playing && isAiMetadata(photo, field) && <AiSuggestionBadge language={language} />}
+                {!playing && isAiMetadata(photo, field) && <AiSuggestionBadge by={photo.aiMetadata?.[field]?.suggestedBy} language={language} />}
                 {!playing && unsure && <UnconfirmedBadge language={language} />}
               </span>
             </React.Fragment>)}
           </p>
         )}
         {caption.description && <p className={`mt-1 font-display text-[21px] italic leading-snug text-on-plate/90 sm:mt-1.5 sm:text-[31px] sm:leading-[1.25] ${playing ? 'line-clamp-2' : ''}`}>
-          {caption.description}{!playing && isAiMetadata(photo, 'description') && <span className="ml-2 inline-flex align-middle not-italic"><AiSuggestionBadge language={language} /></span>}
+          {caption.description}{!playing && isAiMetadata(photo, 'description') && <span className="ml-2 inline-flex align-middle not-italic"><AiSuggestionBadge by={photo.aiMetadata?.description?.suggestedBy} language={language} /></span>}
         </p>}
         {listed.length > 0 && (
           <p className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 font-ui text-[13px] text-on-plate/75 sm:text-sm">
@@ -305,7 +305,7 @@ export const Slideshow: React.FC<SlideshowProps> = ({ photos, photoId, onPhotoCh
             {listed.map((person, index) => { const unsure = isUnconfirmedPerson(photo, person); return <React.Fragment key={person.key}>
               {index > 0 && <span aria-hidden="true">·</span>}
               <span className="inline-flex items-center gap-1.5"><span>{playing ? markUnconfirmed(directory.label(person), unsure) : directory.label(person)}</span>
-                {!playing && isAiPerson(photo, person, directory.index) && <AiSuggestionBadge language={language} compact />}
+                {!playing && isAiPerson(photo, person, directory.index) && <AiSuggestionBadge by={aiPersonTag(photo, person, directory.index)?.suggestedBy} language={language} compact />}
                 {!playing && unsure && <UnconfirmedBadge language={language} />}</span>
             </React.Fragment>; })}
           </p>

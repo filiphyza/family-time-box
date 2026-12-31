@@ -5,8 +5,8 @@ import { translations } from '../utils/translations';
 import { formatPartialDate } from '../utils/partialDates';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { reviewFace, type ReviewItem } from '../utils/photoReview';
-import { choiceKey, type PeopleDirectory } from '../utils/personDirectory';
-import { AiSuggestionBadge } from './AiSuggestionBadge';
+import { choiceKey, isUnconfirmedPerson, type PeopleDirectory } from '../utils/personDirectory';
+import { AiSuggestionBadge, aiPersonTag } from './AiSuggestionBadge';
 import { FaceCutout } from './FaceCutout';
 import { FamilySuggestionList } from './lazyDialogs';
 import { SeriesReview, type SeriesAnswers } from './SeriesReview';
@@ -40,6 +40,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
     : item.field === 'dateOfPhoto' ? { label: t.dateTaken, value: formatPartialDate(photo.dateOfPhoto, language) }
     : item.field === 'location' ? { label: t.location, value: photo.location || '' }
     : { label: t.description, value: photo.description };
+  const suggestedBy = (item: Exclude<ReviewItem, { field: 'suggestion' | 'series' }>) => item.field === 'person' ? aiPersonTag(photo, item.person, directory.index)?.suggestedBy : item.field === 'face' ? undefined : photo.aiMetadata?.[item.field]?.suggestedBy;
   return <section aria-label={t.review} className="space-y-3 rounded border border-edge bg-paper p-3">
     <div className="flex items-baseline justify-between gap-2">
       <h3 className="font-display text-lg italic text-ink">{t.review}</h3>
@@ -56,7 +57,8 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
           return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' ? 'flex-wrap' : ''}`}>
             {face && <FaceCutout src={photo.originalUrl} {...face} side={72} />}
             <div className={`min-w-0 space-y-1 ${face ? 'flex-1' : ''}`}>
-              <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge language={language} compact /> : <UnconfirmedBadge language={language} />}</p>
+              <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge by={suggestedBy(item)} language={language} compact /> : <UnconfirmedBadge language={language} />}
+                {item.source === 'ai' && item.field === 'person' && isUnconfirmedPerson(photo, item.person) && <UnconfirmedBadge language={language} compact />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>
             <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : 'contents'}>

@@ -89,7 +89,7 @@ for (const folder of [false, true]) {
     await page.reload();
     const saved = await stored(page);
     const { avatarPhotoId, ...photo } = saved;
-    expect(details(photo)).toEqual({ ...metadata, description, fileName: 'better-scan.png' });
+    expect(details(photo)).toEqual({ ...metadata, description, fileName: 'better-scan.png', fileDetails: { [photo.originalRevision]: { fileName: 'better-scan.png' } } });
     expect(avatarPhotoId).toBe(metadata.id);
     expect(photo.originalUrl).toBe(replacement);
     expect(photo.restoredUrl).toBeUndefined();
@@ -217,7 +217,7 @@ test('replacement supports TIFF and a photo with no AI version', async ({ page }
   await replace(page, editor, { name: 'new-scan.tif', mimeType: 'image/tiff', buffer });
   await expect(editor.getByRole('status').filter({ hasText: 'The new scan is shown now' })).toBeVisible();
   const { avatarPhotoId, ...saved } = await stored(page);
-  expect(details(saved)).toEqual({ ...metadata, fileName: saved.fileName, faceTags: saved.faceTags });
+  expect(details(saved)).toEqual({ ...metadata, fileName: saved.fileName, faceTags: saved.faceTags, fileDetails: { [saved.originalRevision]: { fileName: 'new-scan.tif' } } });
   expect(saved.faceTags).toEqual([{ ...metadata.faceTags[0], x: expect.closeTo(32, 0), y: expect.closeTo(45, 0) }]);
   expect(saved.fileName).toMatch(/^new-scan/);
   expect(saved.originalUrl).toMatch(/^data:image\/jpeg;base64,/);

@@ -12,13 +12,14 @@ import { UploadZone, UploadProgressPanel, type UploadProgress } from './componen
 import { JobsButton, type PhotoSimilarityJob } from './components/JobsButton';
 import { translations } from './utils/translations';
 import { ArrowLeft, CheckSquare, Copy, FilterX, LayoutGrid, FileText, PlusCircle, Pencil, Play, Settings, RefreshCw, AlertTriangle, GitBranch, LogIn, LogOut, Lock, X } from 'lucide-react';
-import { adoptPhoto, applyPhotoChanges, asManualEdit, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
-import { ArchiveNotOpenError, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
+import { adoptPhoto, applyPhotoChanges, asManualEdit, photoChanges, rebasePhoto, sameValue, type PhotoChange } from './utils/photoChanges';
+import { ArchiveNotOpenError, DetailsNotSaved, PhotoChangedElsewhere, storageService, storedAddress, type ArchiveProblem, type PhotoResultDecision } from './services/storageService';
 import { currentFirebaseUser, onOtherUser, signInWithGoogle, signOutOfFirebase, isPermissionDenied } from './services/firebaseApp';
 import { isRefused, LOCAL_OWNER, onRefusedSave } from './services/members';
 import { FamilyTreeError } from './utils/familyTree';
 import { NO_PERMISSIONS, permissionsOf, viewedFrom, type Member } from './utils/roles';
-import { prepareImageUpload } from './utils/imageUpload';
+import { detailsOfGoneScan, fileTexts, withoutGoneDetails } from './utils/fileSource';
+import { loadFileDetails, prepareImageUpload } from './utils/imageUpload';
 import { collectArchivePeople } from './utils/people';
 import { createPeopleDirectory, idKey, indexPeople, relinker, relinkPersonKey, resolveCorrespondent } from './utils/personDirectory';
 import { getFamilyGroups } from './utils/familyRelationships';
@@ -49,7 +50,7 @@ import { useBackgroundPhotoSimilarity } from './hooks/useBackgroundPhotoSimilari
 import { useDuplicateCheck } from './hooks/useDuplicateCheck';
 import { useRetry } from './hooks/useRetry';
 import { useAutomaticPhotoSuggestions } from './hooks/useAutomaticPhotoSuggestions';
-import { applyAutomaticPhotoSuggestions, type SuggestionDomains } from './utils/automaticPhotoSuggestions';
+import type { SuggestionDomains } from './utils/automaticPhotoSuggestions';
 import { similaritySourceRevision } from './services/sceneEmbedding';
 import { turn } from './utils/restoredFrame';
 import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
@@ -65,7 +66,7 @@ import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './com
 import { SelectionBar } from './components/SelectionBar';
 import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
-import { AppPartError } from './utils/lazyLoad';
+import { AppPartError, loadOnDemand } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
 import { leaveArchive, reloadApp } from './utils/lazyLoad';
 import { AiResultUnused, archiveLoaded } from './services/aiRequests';
@@ -79,6 +80,8 @@ const VIEW_OF_PAGE = { photos: 'gallery', documents: 'documents', tree: 'tree', 
 const NO_DOCUMENT: DocumentPlace = { id: null, pageId: '', adding: false };
 
 class PhotoGone extends Error {}
+const loadKeptTexts = loadOnDemand(() => import('./utils/keptTexts'));
+const loadAutomaticSuggestions = loadOnDemand(() => import('./utils/automaticPhotoSuggestions'));
 interface BulkChange { id: string; before: PhotoDetails; after: PhotoDetails }
 
 const App: React.FC = () => {
@@ -153,6 +156,7 @@ const App: React.FC = () => {
   const [photoSaveErrors, setPhotoSaveErrors] = useState<Record<string, boolean | 'refused'>>({});
   const photoSaveVersions = useRef(new Map<string, number>());
   const committedPhotos = useRef(new Map<string, Photo>());
+  const lastUser = useRef<string>(); // the last person who was signed in
   /** Fields being typed in, with the photo as it was before; they are on the page, but not saved yet. */
   const typedPhotos = useRef(new Map<string, { from: Photo; fields: Set<keyof Photo> }>());
   const deletedPhotoIds = useRef(new Set<string>());
@@ -281,6 +285,8 @@ const App: React.FC = () => {
           if (version !== loadVersion.current) return;
           setCloudEmail(user?.email || null);
           setCloudUser(user?.uid || null);
+          if (user && lastUser.current && lastUser.current !== user.uid) void loadKeptTexts().then(texts => texts.clearTexts(), () => {}); // signed out in another tab, so nothing was loaded anew
+          lastUser.current = user?.uid ?? lastUser.current;
           if (!user) { setCloudGate('signin'); setMember(null); setIsLoading(false); return; }
           setCloudGate(null); // signed in: from here it loads, or says why it cannot
         } else { setCloudEmail(null); setCloudUser(null); }
@@ -444,6 +450,7 @@ const App: React.FC = () => {
             id, originalUrl: prepared.dataUrl, fileName: prepared.fileName,
             uploadDate, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,
             ...(automatic ? { autoSuggestions: { faces: true, metadata: true } } : {}),
+            ...(prepared.details ? (await loadFileDetails()).newPhotoFrom(id, prepared.details, automatic) : {}),
             ...(prepared.brokenOff ? { needsRescan: true } : {}),
           });
           imported++;
@@ -479,8 +486,8 @@ const App: React.FC = () => {
     }
   });
 
-  /** `typing`: the page shows it at once, but it is saved when the field is left. */
-  const handlePhotoUpdate = async (updated: Photo, typing = false) => {
+  /** `typing`: the page shows it at once, but it is saved when the field is left. Returns whether it was saved, nothing while it is typed. */
+  const handlePhotoUpdate = async (updated: Photo, typing = false): Promise<boolean | void> => {
     if (deletedPhotoIds.current.has(updated.id) || replacingPhotoIds.current.has(updated.id)) return;
     if (!typing) saveTyped();
     const previous = photosRef.current.find(photo => photo.id === updated.id);
@@ -495,7 +502,7 @@ const App: React.FC = () => {
     photosRef.current = photosRef.current.map(p => p.id === updated.id ? updated : p);
     setPhotos(prev => prev.map(p => p.id === updated.id ? updated : p));
     setSelectedPhoto(current => current?.id === updated.id ? updated : current);
-    if (!typing || !previous) { await storePhotoEdit(updated, previous); return; }
+    if (!typing || !previous) return storePhotoEdit(updated, previous);
     const typed = typedPhotos.current.get(updated.id) ?? { from: previous, fields: new Set<keyof Photo>() };
     for (const field of new Set([...Object.keys(previous), ...Object.keys(updated)]) as Set<keyof Photo>) if (previous[field] !== updated[field]) typed.fields.add(field);
     typedPhotos.current.set(updated.id, typed);
@@ -526,8 +533,10 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: false }));
         }
+        return true;
     } catch (e) {
         console.error("Failed to save update", e);
+        if (e instanceof DetailsNotSaved && e.photo && archiveVersion === loadVersion.current) committedPhotos.current.set(updated.id, e.photo); // the rest is saved
         if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && getCurrentPhoto(updated.id)?.originalUrl === updated.originalUrl) {
           const refused = isRefused(e), stored = committedPhotos.current.get(updated.id);
           if (refused && stored) {
@@ -537,6 +546,12 @@ const App: React.FC = () => {
           }
           setPhotoSaveErrors(current => ({ ...current, [updated.id]: refused ? 'refused' : true }));
         }
+        if (e instanceof PhotoChangedElsewhere) {
+          await refreshPhoto(updated.id); // clears the error when only details of a scan that is gone could not be saved
+          const stored = committedPhotos.current.get(updated.id), current = getCurrentPhoto(updated.id);
+          if (archiveVersion === loadVersion.current && version === photoSaveVersions.current.get(updated.id) && stored && current && photoChanges(stored, current).length) setPhotoSaveErrors(errors => ({ ...errors, [updated.id]: true }));
+        }
+        return false;
     }
   };
 
@@ -786,10 +801,10 @@ const App: React.FC = () => {
     setSelectedPhoto(photo => photo && put(photo));
     revokePictures(before, saved);
   };
-  /** `make` saves the photo with other images or scans and returns it. */
-  const changeImages = (id: string, make: (photo: Photo) => Promise<Photo>) => guardPhotos([id], async ([current]) => {
+  /** `make` saves the photo with other images or scans and returns it. `known`: how the page knows it as stored; what differs is not saved yet. */
+  const changeImages = (id: string, make: (photo: Photo, known?: Photo) => Promise<Photo>) => guardPhotos([id], async ([current]) => {
     const archiveVersion = loadVersion.current;
-    const saved = await make(current);
+    const saved = await make(current, committedPhotos.current.get(id));
     // Publish the new image only after it and its metadata have committed.
     if (archiveVersion === loadVersion.current) showSaved(current, saved);
     return { before: current, saved };
@@ -813,7 +828,7 @@ const App: React.FC = () => {
   };
 
   const handleRotatePhoto = async (id: string, turns: QuarterTurns) => {
-    try { await changeImages(id, photo => storageService.rotatePhoto(photo, turns)); }
+    try { await changeImages(id, (photo, known) => storageService.rotatePhoto(photo, turns, known)); }
     catch (error) {
       await refreshPhoto(id);
       throw error;
@@ -822,13 +837,13 @@ const App: React.FC = () => {
   };
 
   /** `source` is the photo the owner saw and answered about. */
-  const changeScans = async (source: Photo, make: (archive: string, photo: Photo) => Promise<Photo>) => {
+  const changeScans = async (source: Photo, make: (archive: string, photo: Photo, known?: Photo) => Promise<Photo>) => {
     const archive = loadedArchive.current;
     if (!archive) throw new ArchiveNotOpenError('No archive is open.');
     try {
-      return await changeImages(source.id, photo => {
+      return await changeImages(source.id, (photo, known) => {
         if ((['originalUrl', 'otherScans', 'faceTags', 'rejectedFaces'] as const).some(field => !sameValue(photo[field], source[field]))) throw new PhotoChangedElsewhere();
-        return make(archive, photo);
+        return make(archive, photo, known);
       });
     } catch (error) {
       await refreshPhoto(source.id);
@@ -840,12 +855,12 @@ const App: React.FC = () => {
     return portraitsFollow(source.id, portraitPlace(before, saved, match, 'first'));
   };
   const scanChanges: ScanChanges = {
-    add: (source, picture, match, options) => showOtherScan(source, match, (archive, photo) => storageService.addScan(archive, photo, picture, match, options)),
-    show: (source, scanId, match, options) => showOtherScan(source, match, (archive, photo) => storageService.showScan(archive, photo, scanId, match, options)),
+    add: (source, picture, match, options) => showOtherScan(source, match, (archive, photo, known) => storageService.addScan(archive, photo, picture, match, options, known)),
+    show: (source, scanId, match, options) => showOtherScan(source, match, (archive, photo, known) => storageService.showScan(archive, photo, scanId, match, options, known)),
     separate: async (source, scanId, match) => {
       const version = loadVersion.current;
-      await changeScans(source, async (archive, stored) => {
-        const { photo, separate } = await storageService.separateScan(archive, stored, scanId, generateId(), match);
+      await changeScans(source, async (archive, stored, known) => {
+        const { photo, separate } = await storageService.separateScan(archive, stored, scanId, generateId(), match, known);
         if (version === loadVersion.current) {
           committedPhotos.current.set(separate.id, separate);
           const add = (photos: Photo[]) => [...photos.filter(({ id }) => id !== separate.id), separate];
@@ -855,7 +870,7 @@ const App: React.FC = () => {
         return photo;
       });
     },
-    remove: async (source, scanId) => { await changeScans(source, (archive, photo) => storageService.deleteScan(archive, photo, scanId)); },
+    remove: async (source, scanId) => { await changeScans(source, (archive, photo, known) => storageService.deleteScan(archive, photo, scanId, known)); },
   };
 
   /** `pair` as the owner saw it: if one of them is not that any more, nothing is joined. */
@@ -863,7 +878,9 @@ const App: React.FC = () => {
     const archive = loadedArchive.current, version = loadVersion.current, keepsFirst = keptId === first.id;
     const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst ? match : flipMatch(match);
     if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
+    const known = [kept, removed].map(({ id }) => committedPhotos.current.get(id));
     try {
+      if ([kept, removed].some(photo => getCurrentPhoto(photo.id) !== photo)) throw new PhotoChangedElsewhere(); // read again, but not on screen yet
       // Its search data goes with it. Without these, a third scan would never be compared with the kept one, but that must not stop the joining.
       for (const { photo, check } of matchesToKeep(photosRef.current, getCurrentPhoto(removed.id) ?? removed)) {
         if (photo.id === kept.id) continue;
@@ -871,16 +888,17 @@ const App: React.FC = () => {
         catch (error) { console.warn('Could not keep what was found similar to a photo.', error); }
       }
       await guardPhotos([kept.id, removed.id], async () => {
-        const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')));
+        const photo = await storageService.joinPhotos(archive, kept, removed, keptMatch, choices, () => portraitsJoined(removed.id, kept.id, portraitPlace(removed, kept, keptMatch, 'second')), known);
         if (version !== loadVersion.current) return;
         showSaved(kept, photo);
-        takeOffPage(removed.id);
+        await takeJoined(removed.id, photo);
       });
     } catch (error) {
       if (version !== loadVersion.current) throw error;
       const there = await checkPair({ first: kept, second: removed });
       // It was finished after all: only the answer did not arrive, or another device did it.
-      if (there[0] && !there[1] && getCurrentPhoto(kept.id)?.mergedIds?.includes(removed.id)) return takeOffPage(removed.id);
+      const into = getCurrentPhoto(kept.id);
+      if (there[0] && !there[1] && into?.mergedIds?.includes(removed.id) && !(error as { unsaved?: boolean }).unsaved) return takeJoined(removed.id, into);
       throw error;
     }
   });
@@ -940,8 +958,18 @@ const App: React.FC = () => {
     if (loadedArchive.current === archive) showChanges(new Map([[source.id, changes]]));
   };
 
-  /** The archive does not have it any more. */
-  const takeOffPage = (id: string) => {
+  /** After a join. When the texts that were not saved cannot be kept, the photo stays on the page. */
+  const takeJoined = async (id: string, into: Photo) => {
+    const photo = photosRef.current.find(item => item.id === id), saved = committedPhotos.current.get(id), version = loadVersion.current;
+    if (photo && saved && !sameValue(saved.fileDetails, photo.fileDetails)) {
+      const texts = await loadKeptTexts();
+      if (version !== loadVersion.current) return;
+      texts.keepJoinedTexts(into, saved, photo);
+    }
+    takeOffPage(id, into.id);
+  };
+  /** The archive does not have it any more. `joinedId`: the photo that has its scans now. */
+  const takeOffPage = (id: string, joinedId?: string) => {
     const removed = photosRef.current.find(photo => photo.id === id);
     deletedPhotoIds.current.add(id);
     photoSaveVersions.current.delete(id);
@@ -952,6 +980,7 @@ const App: React.FC = () => {
     setFreshIds(current => current.has(id) ? new Set([...current].filter(item => item !== id)) : current);
     setSelectedPhoto(current => current?.id === id ? null : current);
     revokePictures(removed);
+    void loadKeptTexts().then(texts => texts.moveTexts(id, joinedId), () => {}); // when it was never loaded, there are none
   };
   const handlePhotoDelete = async (id: string) => {
     const archiveVersion = loadVersion.current;
@@ -996,7 +1025,7 @@ const App: React.FC = () => {
   const chosenMeanwhile = (what: 'filters' | 'edit') => setLinkTo(current => current && { ...current, chosen: { ...current.chosen, [what]: true } });
   const handleFiltersChange: typeof setFilters = next => { chosenMeanwhile('filters'); setNewUpload(null); setFilters(next); galleryPlace.current.scroll = 0; };
   const filteredPhotos = useMemo(() => filterArchive<Photo>(showingNewUploads ? newUploads : photos, filters, photo => ({
-    texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...collectArchivePeople([photo])],
+    texts: [photo.fileName, photo.description, photo.notes, photo.location, photo.series?.name, ...fileTexts(photo), ...collectArchivePeople([photo])],
     personKeys: directory.onPhoto(photo).map(person => person.key), location: photo.location, date: photo.dateOfPhoto, needsRescan: photo.needsRescan,
   })).sort(photoComparator(photoSort, language)), [photos, newUploads, showingNewUploads, filters, directory, photoSort, language]);
   const selectedPhotos = useMemo(() => selection ? photos.filter(photo => selection.has(photo.id)) : [], [photos, selection]);
@@ -1098,14 +1127,24 @@ const App: React.FC = () => {
   const refreshPhoto = async (id: string) => {
     const version = loadVersion.current;
     try {
-      const latest = await storageService.refreshPhoto(id);
-      if (version !== loadVersion.current || !getCurrentPhoto(id)) return true;
+      const here = () => version === loadVersion.current && getCurrentPhoto(id);
+      let latest = await storageService.refreshPhoto(id), kept: Awaited<ReturnType<typeof loadKeptTexts>> | undefined, shown = here();
+      if (latest && shown && detailsOfGoneScan(latest, photoChanges(committedPhotos.current.get(id) || shown, shown))) {
+        // Loaded before anything is taken out of the photo: a text that cannot be kept stays there. Read again, as loading takes time.
+        kept = await loadKeptTexts();
+        latest = await storageService.refreshPhoto(id);
+      }
+      if (!here()) return true;
       if (!latest) return false;
+      if (kept) saveTyped(); // all of a text that is still being typed
       const base = committedPhotos.current.get(id) || getCurrentPhoto(id)!;
+      if (kept) kept.keepGoneTexts(latest, base, getCurrentPhoto(id)!);
       committedPhotos.current.set(id, latest);
       // Edits still waiting to be saved stay on top.
-      const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, rebasePhoto(latest, base, photo)) : photo;
-      if (merge(getCurrentPhoto(id)!) === getCurrentPhoto(id)) return true;
+      const merge = (photo: Photo) => photo.id === id ? adoptPhoto(photo, withoutGoneDetails(latest, rebasePhoto(latest, base, photo))) : photo;
+      const merged = merge(getCurrentPhoto(id)!);
+      if (!photoChanges(latest, merged).length) setPhotoSaveErrors(current => current[id] === true ? { ...current, [id]: false } : current); // nothing is left to save
+      if (merged === getCurrentPhoto(id)) return true;
       photosRef.current = photosRef.current.map(merge);
       setPhotos(current => current.map(merge));
       setSelectedPhoto(current => current && merge(current));
@@ -1220,6 +1259,7 @@ const App: React.FC = () => {
   const handleAutomaticSuggestions = async (source: Photo, domains: SuggestionDomains, isCurrent: () => boolean) => {
     const archiveVersion = loadVersion.current;
     const valid = () => archiveVersion === loadVersion.current && isCurrent();
+    const { applyAutomaticPhotoSuggestions } = await loadAutomaticSuggestions(); // tried again when it cannot be loaded; nothing is unsaved then
     try {
       const result = await storageService.saveAutomaticSuggestions(source, current => applyAutomaticPhotoSuggestions(
         current, photosRef.current, familyTreeRef.current?.people || [], domains,
@@ -1244,6 +1284,7 @@ const App: React.FC = () => {
         if (photo.autoSuggestions && result.photo.autoSuggestions) next.autoSuggestions = {
           faces: photo.autoSuggestions.faces && result.photo.autoSuggestions.faces,
           metadata: photo.autoSuggestions.metadata && result.photo.autoSuggestions.metadata,
+          ...('file' in photo.autoSuggestions ? { file: photo.autoSuggestions.file && result.photo.autoSuggestions.file } : {}),
         };
         return next;
       };
@@ -1258,7 +1299,8 @@ const App: React.FC = () => {
   };
   useAutomaticPhotoSuggestions({
     photos, familyPeople: familyTree?.people || [],
-    enabled: can.edit && storageService.getSettings().suggestionMode === 'automatic' && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
+    automatic: storageService.getSettings().suggestionMode === 'automatic',
+    enabled: can.edit && !isLoading && !indexesLoading && !indexesMissing && !archiveBlocked && !showSettings && !uploadProgress && !tree.saving && !treeLoadError && photoMutations === 0 && !presenting, // the slideshow gets the device to itself
     archiveKey: renderedArchiveVersion, faceIndexing: recognition, sceneIndexing: similarityIndexing,
     getCurrentPhoto, onApply: handleAutomaticSuggestions,
   });

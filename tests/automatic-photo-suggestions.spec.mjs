@@ -1,35 +1,8 @@
 import { test, expect } from '@playwright/test';
 import UTIF from 'utif2';
+import { fakeWorkers, stored } from './suggestion-fixtures.mjs';
 
 const editor = page => page.getByRole('dialog', { name: 'Photo Details', exact: true });
-
-async function fakeWorkers(page) {
-  await page.addInitScript(() => {
-    const NativeWorker = window.Worker;
-    window.Worker = class {
-      constructor(url, options) {
-        this.scene = String(url).includes('sceneEmbedding.worker');
-        this.face = String(url).includes('faceRecognition.worker');
-        if (!this.scene && !this.face) return new NativeWorker(url, options);
-      }
-      postMessage({ image }) {
-        image.close();
-        setTimeout(() => {
-          if (this.stopped) return;
-          this.onmessage?.({ data: this.scene ? { type: 'result', descriptor: {
-            embedding: Array.from({ length: 1024 }, (_, index) => Number(index === 0)),
-            gray: Array.from({ length: 256 }, (_, index) => index % 2 ? 1 : -1),
-            mean: 128, deviation: 50, saturation: 0.1, aspect: 1.5,
-          } } : { type: 'result', faces: [{
-            id: 'matched-face', x: 10, y: 20, width: 20, height: 30, confidence: 0.99,
-            embedding: Array.from({ length: 128 }, (_, index) => Number(index === 0)),
-          }] } });
-        }, 20);
-      }
-      terminate() { this.stopped = true; }
-    };
-  });
-}
 
 async function seed(page, { mode, folder = false, uncertain = false } = {}) {
   await fakeWorkers(page);
@@ -67,30 +40,6 @@ async function seed(page, { mode, folder = false, uncertain = false } = {}) {
   await page.reload();
   await expect(page.getByRole('img', { name: 'Confirmed reference', exact: true })).toBeVisible();
   return Buffer.from(image, 'base64');
-}
-
-async function stored(page) {
-  return page.evaluate(async () => {
-    const { storageService } = await import('/services/storageService.ts');
-    const read = storageService.writeQueue.then(async () => {
-    if (storageService.getSettings().storageType === 'filesystem') {
-      const archive = await (await navigator.storage.getDirectory()).getDirectoryHandle('automatic-suggestions-test');
-      return JSON.parse(await (await (await archive.getFileHandle('ancestry_db.json')).getFile()).text());
-    }
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open('ancestry-lens-archive', 1);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const db = request.result, transaction = db.transaction('photos', 'readonly');
-        const records = transaction.objectStore('photos').getAll();
-        transaction.oncomplete = () => { db.close(); resolve(records.result); };
-        transaction.onabort = () => { db.close(); reject(transaction.error); };
-      };
-    });
-    });
-    storageService.writeQueue = read.then(() => {}, () => {});
-    return read;
-  });
 }
 
 async function upload(page, buffer, name = 'new-upload.png') {
@@ -264,6 +213,37 @@ test('ambiguous metadata is skipped and existing manually supplied values and ta
   expect(result.existingName.faceTags[0].aiAddedPerson).toBeFalsy();
 });
 
+
+test('a name somebody gave the face, or refused for it, wins over the file', async ({ page }) => {
+  await page.goto('/');
+  const [found, ...none] = await page.evaluate(async () => {
+    const { fileFace } = await import('/utils/automaticPhotoSuggestions.ts'), { SFACE_MODEL_ID } = await import('/services/faceRecognition.ts'), { asManualEdit } = await import('/utils/photoChanges.ts');
+    const face = { id: 'f', x: 10, y: 20, width: 20, height: 30, confidence: 1, embedding: Array.from({ length: 128 }, (_, index) => Number(index === 0)) };
+    const photo = { id: 'p', people: [], faceTags: [], faceRecognition: { modelId: SFACE_MODEL_ID, faces: [face] }, fileDetails: { 'p-legacy-v1': { keywords: ['Osoba: eva  vzorová'] } }, autoSuggestions: { faces: false, metadata: false, file: true } };
+    const eva = { name: 'Eva Vzorová', personId: 'eva' }, tree = [{ id: 'eva', name: 'Eva Vzorová (1920)' }];
+    return [
+      fileFace(photo, tree), fileFace({ ...photo, faceTags: [{ id: 't', name: 'Jana', x: 20, y: 35 }] }, tree), fileFace({ ...photo, faceTags: [{ id: 't', ...eva, x: 80, y: 80 }] }, tree),
+      fileFace({ ...photo, rejectedFaces: [{ x: 20, y: 35, ...eva }] }, tree), fileFace({ ...photo, originalRevision: 'another-scan' }, tree),
+      asManualEdit(photo, { ...photo, people: ['Jana'] }).autoSuggestions.file || null,
+    ];
+  });
+  expect(found).toMatchObject({ name: 'Eva Vzorová (1920)', personId: 'eva', face: { id: 'f' } });
+  expect(none).toEqual([null, null, null, null, null]);
+});
+
+test('an unsure name in the file is suggested as unsure, without its question mark', async ({ page }) => {
+  await page.goto('/');
+  const [added, listed] = await page.evaluate(async () => {
+    const { applyAutomaticPhotoSuggestions } = await import('/utils/automaticPhotoSuggestions.ts'), { SFACE_MODEL_ID } = await import('/services/faceRecognition.ts');
+    const face = { id: 'f', x: 10, y: 20, width: 20, height: 30, confidence: 1, embedding: Array.from({ length: 128 }, (_, index) => Number(index === 0)) };
+    const photo = { id: 'p', people: [], faceTags: [], faceRecognition: { modelId: SFACE_MODEL_ID, faces: [face] }, fileDetails: { 'p-legacy-v1': { keywords: ['Osoba: Eva Vzorová?'] } }, autoSuggestions: { faces: false, metadata: false, file: true } };
+    return [photo, { ...photo, people: ['Eva Vzorová'] }].map(item => applyAutomaticPhotoSuggestions(item, [], [{ id: 'eva', name: 'Eva Vzorová' }], { faces: false, metadata: false, file: true }));
+  });
+  expect(added).toMatchObject({ people: ['Eva Vzorová'], faceTags: [{ name: 'Eva Vzorová', personId: 'eva', aiSuggested: true, suggestedBy: 'file' }], unconfirmed: { people: [{ name: 'Eva Vzorová', personId: 'eva' }] } });
+  // The family named her on the photo already.
+  expect(listed.faceTags).toHaveLength(1);
+  expect(listed).not.toHaveProperty('unconfirmed');
+});
 
 test('queued editor saves preserve automatic results and failed automatic writes remain retryable', async ({ page }) => {
   await seed(page);

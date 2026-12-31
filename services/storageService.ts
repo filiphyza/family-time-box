@@ -1,5 +1,6 @@
 
 import { ArchiveDocument, DocumentPage, Photo, QuarterTurns, ScanMatch, AppSettings, FirebaseConfig, FamilyTreeArchive, FamilyTreeData, FamilyTreePerson, FamilyTreeSuggestions, FaceRecognitionIndex, PhotoSimilarityIndex, DuplicateIndex } from '../types';
+import { detailsOfGoneScan, shownScanId } from '../utils/fileSource';
 import { loadOnDemand } from '../utils/lazyLoad';
 import { applyTreeSuggestions, validateTreeSuggestions } from '../utils/treeSuggestions';
 import { validateFamilyTree, FamilyTreeError } from '../utils/familyTree';
@@ -15,15 +16,15 @@ import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFi
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, getDocs, getDocsFromServer, getDoc, doc, setDoc, updateDoc, deleteDoc,
-  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, type Firestore, type Transaction,
+  arrayRemove, arrayUnion, documentId, FieldPath, getDocFromServer, writeBatch, deleteField, runTransaction, serverTimestamp, type Firestore, type Transaction, type WriteBatch,
 } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 import type { SearchDataProgress } from './searchData';
 import { deleteSigned, LOCAL_OWNER, readMembers, readOwnMember, reportRefused, signature, unsigned } from './members';
 import { decideFamilySuggestion, readFamilySuggestion, readFamilySuggestions, sendFamilySuggestion, withdrawFamilySuggestion, type FamilySuggestionStore } from './familySuggestionStorage';
 import { permissionsOf, type Member } from '../utils/roles';
-import { PHOTO_NOTES, withNotes } from '../utils/privateNotes';
-import { adoptPhoto, applyPhotoChanges, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
+import { PHOTO_FILES, PHOTO_NOTES, withFiles, withNotes } from '../utils/privateNotes';
+import { adoptPhoto, applyPhotoChanges, PhotoChangedElsewhere, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, applyStoredChanges, indexesOf, keepCompared, putScanIndex, withIndexes, withoutIndexes, type PhotoIndexes, type ScanIndex } from '../utils/photoIndexes';
 import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 import type { JoinChoices } from '../utils/joinPhotos';
@@ -77,8 +78,8 @@ export interface StorageAdapter {
    * `base`: the version `photo` was made from. Only the differences are then written, over whatever
    * is stored by now, and a photo that was deleted meanwhile is not brought back.
    */
-  /** Writes what is different from `base`, or all of a new photo. */
-  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo): Promise<void>;
+  /** Writes what is different from `base`, or all of a new photo. False: all but the file details, see `detailsUnavailable`. `newScanDetails`: only those of a scan that was just added differ. */
+  savePhoto(photo: Photo, resetIndexes?: boolean, base?: Photo, newScanDetails?: boolean): Promise<boolean | void>;
   saveThumbnail(photo: Photo): Promise<void>;
   saveFaceRecognition(id: string, index: FaceRecognitionIndex | null): Promise<void>;
   savePhotoSimilarity(id: string, index: PhotoSimilarityIndex | null, originalRevision?: string): Promise<ScanIndex>;
@@ -94,8 +95,14 @@ export interface StorageAdapter {
   storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
   /** An address the page can show, for a stored one. */
   scanAddress(stored: string): Promise<string>;
-  /** The internal notes are a record of their own, so `saveResult` cannot change them. */
+  /** Reads the photos with their file details as they are stored now, and writes the details that `change` gives them, in one step. Photos that are gone are left out. */
+  changeFileDetails(ids: string[], change: (photos: Photo[]) => Photo[]): Promise<void>;
+  /** Asks the server. False: the rules refuse them, so nobody can have stored any. Fails when it cannot be reached. */
+  readsFileDetails?(id: string): Promise<boolean>;
+  /** The internal notes and the file details are records of their own, so `saveResult` cannot change them. */
   readonly notesApart?: boolean;
+  /** The file details could not be read when the photos were loaded: there are none, and none are saved over them. */
+  readonly detailsUnavailable?: boolean;
   /** Left out where changeTree takes care of the photos. */
   /** Changes who is on these photos as they are stored now; those that were deleted are left out. */
   savePhotoPeople?(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void>;
@@ -111,7 +118,9 @@ export type ArchiveProblem = 'settings' | 'cloud' | 'reload';
 export class ArchiveNotOpenError extends Error {}
 
 /** A photo is stored differently than the page shows it, or it is gone. */
-export class PhotoChangedElsewhere extends Error {}
+export { PhotoChangedElsewhere };
+/** There was no connection: everything but the file details is saved, or waits on this device. `photo`: without them. */
+export class DetailsNotSaved extends Error { photo?: Photo }
 
 /** There is certainly no picture at this address: the file is not there, is empty, or holds no picture. Trying again does not help. */
 export class PictureLost extends Error {}
@@ -121,8 +130,8 @@ export class PictureUnavailable extends Error {}
 /** The scan that is shown now is lost, see PictureLost. Another one can take its place only if the owner says so. */
 export class ScanUnreadable extends Error {}
 
-/** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. */
-export interface DeleteCondition { otherId: string; check: (photo: Photo | undefined, other: Photo | undefined) => void }
+/** `check` gets the photo that is about to be deleted and another one, undefined when they are gone, and throws to delete nothing. Without `readsFiles`, file details that are a record of their own stay. */
+export interface DeleteCondition { otherId: string; readsFiles: boolean; check: (photo: Photo | undefined, other: Photo | undefined) => void }
 
 /** A scan with its enhanced version. */
 export type ScanPictures = { originalUrl: string; restoredUrl?: string };
@@ -378,8 +387,10 @@ class FileSystemAdapter implements StorageAdapter {
       const file = this.file('photos');
       const currentPhotos = await file.list<Photo>(!base);
 
-      if (base && !currentPhotos.some(item => item.id === photo.id)) {
-        throw new Error('The photo is no longer in this archive.');
+      if (base) {
+        const stored = currentPhotos.find(item => item.id === photo.id);
+        if (!stored) throw new Error('The photo is no longer in this archive.');
+        if (detailsOfGoneScan(stored, photoChanges(base, photo))) throw new PhotoChangedElsewhere();
       }
 
       // 2. Save Images as Files
@@ -496,6 +507,11 @@ class FileSystemAdapter implements StorageAdapter {
     return changes;
   }
 
+  async changeFileDetails(ids: string[], change: (photos: Photo[]) => Photo[]): Promise<void> {
+    const file = this.file('photos'), photos = await file.list<Photo>(), next = change(photos.filter(({ id }) => ids.includes(id)));
+    if (next.some(photo => !photos.includes(photo))) await file.write(photos.map(photo => next.find(({ id }) => id === photo.id) ?? photo));
+  }
+
   async savePhotoPeople(ids: string[], change: (photo: PhotoPeople) => PhotoPeople): Promise<void> {
     if (!ids.length) return;
     const file = this.file('photos'), wanted = new Set(ids);
@@ -579,6 +595,10 @@ const firestoreFor = (app: FirebaseApp): Firestore => {
   }
   return db;
 };
+
+const WITHOUT_DETAILS = 'A photo was saved without its file details, as those in the archive could not be read.';
+const inDetails = ({ path }: PhotoChange) => path[0] === 'fileDetails';
+const isOffline = (error: unknown) => ['unavailable', 'deadline-exceeded'].includes((error as { code?: string }).code!);
 
 class CloudStorageAdapter implements StorageAdapter {
   private reader?: string; // who the tree was loaded for; another tab can sign someone else in
@@ -681,6 +701,8 @@ class CloudStorageAdapter implements StorageAdapter {
     for (const read of reads) read.catch(() => {});
   }
 
+  private refreshPhotoCopies(ids: string[]) { for (const id of ids) for (const name of ['photos', PHOTO_FILES]) getDocFromServer(doc(this.db, name, id)).catch(() => {}); }
+
   async loadSharedAiSettings(): Promise<SharedAiSettings> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     return parseSharedAiSettings((await getDoc(doc(this.db, 'archive', 'settings'))).data()?.ai);
@@ -701,6 +723,74 @@ class CloudStorageAdapter implements StorageAdapter {
     const member = this.opener === undefined ? await this.loadMember() : this.opener;
     return Boolean(member && permissionsOf(member.role).edit);
   }
+  detailsUnavailable = false;
+  private warnings = new Set<string>();
+  private warnOnce(message: string, ...reason: unknown[]) {
+    if (!this.warnings.has(message)) console.warn(message, ...reason);
+    this.warnings.add(message);
+  }
+  /** The file details of all photos. Without them, for example while the rules do not know them yet, the photos are still there. */
+  private async loadFileDetails(): Promise<Map<string, { scans?: unknown }>> {
+    if (!await this.readsNotes()) return new Map();
+    try {
+      const { docs, empty, metadata } = await getDocs(collection(this.db, PHOTO_FILES));
+      // Offline, nothing on this device does not mean that there are none.
+      if (empty && metadata.fromCache) throw new Error('They could not be read from the server.');
+      this.detailsUnavailable = false;
+      return new Map(docs.map(snapshot => [snapshot.id, snapshot.data()]));
+    } catch (error) {
+      this.detailsUnavailable = true;
+      this.warnOnce('The file details could not be read.', error);
+      return new Map();
+    }
+  }
+  /** Those of one photo as they are now, or the known ones when they cannot be read. */
+  private async refreshFileDetails({ id, fileDetails }: Photo): Promise<{ scans?: unknown } | undefined> {
+    if (this.detailsUnavailable || !await this.readsNotes()) return undefined;
+    try { return (await getDocFromServer(doc(this.db, PHOTO_FILES, id))).data(); }
+    catch (error) {
+      this.warnOnce('The file details of a photo could not be read again.', error);
+      return { scans: fileDetails };
+    }
+  }
+  /** For a new photo or scan the server is asked once more, as the archive has no other copy of its details. */
+  private async takesFileDetails(id: string): Promise<boolean> {
+    if (!this.detailsUnavailable) return true;
+    return this.readsFileDetails(id).catch(error => { this.warnOnce(WITHOUT_DETAILS, error); return false; });
+  }
+  async readsFileDetails(id: string): Promise<boolean> {
+    try { await getDocFromServer(doc(this.db, PHOTO_FILES, id)); return true; }
+    catch (cause) {
+      if (!isPermissionDenied(cause)) throw new PictureUnavailable('The file details cannot be reached.', { cause });
+      this.warnOnce(WITHOUT_DETAILS, cause);
+      return false;
+    }
+  }
+  /** Adds only the fields that changed to the batch, so what others wrote stays. */
+  private writeFileDetails(batch: WriteBatch | Transaction, id: string, changes: PhotoChange[]) {
+    const details = changes.flatMap(change => 'value' in change && change.path[0] === 'fileDetails' ? [{ path: change.path.slice(1), value: change.value }] : []);
+    const scans: Record<string, any> = {}, signed = signature();
+    for (const { path: [scan, field], value } of details) {
+      // Firestore refuses undefined, also inside a value.
+      const stored = value === undefined ? deleteField() : JSON.parse(JSON.stringify(value));
+      if (field === undefined) scans[scan] = stored; else (scans[scan] ??= {})[field] = stored;
+    }
+    (batch as WriteBatch).set(doc(this.db, PHOTO_FILES, id), { scans, ...signed }, { mergeFields: [...details.map(({ path }) => new FieldPath('scans', ...path)), ...Object.keys(signed)] });
+  }
+  async changeFileDetails(ids: string[], change: (photos: Photo[]) => Photo[]): Promise<void> {
+    if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    await runTransaction(this.db, async transaction => {
+      const photos = (await Promise.all(ids.map(async id => {
+        const [photo, files] = await Promise.all(['photos', PHOTO_FILES].map(name => transaction.get(doc(this.db, name, id))));
+        return photo.exists() ? [withFiles(unsigned(photo.data()) as Photo, files.data())] : [];
+      }))).flat();
+      for (const next of change(photos)) {
+        const changes = photoChanges(photos.find(({ id }) => id === next.id)!, next).filter(inDetails);
+        if (changes.length) this.writeFileDetails(transaction, next.id, changes);
+      }
+    });
+    this.refreshPhotoCopies(ids);
+  }
   listMembers(): Promise<Member[]> { return readMembers(this.db); }
   familySuggestions: FamilySuggestionStore = {
     read: by => readFamilySuggestions(this.db, by), get: id => readFamilySuggestion(this.db, id), send: suggestion => sendFamilySuggestion(this.db, suggestion),
@@ -718,7 +808,8 @@ class CloudStorageAdapter implements StorageAdapter {
       this.projectId = app.options.projectId;
       this.storage = getStorage(app);
       this.initialized = true;
-      reportRefused<StorageAdapter>(this, ['changeTree', 'savePhoto', 'saveResult', 'deletePhoto']);
+      reportRefused<StorageAdapter>(this, ['changeTree', 'savePhoto', 'saveResult', 'changeFileDetails', 'deletePhoto']);
+      reportRefused<Pick<this, 'sendBatch'>>(this, ['sendBatch']);
     } catch (e) {
       // Not the message: it can quote the configuration.
       console.error('Firebase init failed:', (e as { code?: string }).code || (e as Error).name);
@@ -730,13 +821,13 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) return [];
     try {
       // Photo records are small (the search data lives in photoIndexes) and always come from the server.
-      const [querySnapshot, notes] = await Promise.all([getDocs(collection(this.db, 'photos')), this.readsNotes().then(yes => yes ? getDocs(collection(this.db, PHOTO_NOTES)) : null)]);
+      const [querySnapshot, notes, files] = await Promise.all([getDocs(collection(this.db, 'photos')), this.readsNotes().then(yes => yes ? getDocs(collection(this.db, PHOTO_NOTES)) : null), this.loadFileDetails()]);
       const notesById = new Map(notes?.docs.map(snapshot => [snapshot.id, snapshot.data()]));
       // Offline, nothing on this device does not mean that the archive is empty.
       if (querySnapshot.empty && querySnapshot.metadata.fromCache) throw new Error('The photos could not be read from the server.');
       const photos: Photo[] = [];
       querySnapshot.forEach((doc: any) => {
-        photos.push(withNotes(unsigned(doc.data()) as Photo, notesById.get(doc.id)));
+        photos.push(withFiles(withNotes(unsigned(doc.data()) as Photo, notesById.get(doc.id)), files.get(doc.id)));
       });
       // Sort by date desc
       return photos.sort((a, b) => (b.uploadDate || 0) - (a.uploadDate || 0));
@@ -756,19 +847,20 @@ class CloudStorageAdapter implements StorageAdapter {
   async loadPhoto(known: Photo): Promise<Photo | null> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     // Never from the device's cache: the point is to see what others saved.
-    const [snapshot, notes] = await Promise.all([getDocFromServer(doc(this.db, 'photos', known.id)), this.readsNotes().then(yes => yes ? getDocFromServer(doc(this.db, PHOTO_NOTES, known.id)) : null)]);
+    const [snapshot, notes, files] = await Promise.all([getDocFromServer(doc(this.db, 'photos', known.id)), this.readsNotes().then(yes => yes ? getDocFromServer(doc(this.db, PHOTO_NOTES, known.id)) : null), this.refreshFileDetails(known)]);
     if (!snapshot.exists()) return null;
-    const record = withNotes(unsigned(snapshot.data()) as Photo, notes?.data());
+    const record = withFiles(withNotes(unsigned(snapshot.data()) as Photo, notes?.data()), files);
     // Search data belongs to one original; it only needs reading again when that was replaced.
     if (record.originalUrl === known.originalUrl) return withIndexes(record, indexesOf(known));
     return withIndexes(record, (await getDocFromServer(doc(this.db, PHOTO_INDEX_COLLECTION, known.id))).data());
   }
 
-  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo): Promise<void> {
+  async savePhoto(photo: Photo, resetIndexes = false, base?: Photo, newScanDetails = false): Promise<boolean | void> {
     if (!this.initialized) return;
-    if (base) return this.updatePhoto(base, photo);
+    if (base) return this.updatePhoto(base, photo, newScanDetails);
 
-    const { notes, ...photoToSave } = withoutIndexes(photo) as Photo;
+    const { notes, fileDetails, ...photoToSave } = withoutIndexes(photo) as Photo;
+    const details = photoChanges({} as Photo, { fileDetails } as Photo);
 
     try {
       // 1. Handle Original URL (if it's base64)
@@ -795,39 +887,75 @@ class CloudStorageAdapter implements StorageAdapter {
 
       // 3. Save Metadata to Firestore. A new original starts with an empty index record, which
       // tells every reader that search data still inside an old record is outdated.
+      const complete = !details.length || await this.takesFileDetails(photo.id);
+      if (!complete && photoToSave.autoSuggestions?.file) photoToSave.autoSuggestions = { ...photoToSave.autoSuggestions, file: false }; // the name in them will never come
       const batch = writeBatch(this.db);
       batch.set(doc(this.db, "photos", photo.id), { ...photoToSave, ...signature() });
       if (notes) batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes, ...signature() });
+      if (complete && details.length) this.writeFileDetails(batch, photo.id, details);
       if (resetIndexes) batch.set(doc(this.db, PHOTO_INDEX_COLLECTION, photo.id), { updatedAt: serverTimestamp() });
       await batch.commit();
-
+      return complete;
     } catch (e) {
       console.error("Error saving to cloud:", e);
       throw e;
     }
   }
 
+  /** Not private, as the constructor makes a refusal known. */
+  sendBatch(batch: WriteBatch): Promise<void> { return batch.commit(); }
   /** Writes only what changed, so edits made on other devices since `base` was read stay. */
-  private async updatePhoto(base: Photo, photo: Photo): Promise<void> {
+  private async updatePhoto(base: Photo, photo: Photo, newScanDetails: boolean): Promise<boolean | void> {
     const changes = photoChanges(withoutIndexes(base) as Photo, withoutIndexes(photo) as Photo);
     if (!changes.length) return;
+    const details = changes.some(inDetails), complete = !details || !this.detailsUnavailable || newScanDetails && await this.takesFileDetails(photo.id);
+    if (!complete && newScanDetails) return false;
+    // A preview made on the way is no edit, nor is the name that an old photo's scan has anyway.
+    const onlyDetails = details && changes.every(change => inDetails(change) || change.path[0].startsWith('thumbnail') || change.path[0] === 'originalRevision' && !base.originalRevision && photo.originalRevision === 'legacy-v1');
+    if (!complete) {
+      if (onlyDetails) throw new Error('The file details cannot be changed, as they could not be read.');
+      this.warnOnce(WITHOUT_DETAILS);
+    }
     try {
       const reference = doc(this.db, 'photos', photo.id);
-      const batch = writeBatch(this.db);
-      // `update` fails for a missing record, so a photo deleted elsewhere is not brought back.
-      // Each part is signed, as the rules look at them one by one.
-      const signed = Object.entries(signature()).flat();
-      const update = (path: string[], value: unknown) => batch.update(reference, new FieldPath(...path), value, ...signed);
-      for (const change of changes) {
-        if ('value' in change && change.path[0] === 'notes') { // to their own record, and out of the photo if it still carries some
-          batch.set(doc(this.db, PHOTO_NOTES, photo.id), { notes: change.value ?? '', ...signature() });
-          update(change.path, deleteField());
-        } else if ('added' in change) {
-          if (change.removed.length) update(change.path, arrayRemove(...change.removed));
-          if (change.added.length) update(change.path, arrayUnion(...change.added));
-        } else update(change.path, change.value === undefined ? deleteField() : await this.storedValue(photo.id, change));
-      }
-      await batch.commit();
+      const values = new Map<PhotoChange, unknown>(); // pictures are uploaded first
+      for (const change of changes) if ('value' in change && change.value !== undefined && !inDetails(change)) values.set(change, await this.storedValue(photo.id, change));
+      const write = (batch: WriteBatch | Transaction, withDetails = false) => {
+        // `update` fails for a missing record, so a photo deleted elsewhere is not brought back.
+        // Each part is signed, as the rules look at them one by one.
+        const signed = Object.entries(signature()).flat();
+        const update = (path: string[], value: unknown) => (batch as WriteBatch).update(reference, new FieldPath(...path), value, ...signed);
+        // Changing the photo as well makes this fail when it was deleted elsewhere.
+        if (withDetails) { this.writeFileDetails(batch, photo.id, changes); update(['fileDetails'], deleteField()); }
+        for (const change of changes) {
+          if (inDetails(change)) continue;
+          if ('value' in change && change.path[0] === 'notes') { // to their own record, and out of the photo if it still carries some
+            (batch as WriteBatch).set(doc(this.db, PHOTO_NOTES, photo.id), { notes: change.value ?? '', ...signature() });
+            update(change.path, deleteField());
+          } else if ('added' in change) {
+            if (change.removed.length) update(change.path, arrayRemove(...change.removed));
+            if (change.added.length) update(change.path, arrayUnion(...change.added));
+          } else update(change.path, change.value === undefined ? deleteField() : values.get(change));
+        }
+      };
+      const others = () => { const batch = writeBatch(this.db); write(batch); return this.sendBatch(batch); };
+      if (details && complete) {
+        try {
+          await runTransaction(this.db, async transaction => {
+            // Another device may have turned the scan that this is about.
+            const stored = (await transaction.get(reference)).data();
+            if (!stored || detailsOfGoneScan({ ...stored, id: photo.id } as Photo, changes)) throw new PhotoChangedElsewhere();
+            write(transaction, true);
+          });
+        } catch (error) {
+          if (onlyDetails || !isOffline(error)) throw error;
+          // Firestore queues no transaction, but the rest can wait on this device as without details.
+          void others().catch(refused => console.error('Error saving to cloud:', refused));
+          throw new DetailsNotSaved('The file details were not saved.', { cause: error });
+        }
+        this.refreshPhotoCopies([photo.id]);
+      } else await others();
+      return complete;
     } catch (e) {
       console.error('Error saving to cloud:', e);
       throw e;
@@ -878,7 +1006,7 @@ class CloudStorageAdapter implements StorageAdapter {
           const files = sent.changes.filter(change => 'value' in change && uploadedAddresses.includes(change.value));
           if (sameValue(applyPhotoChanges(before, files.length ? files : sent.changes), before)) return photoChanges(sent.before, before);
         }
-        const decided = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
+        const { fileDetails: _apart, ...decided } = decide(before, stored), after = resetIndexes ? withoutIndexes(decided) as Photo : decided, changes = photoChanges(before!, after);
         for (const change of changes) {
           // A list was read in this transaction, so it can be written whole.
           const value = 'added' in change ? after[change.path[0] as keyof Photo] : change.value;
@@ -955,11 +1083,16 @@ class CloudStorageAdapter implements StorageAdapter {
     if (!this.initialized) { if (condition) throw new Error('Cloud storage is not initialized'); return; }
     try {
         const record = doc(this.db, "photos", id);
-        /** Changes the record only if it, its notes and the other photo are as they have to be; otherwise the server refuses. */
+        const notes = doc(this.db, PHOTO_NOTES, id), files = doc(this.db, PHOTO_FILES, id);
+        let filesGo = !condition;
+        /** Changes the record only if it, its notes, its file details and the other photo are as they have to be; otherwise the server refuses. */
         const checked = (change: (transaction: Transaction) => void) => runTransaction(this.db, async transaction => {
-          const [photo, notes, other] = (await Promise.all([record, doc(this.db, PHOTO_NOTES, id), doc(this.db, 'photos', condition!.otherId)].map(item => transaction.get(item)))).map(item => item.data());
-          condition!.check(photo && withNotes(unsigned(photo) as Photo, notes), unsigned(other) as Photo | undefined);
-          if (photo) change(transaction);
+          const { otherId, check } = condition!;
+          const [photo, other, itsNotes, itsFiles, otherFiles] = (await Promise.all([record, doc(this.db, 'photos', otherId), notes, ...(condition!.readsFiles ? [files, doc(this.db, PHOTO_FILES, otherId)] : [])].map(item => transaction.get(item)))).map(item => item.data());
+          check(photo && withFiles(withNotes(unsigned(photo) as Photo, itsNotes), itsFiles), other && withFiles(unsigned(other) as Photo, otherFiles));
+          if (!photo) return;
+          filesGo = condition!.readsFiles; // nothing that nobody saw is deleted
+          change(transaction);
         });
         // The mark is a change of its own, so there is a moment between the two. That is why both check.
         if (condition) await deleteSigned(fields => checked(transaction => transaction.update(record, fields)), () => checked(transaction => transaction.delete(record)));
@@ -967,9 +1100,11 @@ class CloudStorageAdapter implements StorageAdapter {
         // Its search data goes too; a leftover record would only cost downloads.
         try { await deleteDoc(doc(this.db, PHOTO_INDEX_COLLECTION, id)); }
         catch (cleanupError) { console.warn('Could not remove the search data of a deleted photo.', cleanupError); }
-        const notes = doc(this.db, PHOTO_NOTES, id);
-        try { await deleteSigned(fields => updateDoc(notes, fields), () => deleteDoc(notes)); }
-        catch (cleanupError) { console.warn('Could not remove the notes of a deleted photo.', cleanupError); }
+        for (const [part, name] of [[notes, 'notes'], [files, 'file details']] as const) {
+          if (part === files && !filesGo) continue;
+          try { await deleteSigned(fields => updateDoc(part, fields), () => deleteDoc(part)); }
+          catch (cleanupError) { console.warn(`Could not remove the ${name} of a deleted photo.`, cleanupError); }
+        }
         // Remove the image files too; leftover files would keep using storage quota.
         try {
           const files = await listAll(ref(this.storage, `photos/${id}`));
@@ -1000,6 +1135,7 @@ class UnopenedArchive implements StorageAdapter {
   saveDuplicateCheck = this.fail;
   saveResult = this.fail;
   storeScan = this.fail;
+  changeFileDetails = this.fail;
   scanAddress = this.fail;
   savePhotoPeople = this.fail;
   deletePhoto = this.fail;
@@ -1304,6 +1440,8 @@ class StorageService {
   }
   /** What relatives suggested; null outside the cloud, where there are none. */
   public familySuggestions(): FamilySuggestionStore | null { return this.adapter.familySuggestions ?? null; }
+  /** Whether the file details could not be read, so there are none to show or change. */
+  public fileDetailsUnavailable(): boolean { return Boolean(this.adapter.detailsUnavailable); }
   /** Everyone who may open the archive; nobody but the owner outside the cloud. */
   public async listMembers(): Promise<Member[]> { return await this.adapter.listMembers?.() ?? []; }
 
@@ -1595,13 +1733,22 @@ class StorageService {
         else delete current.duplicateCheck;
       } else {
         current.originalRevision = crypto.randomUUID();
+        // The details of the scan go along to its new name.
+        const { [shownScanId(photo)]: details, ...others } = photo.fileDetails ?? {};
+        if (details) current.fileDetails = { ...others, [current.originalRevision]: details };
         delete current.similarityIndex;
         delete current.duplicateCheck;
       }
       if (!cached) this.indexesTouched.add(photo.id);
       const prepared = await this.prepareThumbnail(current, adapter);
-      await adapter.savePhoto(prepared, !cached, cached);
+      // The page shows only the details that are stored.
+      let failure: DetailsNotSaved | undefined;
+      if (await adapter.savePhoto(prepared, !cached, cached).catch(error => { if (!(error instanceof DetailsNotSaved)) throw error; failure = error; return false; }) === false) {
+        if (cached?.fileDetails) prepared.fileDetails = cached.fileDetails; else delete prepared.fileDetails;
+        if (!cached && prepared.autoSuggestions?.file) prepared.autoSuggestions = { ...prepared.autoSuggestions, file: false };
+      }
       this.thumbnailCache(adapter).set(photo.id, { source: displaySource(prepared), photo: prepared });
+      if (failure) throw Object.assign(failure, { photo: prepared });
       return prepared;
     });
     this.writeQueue = write.then(() => {}, () => {});
@@ -1677,31 +1824,33 @@ class StorageService {
     };
   }
 
+  /** The photo as the page knows it to be stored. Methods that save first what the page has not saved yet take it at once: what the cache gets while they wait is no edit. */
+  private knownPhoto(id: string): Photo | undefined { return this.thumbnailCache(this.adapter).get(id)?.photo; }
   /**
    * Makes one photo of two and deletes `removed`, whose scans `kept` gets. In `match`, `kept` is the first one. `onKept` runs when `kept` is
    * saved, before the deletion. If it fails on the way both photos are there, and doing it again finishes it.
    */
-  public async joinPhotos(archive: string, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> {
-    return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, match, choices, onKept);
+  public async joinPhotos(archive: string, kept: Photo, removed: Photo, match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>, known = [kept, removed].map(({ id }) => this.knownPhoto(id))): Promise<Photo> {
+    return (await loadScanStorage()).joinPhotos(this.scanTurn(archive), kept, removed, known, match, choices, onKept);
   }
-  /** Shows a new scan; the old one stays in the photo. In every `match` below, the scan that is shown now is the first one. */
-  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
-    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, picture, match, options);
+  /** Shows a new scan; the old one stays in the photo. `known`: `photo` without what is not saved yet. In every `match` below, the scan that is shown now is the first one. */
+  public async addScan(archive: string, photo: Photo, picture: NewScan, match: ScanMatch | null, options?: ShowOptions, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).addScan(this.scanTurn(archive), photo, known, picture, match, options);
   }
-  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions): Promise<Photo> {
-    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, scanId, match, options);
+  public async showScan(archive: string, photo: Photo, scanId: string, match: ScanMatch | null, options?: ShowOptions, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).showScan(this.scanTurn(archive), photo, known, scanId, match, options);
   }
   /** Makes a photo with the same details of one of the other scans. */
-  public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null): Promise<{ photo: Photo; separate: Photo }> {
-    return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, scanId, newId, match);
+  public async separateScan(archive: string, photo: Photo, scanId: string, newId: string, match: ScanMatch | null, known = this.knownPhoto(photo.id)): Promise<{ photo: Photo; separate: Photo }> {
+    return (await loadScanStorage()).separateScan(this.scanTurn(archive), photo, known, scanId, newId, match);
   }
   /** An address the page can show for one of the scans. A new `blob:` one is to be revoked after use. */
   public scanAddress(stored: string): Promise<string> {
     return this.adapter.scanAddress(stored);
   }
   /** Not the one that is shown. */
-  public async deleteScan(archive: string, photo: Photo, scanId: string): Promise<Photo> {
-    return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, scanId);
+  public async deleteScan(archive: string, photo: Photo, scanId: string, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    return (await loadScanStorage()).deleteScan(this.scanTurn(archive), photo, known, scanId);
   }
 
   /** A metadata-only transform runs against the latest committed record. */
@@ -1795,8 +1944,8 @@ class StorageService {
   }
 
   /** Turns the photo as it is stored now: its original, its enhanced version and every position on them. */
-  public async rotatePhoto(photo: Photo, turns: QuarterTurns): Promise<Photo> {
-    const known = this.thumbnailCache(this.adapter).get(photo.id)?.photo, archive = this.archiveKey();
+  public async rotatePhoto(photo: Photo, turns: QuarterTurns, known = this.knownPhoto(photo.id)): Promise<Photo> {
+    const archive = this.archiveKey();
     if (!known || !archive) throw new ArchiveNotOpenError('This photo was not loaded from the open archive.');
     return (await loadScanStorage()).rotatePhoto(this.scanTurn(archive), photo, known, turns);
   }

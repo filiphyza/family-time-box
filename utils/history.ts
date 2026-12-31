@@ -1,9 +1,10 @@
 // What the change history says about a save. The server writes it (functions/src/history.ts), the app shows it.
 import type { FamilyTreeData, FamilyTreePerson } from '../types';
+import { isBase } from './movedDetails';
 
-export type HistoryKind = 'photo' | 'document' | 'notes' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
+export type HistoryKind = 'photo' | 'document' | 'notes' | 'file' | 'person' | 'family' | 'treeSuggestion' | 'suggestion' | 'member' | 'settings';
 /** What editors may read about; the rules refuse them the rest. */
-export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'notes', 'person', 'family', 'treeSuggestion', 'suggestion'];
+export const EDITOR_HISTORY: readonly HistoryKind[] = ['photo', 'document', 'notes', 'file', 'person', 'family', 'treeSuggestion', 'suggestion'];
 export const OWNER_HISTORY: readonly HistoryKind[] = [...EDITOR_HISTORY, 'member', 'settings'];
 export interface HistoryChange { field: string; before?: unknown; after?: unknown }
 export interface HistoryEntry {
@@ -46,6 +47,11 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
     const about = collection === 'photoNotes' ? 'photo' : 'document';
     return [{ kind: 'notes', targetId: `${about}:${id}`, label: text(data.notes) || id, targets: [`${about}:${id}`], record: { ...record, kind: about, targetId: id } }];
   }
+  if (collection === 'photoFiles') {
+    // What a join keeps for itself until it is done is nothing that anybody did.
+    const kept = Object.entries(data.scans ?? {}).filter(([name]) => !isBase(name));
+    return kept.length ? [{ kind: 'file', targetId: id, label: id, targets: [`photo:${id}`], record: { ...record, scans: Object.fromEntries(kept), kind: 'photo', targetId: id } }] : [];
+  }
   if (collection === 'members') return one('member', id);
   if (collection === 'suggestions') return one('suggestion', text(data.value) || id, [`${data.kind}:${data.targetId}`]);
   if (path === 'archive/settings') return one('settings', id);
@@ -62,7 +68,7 @@ const objectsOf = (path: string, data: Data | undefined): HistoryObject[] => {
 };
 
 /** The single details of a record, those inside others as "unconfirmed.date". Lists stay whole. */
-const details = (record: Data, prefix = ''): Map<string, unknown> => new Map(Object.entries(record).flatMap(([field, value]) =>
+export const details = (record: Data, prefix = ''): Map<string, unknown> => new Map(Object.entries(record).flatMap(([field, value]) =>
   isGroup(value) ? [...details(value, `${prefix}${field}.`)] : value === undefined ? [] : [[prefix + field, value] as const]));
 /** Without the key in the link of an image: it is renewed for all images at once (functions/src/images.ts), and the image stays the same. */
 const sameImage = (value: string) => value.startsWith('https://firebasestorage.googleapis.com/') ? value.replace(/([?&])token=[\w-]+/, '$1') : value;

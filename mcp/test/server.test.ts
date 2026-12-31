@@ -53,6 +53,14 @@ describe('MCP server', () => {
     expect(client.getInstructions()).toContain('upload_photos');
   });
 
+  it('says that its uploads keep no file details', async () => {
+    const { description } = (await client.listTools()).tools.find(({ name }) => name === 'upload_photos')!;
+    for (const text of [description!, client.getInstructions()!]) {
+      expect(text).toContain('no file details');
+      expect(text).not.toMatch(/exactly (?:like|as) the app's Upload button/);
+    }
+  });
+
   it('refuses uploads when reading an archive folder', async () => {
     const result = await call('upload_photos', { paths: ['C:/x.jpg'] });
     expect(result.isError).toBe(true);

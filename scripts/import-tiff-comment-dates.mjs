@@ -5,8 +5,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import ts from 'typescript';
+import { build } from 'esbuild';
 import UTIF from 'utif2';
 
 const root = path.resolve(process.argv[2] || '..');
@@ -16,8 +17,7 @@ const databasePaths = [path.join(root, 'images', 'ancestry_db.json')];
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const reportPath = path.join(root, `tiff-comment-date-import-${stamp}.json`);
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const parserText = await fs.readFile(new URL('../utils/photoCommentDates.ts', import.meta.url), 'utf8');
-const parserJs = ts.transpileModule(parserText, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { outputFiles: [{ text: parserJs }] } = await build({ entryPoints: [fileURLToPath(new URL('../utils/photoCommentDates.ts', import.meta.url))], bundle: true, write: false, platform: 'node', format: 'esm' });
 const { parsePhotoCommentDate, tiffCommentDate } = await import(`data:text/javascript;base64,${Buffer.from(parserJs).toString('base64')}`);
 
 const readExact = async (handle, length, position) => {

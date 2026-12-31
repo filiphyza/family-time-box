@@ -51,6 +51,13 @@ service cloud.firestore {
       allow delete: if isNotes() && isOwner() && (resource == null || marked());
     }
 
+    // What the scans' files say, apart from the notes: a page that replaces a notes record would erase it.
+    match /photoFiles/{photoId} {
+      allow read: if isEditor();
+      allow create, update: if isEditor() && signed() && request.resource.data.scans is map;
+      allow delete: if isOwner() && (resource == null || marked());
+    }
+
     match /photos/{photoId} {
       // Which scans the photo has, and which photos were joined into it. Everyone keeps them, only the owner changes them.
       function scanFields() { return ['otherScans', 'mergedIds']; }
@@ -142,7 +149,7 @@ service cloud.firestore {
     // Written by the server alone. Changes to people and settings are the owner's business.
     match /history/{entryId} {
       allow read: if isOwner()
-        || isEditor() && resource.data.kind in ['photo', 'document', 'notes', 'person', 'family', 'treeSuggestion', 'suggestion'];
+        || isEditor() && resource.data.kind in ['photo', 'document', 'notes', 'file', 'person', 'family', 'treeSuggestion', 'suggestion'];
       allow write: if false;
     }
 

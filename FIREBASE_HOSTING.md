@@ -13,6 +13,7 @@ to their email address. Everyone else sees a sign-in screen, and after signing i
 | Documents (letters, IDs, magazines…) | Firestore `documents/*` | People with access (`firebase/firestore.rules`) |
 | Image files | Cloud Storage `photos/<id>/…`, `documents/<id>/…` | People with access (`firebase/storage.rules`) |
 | Internal notes | Firestore `photoNotes/*` and `documentNotes/*`, under the id of the photo or document | Editors and the owner |
+| File details ([FILE_DETAILS.md](FILE_DETAILS.md)) | Firestore `photoFiles/*`, under the id of the photo | Editors and the owner |
 | People with access | Firestore `members/<email>` | The owner; everyone else only their own record |
 | Corrections suggested by relatives | Firestore `suggestions/*` | Editors and the owner; relatives only their own |
 | Change history | Firestore `history/*`, written only by the server | The owner; editors without changes to people and settings |

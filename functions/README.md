@@ -19,13 +19,14 @@ It writes the same fields the app writes:
 
 - `faceRecognition` and `similarityIndex`, in the photo's record in `photoIndexes` (see "Search data in its own
   collection" in `FIREBASE_HOSTING.md`)
-- for automatic suggestions: `faceTags`, `people`, `dateOfPhoto`, `location`, `aiMetadata`, `autoSuggestions`
+- for automatic suggestions: `faceTags`, `people`, `dateOfPhoto`, `location`, `aiMetadata`, `autoSuggestions`.
+  Faces are left alone while the name in the photo's file waits for the app (`autoSuggestions.file`)
 
 If the original cannot be read or analysed, it records `serverAnalysis` (the error and the number of attempts).
 After 3 failed attempts on the same original, it leaves the photo to the app.
 
-Seven small functions (`historyOfPhotos`, `historyOfDocuments`, `historyOfPhotoNotes`, `historyOfDocumentNotes`, `historyOfArchive`, `historyOfMembers`,
-`historyOfSuggestions`) write the change history whenever something is saved, and `checkHistory` adds what they missed,
+Eight small functions (`historyOfPhotos`, `historyOfDocuments`, `historyOfPhotoNotes`, `historyOfDocumentNotes`, `historyOfPhotoFiles`, `historyOfArchive`,
+`historyOfMembers`, `historyOfSuggestions`) write the change history whenever something is saved, and `checkHistory` adds what they missed,
 daily at 02:41. `renewImageLinks` gives every image a new link when someone is removed, so that links they copied
 stop working (pages that are open need a reload). `cleanUpImages` deletes files that no photo or document has used for a
 week, daily at 04:23; `node scripts/unused-files.mjs --key <service-account.json> --bucket <storageBucket>` lists them. For the history, see "Change history" in `FIREBASE_HOSTING.md`; the archive has no history without them.

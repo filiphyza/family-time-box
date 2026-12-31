@@ -8,7 +8,7 @@ import { formatRoute } from '../utils/route';
 import { AddressLink } from './AddressLink';
 import { Loader2, ScanLine, Sparkles } from 'lucide-react';
 import { SelectMark } from './SelectMark';
-import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata } from './AiSuggestionBadge';
+import { AiSuggestionBadge, hasAiSuggestions, isAiMetadata, suggestedOnlyBy } from './AiSuggestionBadge';
 
 interface PhotoCardProps {
   photo: Photo;
@@ -61,7 +61,7 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
         />
         <SelectMark selected={selected} onStart={onStartSelecting && (event => onStartSelecting(photo, event))} language={language} />
         <span className="rk-badges">
-          {hasAiSuggestions(photo) && <AiSuggestionBadge language={language} compact />}
+          {hasAiSuggestions(photo) && <AiSuggestionBadge by={suggestedOnlyBy(photo)} language={language} compact />}
           {isEditing && photo.needsRescan && (
             <span title={t.needsRescan} className="inline-flex items-center border border-oxblood bg-paper px-1.5 py-1 text-xs leading-none text-oxblood">
               <ScanLine size={12} aria-hidden="true" />
@@ -87,12 +87,12 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({ photo, onClick, selected, 
           {date && (
             <span className="rk-tile-date">
               {date}
-              {isAiMetadata(photo, 'dateOfPhoto') && <AiSuggestionBadge language={language} compact />}
+              {isAiMetadata(photo, 'dateOfPhoto') && <AiSuggestionBadge by={photo.aiMetadata?.dateOfPhoto?.suggestedBy} language={language} compact />}
               {place && <span aria-hidden="true">·</span>}
             </span>
           )}
           {place && <span className="rk-tile-place" title={place}>{place}</span>}
-          {place && isAiMetadata(photo, 'location') && <AiSuggestionBadge language={language} compact />}
+          {place && isAiMetadata(photo, 'location') && <AiSuggestionBadge by={photo.aiMetadata?.location?.suggestedBy} language={language} compact />}
         </span>
       )}
       {photo.description && <span className="rk-tile-caption">{photo.description}</span>}

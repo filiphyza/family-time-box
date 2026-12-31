@@ -10,6 +10,8 @@
 .rk-tile:focus-visible { outline:none; }
 .rk-tile:focus-visible .rk-frame { outline-color:var(--oxblood); }
 .rk-badges { position:absolute; top:8px; right:8px; left:8px; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+/* A narrow print has no room for "From the file"; the icon still has it as its name. */
+.rk-tile .rk-from-file { display:none; }
 .rk-tile-meta { display:flex; align-items:center; justify-content:center; gap:8px; font-family:var(--font-display); font-size:15px; line-height:20px; letter-spacing:.03em; color:var(--ink-soft); }
 /* The place sits next to the date, or on its own line when the print is too narrow for both. */
 .rk-tile-meta { flex-wrap:wrap; gap:0 8px; }

@@ -32,13 +32,21 @@ const listChange = (path: string[], before: unknown[], after: unknown[]): PhotoC
   return { path, added, removed };
 };
 
+export class PhotoChangedElsewhere extends Error {}
+
 /** What turns `before` into `after`. */
 export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
   const changes: PhotoChange[] = [];
   for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const old = (before as any)[field], next = (after as any)[field];
     if (sameValue(old, next)) continue;
-    if (MAP_FIELDS.has(field)) {
+    if (field === 'fileDetails') {
+      for (const scan of new Set([...Object.keys(old || {}), ...Object.keys(next || {})])) {
+        const was = old?.[scan], is = next?.[scan];
+        if (!is) changes.push({ path: [field, scan], value: undefined });
+        else for (const key of new Set([...Object.keys(was || {}), ...Object.keys(is)])) if (!sameValue(was?.[key], is[key])) changes.push({ path: [field, scan, key], value: is[key] });
+      }
+    } else if (MAP_FIELDS.has(field)) {
       for (const key of new Set([...Object.keys(old || {}), ...Object.keys(next || {})])) {
         if (!sameValue(old?.[key], next?.[key])) changes.push({ path: [field, key], value: next?.[key] });
       }
@@ -54,23 +62,25 @@ export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
   return changes;
 }
 
+/** The record with this value at the path, or without the field when there is none. */
+const withValue = (record: Record<string, any> | undefined, [key, ...rest]: string[], value: unknown): Record<string, any> | undefined => {
+  if (value === undefined && !(record && key in record)) return record;
+  if (rest.length) return { ...record, [key]: withValue(record?.[key], rest, value) };
+  const { [key]: _removed, ...others } = record || {};
+  return value === undefined ? others : { ...record, [key]: value };
+};
+
 /** Applies changes to a possibly newer record. Applying the same changes twice changes nothing more. */
 export function applyPhotoChanges(photo: Photo, changes: PhotoChange[]): Photo {
-  const result: Record<string, any> = { ...photo };
+  let result: Record<string, any> = { ...photo };
   for (const change of changes) {
-    const [field, key] = change.path;
     if ('added' in change) {
+      const [field] = change.path;
       const removed = new Set(change.removed.map(canonical));
       const kept = ((result[field] || []) as unknown[]).filter(item => !removed.has(canonical(item)));
       const present = new Set(kept.map(canonical));
       result[field] = [...kept, ...change.added.filter(item => !present.has(canonical(item)))];
-    } else if (key === undefined) {
-      if (change.value === undefined) delete result[field]; else result[field] = change.value;
-    } else if (change.value !== undefined) result[field] = { ...result[field], [key]: change.value };
-    else if (result[field] && key in result[field]) {
-      const { [key]: _removed, ...rest } = result[field];
-      result[field] = rest;
-    }
+    } else result = withValue(result, change.path, change.value)!;
   }
   return result as Photo;
 }
@@ -81,7 +91,7 @@ export function asManualEdit(before: Photo, after: Photo): Photo {
   const metadataChanged = before.dateOfPhoto !== after.dateOfPhoto || before.location !== after.location;
   const facesChanged = JSON.stringify(before.faceTags) !== JSON.stringify(after.faceTags) || JSON.stringify(before.people) !== JSON.stringify(after.people) || JSON.stringify(before.personIds) !== JSON.stringify(after.personIds);
   if (next.autoSuggestions && (metadataChanged || facesChanged)) next.autoSuggestions = { ...next.autoSuggestions,
-    ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false } : {}) };
+    ...(metadataChanged ? { metadata: false } : {}), ...(facesChanged ? { faces: false, ...(next.autoSuggestions.file ? { file: false } : {}) } : {}) };
   for (const field of AI_FIELDS) if (before[field] !== after[field] && next.aiMetadata?.[field]) {
     next.aiMetadata = { ...next.aiMetadata };
     delete next.aiMetadata[field];
