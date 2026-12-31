@@ -92,13 +92,17 @@ export const removePhotoPerson = <T extends TaggedPhoto>(photo: T, key: string, 
 /**
  * Removes one face tag, and the person with it: a tag that was wrong must not leave its name on the photo.
  * The person stays when another tag still marks them, and when only a suggestion of their face is
- * turned down although the family had named them on the photo before.
+ * turned down although the family had named them on the photo before. When the suggestion had brought the
+ * name, another one for the same name takes that over: otherwise the name would look entered by hand.
  */
 export const removePhotoFaceTag = <T extends TaggedPhoto>(photo: T, tagId: string, index: PeopleIndex): T => {
   const removed = (photo.faceTags || []).find(tag => tag.id === tagId);
   if (!removed) return photo;
-  const faceTags = photo.faceTags.filter(tag => tag !== removed);
-  const { key } = resolveFaceTag(removed, photo, index);
+  const rest = photo.faceTags.filter(tag => tag !== removed), { key } = resolveFaceTag(removed, photo, index);
+  const sameName = rest.filter(tag => personNameKey(tag.name) === personNameKey(removed.name));
+  const byHand = [key, nameKey(removed.name), ...sameName.map(tag => resolveFaceTag(tag, photo, index).key)].some(other => photo.taggedAt?.[other] !== undefined);
+  const heir = removed.aiSuggested && removed.aiAddedPerson && !byHand && sameName.every(tag => tag.aiSuggested) ? sameName[0] : undefined;
+  const faceTags = heir ? rest.map(tag => tag === heir ? { ...tag, aiAddedPerson: true } : tag) : rest;
   // A tag with a shared name that nobody chose a person for may mean this one too.
   const marked = faceTags.some(tag => [key, nameKey(removed.name)].includes(resolveFaceTag(tag, photo, index).key));
   const named = removed.aiSuggested && !removed.aiAddedPerson;
