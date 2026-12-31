@@ -3,7 +3,7 @@ import { entryNumber, readExif, type ExifBlock } from './exif';
 import { big, EXIF_HEADER, PHOTOSHOP_HEADER, PNG_XMP, readFileMetadata, small, startsWith, XMP_HEADER } from './fileMetadata';
 import { isDeviceText } from './fileDetails';
 import { appendExif, cleanText, shortened, withoutOutdated } from './writeExif';
-import { FTB, mergeXmp, type StoredPixels } from './writeXmp';
+import { FTB, mergeXmp, withoutOldXmp, type StoredPixels } from './writeXmp';
 import { readXmp } from './xmp';
 
 /** Writes details into a JPEG, PNG or WebP. The picture data stays the same, byte for byte. */
@@ -19,7 +19,6 @@ const bigBytes = (value: number, length: number) => Uint8Array.from({ length }, 
 const smallBytes = (value: number, length: number) => bigBytes(value, length).reverse();
 
 const exifBlock = (bytes: Uint8Array) => readExif(startsWith(bytes, EXIF_HEADER) ? bytes.subarray(EXIF_HEADER.length) : bytes);
-const newExif = (block: ExifBlock | null, details: DownloadDetails, limit = Infinity) => appendExif(block, details, limit) ?? (block && withoutOutdated(block, details));
 
 /** `ownTexts`: what the picture says itself, for photos whose file details the app does not have. */
 type Given = DownloadDetails & { ownTexts?: DownloadDetails['imported'] };
@@ -32,10 +31,12 @@ const LONG_TEXTS: { least: number; length: (details: DownloadDetails) => number;
   { least: 0, length: ({ imported }) => imported?.keywords?.length ?? 0, cut: (details, length) => ({ ...details, imported: { ...details.imported, keywords: [...details.imported?.keywords?.slice(0, length) ?? [], '…'] } }) },
   { least: 0, length: ({ imported }) => imported?.title?.length ?? 0, cut: (details, length) => ({ ...details, imported: { ...details.imported, title: shortened(details.imported?.title ?? '', length) } }) },
 ];
+/** null: there is no room for them, however short they are. */
 const newXmp = (packet: string | null, { ownTexts, ...given }: Given, pixels?: StoredPixels, limit = Infinity): Uint8Array | null => {
   // An earlier download may have kept the first import already; the picture's own texts are then the app's.
   const before = given.imported ? '' : mergeXmp(packet, NOTHING), kept = before.includes(FTB) ? readXmp(before) : undefined;
-  const imported = given.imported ?? (kept ? { title: kept.get('ftb:ImportedTitle')?.[0], comment: kept.get('ftb:ImportedComment')?.[0], keywords: kept.get('ftb:ImportedKeywords') } : ownTexts);
+  const keptTexts = kept && { title: kept.get('ftb:ImportedTitle')?.[0], comment: kept.get('ftb:ImportedComment')?.[0], keywords: kept.get('ftb:ImportedKeywords') };
+  const imported = given.imported ?? (keptTexts || ownTexts);
   // Under another prefix they are not read, but stay as they are.
   const details = imported && Object.values(imported).some(Boolean) ? { ...given, imported } : given;
   const written = (shorter: DownloadDetails) => { const bytes = new TextEncoder().encode(mergeXmp(packet, shorter, pixels)); return bytes.length <= limit ? bytes : undefined; };
@@ -51,8 +52,7 @@ const newXmp = (packet: string | null, { ownTexts, ...given }: Given, pixels?: S
     shorter = cut(shorter, low);
     found ??= written(shorter);
   }
-  // No room for anything new. At least what the family has corrected must not come back.
-  return found ?? written(NOTHING) ?? null;
+  return found ?? null;
 };
 const packetText = (bytes?: Uint8Array) => bytes ? new TextDecoder().decode(bytes).replace(/\0+$/, '') : null;
 
@@ -144,46 +144,85 @@ const newPictureList = (segment: Segment, moved: number, pictureMoved: number) =
   return bytes;
 };
 
+const isPart = (marker: number, header: string) => (segment: Segment) => segment.marker === marker && startsWith(segment.body, header);
+const isExif = isPart(0xe1, EXIF_HEADER), isXmp = isPart(0xe1, XMP_HEADER), isExtended = isPart(0xe1, EXTENDED_HEADER);
+const isPhotoshop = isPart(0xed, PHOTOSHOP_HEADER), isPictureList = isPart(0xe2, MPF_HEADER);
+const isJfif = (segment: Segment) => isPart(0xe0, 'JFIF\0')(segment) || isPart(0xe0, 'JFXX\0')(segment);
+
+/** EXIF blocks that can be read. One of more than 64 kB goes on in the next segments, so these are read as one. */
+const exifParts = (all: Segment[]) => {
+  const parts: Segment[][] = [], content = ({ body }: Segment) => body.subarray(EXIF_HEADER.length);
+  for (const segment of all.filter(isExif)) {
+    const before = parts.at(-1)?.at(-1), isStart = ['II*\0', 'MM\0*'].some(header => startsWith(content(segment), header));
+    if (isStart) parts.push([segment]);
+    else if (before && before.start + before.bytes.length === segment.start) parts.at(-1)!.push(segment);
+  }
+  return parts.flatMap(segments => { const block = readExif(joined(...segments.map(content))); return block ? [{ segments, block }] : []; });
+};
+/** The block without outdated texts, in segments as long as before. */
+const cleanedExif = ({ segments, block }: ReturnType<typeof exifParts>[0], details: DownloadDetails) => {
+  const bytes = withoutOutdated(block, details);
+  let at = 0;
+  return segments.map(({ body }) => jpegSegment(0xe1, latin(EXIF_HEADER), bytes.subarray(at, at += body.length - EXIF_HEADER.length)));
+};
+
+/** A packet names its continuation. When it is damaged, a new one has to. */
+const withContinuation = (packet: string | null, extended?: Segment) => {
+  const guid = extended && String.fromCharCode(...extended.body.subarray(EXTENDED_HEADER.length, EXTENDED_HEADER.length + 32));
+  if (!guid || !/^[\dA-F]{32}$/i.test(guid) || mergeXmp(packet, NOTHING).includes(guid)) return packet;
+  const description = `<rdf:Description rdf:about="" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="${guid}"/>`;
+  return `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${description}</rdf:RDF>`;
+};
+
 const writeJpeg = (picture: Uint8Array, details: Given, pixels: { width: number; height: number } | undefined) => {
   const found = jpegSegments(picture);
   if (!found) return null;
   const { head, later } = found, all = [...head, ...later];
-  const isPart = (marker: number, header: string) => (segment: Segment) => segment.marker === marker && startsWith(segment.body, header);
-  const isExif = isPart(0xe1, EXIF_HEADER), isXmp = isPart(0xe1, XMP_HEADER), isExtended = isPart(0xe1, EXTENDED_HEADER), isPhotoshop = isPart(0xed, PHOTOSHOP_HEADER), isPictureList = isPart(0xe2, MPF_HEADER);
-  const isFirst = (segment: Segment) => segment.marker === 0xe0 && (startsWith(segment.body, 'JFIF\0') || startsWith(segment.body, 'JFXX\0'));
+  const first: Uint8Array[] = head.filter(isJfif).map(({ bytes }) => bytes);
+  /** What stands in the place of an old segment; the others stay. */
+  const instead = new Map<Segment, Uint8Array[]>([...head.filter(isJfif), ...all.filter(isExif), ...all.filter(isXmp)].map(segment => [segment, []]));
 
-  const exifs = all.filter(isExif), source = exifs.find(({ body }) => exifBlock(body)), block = source ? exifBlock(source.body) : null;
-  // Large camera data goes on in the next segment. There is no room for more, and nothing may come between.
-  const goesOn: Segment[] = [];
-  for (const segment of source && head.includes(source) ? head.slice(head.indexOf(source) + 1) : []) { if (!isExif(segment) || exifBlock(segment.body)) break; goesOn.push(segment); }
-  const exif = goesOn.length ? withoutOutdated(block!, details) : newExif(block, details, MOST_IN_SEGMENT - EXIF_HEADER.length);
+  const [source, ...others] = exifParts(all), exif = appendExif(source?.block ?? null, details, MOST_IN_SEGMENT - EXIF_HEADER.length);
+  if (exif) first.push(jpegSegment(0xe1, latin(EXIF_HEADER), exif));
+  else if (source) first.push(...cleanedExif(source, details));
+  for (const other of others) cleanedExif(other, details).forEach((bytes, index) => instead.set(other.segments[index], [bytes]));
 
-  const old = packetText(all.find(isXmp)?.body.subarray(XMP_HEADER.length)), extended = all.find(isExtended), limit = MOST_IN_SEGMENT - XMP_HEADER.length;
-  const guid = extended && String.fromCharCode(...extended.body.subarray(EXTENDED_HEADER.length, EXTENDED_HEADER.length + 32));
-  // The packet names its continuation. When it is damaged, the new one does.
-  const packet = guid && /^[\dA-F]{32}$/i.test(guid) && !mergeXmp(old, details).includes(guid)
-    ? `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="${guid}"/></rdf:RDF>` : old;
-  const stored = storedPixels(pixels, block), xmp = newXmp(packet, details, stored, limit) ?? all.find(isXmp)?.body.subarray(XMP_HEADER.length);
+  const limit = MOST_IN_SEGMENT - XMP_HEADER.length, [main, ...further] = all.filter(isXmp);
+  const xmpSegments = (bytes?: Uint8Array | null) => bytes ? [jpegSegment(0xe1, latin(XMP_HEADER), bytes)] : [];
+  const cleaned = (segment: Segment) => {
+    const old = segment.body.subarray(XMP_HEADER.length), packet = withoutOldXmp(packetText(old)!, details), bytes = packet && new TextEncoder().encode(packet);
+    return xmpSegments(bytes && bytes.length > limit ? old : bytes);
+  };
+  const packet = withContinuation(packetText(main?.body.subarray(XMP_HEADER.length)), all.find(isExtended));
+  const xmp = newXmp(packet, details, storedPixels(pixels, source?.block ?? null), limit);
+  if (!exif && !xmp) return null; // no room for a single text
+  first.push(...xmp ? xmpSegments(xmp) : main ? cleaned(main) : []);
+  for (const segment of further) instead.set(segment, cleaned(segment));
 
-  const photoshop = head.filter(isPhotoshop), resources = photoshop.length ? newPhotoshop(photoshop) : undefined;
-  const rest = head.filter(segment => !isFirst(segment) && segment !== source && !isXmp(segment) && !(isExif(segment) && !exifBlock(segment.body)));
-  const parts: (Uint8Array | Segment)[] = [picture.subarray(0, 2), ...head.filter(isFirst)];
-  if (exif) parts.push(jpegSegment(0xe1, latin(EXIF_HEADER), exif));
-  parts.push(...goesOn);
-  if (xmp) parts.push(jpegSegment(0xe1, latin(XMP_HEADER), xmp));
-  for (const segment of rest) {
-    if (!resources || !isPhotoshop(segment)) parts.push(segment);
-    else if (segment === photoshop[0]) for (let at = 0, size = MOST_IN_SEGMENT - PHOTOSHOP_HEADER.length; at < resources.length; at += size) parts.push(jpegSegment(0xed, latin(PHOTOSHOP_HEADER), resources.subarray(at, at + size)));
+  const photoshop = all.filter(isPhotoshop), resources = newPhotoshop(photoshop), size = MOST_IN_SEGMENT - PHOTOSHOP_HEADER.length;
+  if (resources) photoshop.forEach((segment, index) => {
+    const count = index ? 0 : Math.ceil(resources.length / size);
+    instead.set(segment, Array.from({ length: count }, (_, part) => jpegSegment(0xed, latin(PHOTOSHOP_HEADER), resources.subarray(part * size, (part + 1) * size))));
+  });
+
+  // Everything between the changed segments is copied as it is.
+  const parts: (Uint8Array | Segment)[] = [picture.subarray(0, 2), ...first];
+  let copied = 2;
+  for (const segment of all) {
+    const bytes = isPictureList(segment) ? [segment] : instead.get(segment);
+    if (!bytes) continue;
+    parts.push(picture.subarray(copied, segment.start), ...bytes);
+    copied = segment.start + segment.bytes.length;
   }
+  parts.push(picture.subarray(copied));
   const lengthOf = (part: Uint8Array | Segment) => (part instanceof Uint8Array ? part : part.bytes).length;
-  const pictureMoved = parts.reduce((length, part) => length + lengthOf(part), 0) - found.picture;
+  const moved = parts.reduce((length, part) => length + lengthOf(part), 0) - picture.length;
   let at = 0;
-  const written = parts.map(part => {
+  return joined(...parts.map(part => {
     const start = at;
     at += lengthOf(part);
-    return part instanceof Uint8Array ? part : isPictureList(part) ? newPictureList(part, start - part.start, pictureMoved) : part.bytes;
-  });
-  return joined(...written, picture.subarray(found.picture));
+    return part instanceof Uint8Array ? part : newPictureList(part, start - part.start, moved);
+  }));
 };
 
 // ---- PNG
@@ -207,11 +246,18 @@ const writePng = (picture: Uint8Array, details: Given, pixels: { width: number; 
   const outdated = [...details.title ? ['Title'] : [], ...details.comment ? ['Description', 'Comment'] : [], ...details.author ? ['Author'] : []].map(name => `${name}\0`);
   const isOutdated = ({ type, body }: typeof chunks[0]) => ['tEXt', 'zTXt', 'iTXt'].includes(type) && outdated.some(name => startsWith(body, name));
 
-  const block = chunks.filter(({ type }) => type === 'eXIf').map(({ body }) => exifBlock(body)).find(Boolean) ?? null;
-  const packet = chunks.find(chunk => isXmp(chunk) && chunk.body[PNG_XMP.length] === 0)?.body, language = packet ? packet.indexOf(0, PNG_XMP.length + 2) : -1, keyword = language < 0 ? -1 : packet!.indexOf(0, language + 1);
-  const exif = newExif(block, details), xmp = newXmp(keyword < 0 ? null : packetText(packet!.subarray(keyword + 1)), details, storedPixels(pixels, block));
-  const [header, ...others] = chunks.filter(chunk => chunk.type !== 'eXIf' && !isXmp(chunk) && !isOutdated(chunk));
-  return joined(picture.subarray(0, 8), header.bytes, ...exif ? [pngChunk('eXIf', exif)] : [], ...xmp ? [pngChunk('iTXt', joined(latin(`${PNG_XMP}\0\0\0\0`), xmp))] : [], ...others.map(({ bytes }) => bytes), picture.subarray(at));
+  const oldExif = chunks.find(({ type, body }) => type === 'eXIf' && exifBlock(body)), block = oldExif ? exifBlock(oldExif.body) : null;
+  // Browsers turn a picture only by an EXIF part before it, so a later one stays there.
+  const late = oldExif && chunks.indexOf(oldExif) > chunks.findIndex(({ type }) => type === 'IDAT') ? oldExif : undefined;
+  // Compressed XMP, which XMP does not allow, cannot be read here and is replaced.
+  const old = chunks.find(chunk => isXmp(chunk) && chunk.body[PNG_XMP.length] === 0)?.body;
+  const language = old ? old.indexOf(0, PNG_XMP.length + 2) : -1, keyword = language < 0 ? -1 : old!.indexOf(0, language + 1);
+  const exif = appendExif(block, details, Infinity)!, xmp = newXmp(keyword < 0 ? null : packetText(old!.subarray(keyword + 1)), details, storedPixels(pixels, late ? null : block))!;
+  const newChunk = pngChunk('eXIf', exif), [header, ...others] = chunks.filter(chunk => chunk === late || chunk.type !== 'eXIf' && !isXmp(chunk) && !isOutdated(chunk));
+  return joined(
+    picture.subarray(0, 8), header.bytes, ...late ? [] : [newChunk], pngChunk('iTXt', joined(latin(`${PNG_XMP}\0\0\0\0`), xmp)),
+    ...others.map(chunk => chunk === late ? newChunk : chunk.bytes), picture.subarray(at),
+  );
 };
 
 // ---- WebP
@@ -231,7 +277,7 @@ const writeWebp = (picture: Uint8Array, details: Given, pixels: { width: number;
   if (!pixels || !chunks.some(({ type }) => ['VP8 ', 'VP8L', 'ANMF'].includes(type))) return null;
   const isExif = ({ type }: typeof chunks[0]) => type === 'EXIF', isXmp = ({ type }: typeof chunks[0]) => type === 'XMP ';
   const block = chunks.filter(isExif).map(({ body }) => exifBlock(body)).find(Boolean) ?? null;
-  const exif = newExif(block, details), xmp = newXmp(packetText(chunks.find(isXmp)?.body), details, storedPixels(pixels, null)); // browsers do not turn a WebP by its EXIF
+  const exif = appendExif(block, details, Infinity), xmp = newXmp(packetText(chunks.find(isXmp)?.body), details, storedPixels(pixels, null)); // browsers do not turn a WebP by its EXIF
 
   // The simple form, which is nothing but a picture, has no place for details.
   const [first] = chunks, extended = first.type === 'VP8X' && first.body.length >= 10 ? new Uint8Array(first.body) : joined(new Uint8Array(4), smallBytes(pixels.width - 1, 3), smallBytes(pixels.height - 1, 3));

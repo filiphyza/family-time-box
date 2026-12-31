@@ -110,38 +110,84 @@ const faceAreas = (faces: DownloadDetails['faces'], { width, height, orientation
 
 const FRESH = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF></x:xmpmeta>`;
 
+/** The parts of a packet, or undefined when it is damaged or has no place for properties. */
+const read = (xml: string) => {
+  const root = parse(xml), isRdf = ({ name }: Element) => name === `{${RDF}}RDF`, rdf = root && (isRdf(root) ? root : root.children.find(isRdf));
+  return root && rdf && rdf.contentEnd >= 0 ? { xml, root, rdf } : undefined;
+};
+type Packet = NonNullable<ReturnType<typeof read>>;
+
+/** The day, with a time when the camera's is known, or as much of the date as the app has. */
+const createdAt = ({ taken, date }: DownloadDetails) => {
+  const [day, time] = taken?.split(' ') ?? [], whole = day?.replace(/:/g, '-');
+  return whole && time !== '00:00:00' ? `${whole}T${time}` : date ?? whole;
+};
+const textOf = (part: Part) => part.value.replace(/<[^>]*>/g, '').replace(/^["']/, '').trim();
+const isProperty = ({ name }: Part) => !/^xmlns(:|$)/.test(name) && !name.startsWith(`{${RDF}}`) && !name.startsWith(`{${XML}}`) && name !== '{}about';
+const descriptionsOf = ({ rdf }: Packet) => rdf.children.filter(({ name }) => name === `{${RDF}}Description`);
+
+/** The properties that are replaced or contradict the app; a whole description when nothing else is in it. */
+const oldParts = (packet: Packet, details: DownloadDetails, alsoGoes: (part: Part) => boolean) => {
+  const replaced = new Set(REPLACED.map(fullName)), created = createdAt(details), programs = ['xmp:CreatorTool', 'tiff:Software'].map(fullName), cameraDate = fullName('exif:DateTimeOriginal');
+  const goes = (part: Part) => replaced.has(part.name) || alsoGoes(part)
+    || programs.includes(part.name) && isClaudesMark(textOf(part))
+    || part.name === cameraDate && Boolean(created) && !textOf(part).startsWith(created!.slice(0, 10));
+  return descriptionsOf(packet).flatMap((description): Part[] => {
+    const parts = [...description.attributes.filter(isProperty), ...description.children], old = parts.filter(goes);
+    return old.length === parts.length ? [description] : old;
+  });
+};
+
+/** The packet without these parts, and with `added` at the end of its properties. */
+const rewritten = ({ xml, root, rdf }: Packet, removed: Part[], added = '') => {
+  let written = '', at = root.start;
+  for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
+  written += xml.slice(at, rdf.contentEnd).trimEnd() + added + xml.slice(rdf.contentEnd, root.end);
+  return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
+};
+
+const propertiesOf = (details: DownloadDetails, pixels?: StoredPixels) => [
+  inLanguages('dc:title', details.title),
+  inLanguages('dc:description', details.comment),
+  list('dc:subject', 'Bag', details.keywords),
+  list('dc:creator', 'Seq', details.author?.split(';')),
+  property('photoshop:DateCreated', createdAt(details)),
+  list('Iptc4xmpExt:PersonInImage', 'Bag', details.people),
+  property('Iptc4xmpCore:Location', details.place),
+  pixels ? faceAreas(details.faces, pixels) : '',
+  details.enhanced ? property('Iptc4xmpExt:DigitalSourceType', 'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia') : '',
+  property('ftb:ImportedTitle', details.imported?.title),
+  property('ftb:ImportedComment', details.imported?.comment),
+  list('ftb:ImportedKeywords', 'Bag', details.imported?.keywords),
+].join('');
+
 /**
  * The packet with these details in a description of its own; everything the app does not manage stays as it is written.
  * A damaged packet is replaced. The areas of faces need the size of the picture.
  */
 export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels?: StoredPixels): string => {
-  const { title, comment, keywords, author, place, people, date, imported, enhanced, faces } = details;
-  const [day, time] = details.taken?.split(' ') ?? [], whole = day?.replace(/:/g, '-'), created = whole && time !== '00:00:00' ? `${whole}T${time}` : date ?? whole;
-  const read = (xml: string) => { const root = parse(xml), rdf = root?.name === `{${RDF}}RDF` ? root : root?.children.find(({ name }) => name === `{${RDF}}RDF`); return root && rdf && rdf.contentEnd >= 0 ? { xml, root, rdf } : undefined; };
-  const { xml, root, rdf } = (packet && read(packet)) || read(FRESH)!;
+  const old = (packet && read(packet)) || read(FRESH)!;
+  const replaced = new Set([
+    ...cleanText(details.author) ? ['dc:creator', 'tiff:Artist'] : [],
+    ...createdAt(details) ? ['photoshop:DateCreated'] : [],
+    ...details.enhanced ? ['Iptc4xmpExt:DigitalSourceType'] : [],
+    ...details.imported ? ['ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords'] : [],
+  ].map(fullName));
+  const removed = oldParts(old, details, ({ name }) => replaced.has(name)), properties = propertiesOf(details, pixels);
+  if (!properties) return rewritten(old, removed);
 
-  const replaced = new Set([...REPLACED, ...cleanText(author) ? ['dc:creator', 'tiff:Artist'] : [], ...created ? ['photoshop:DateCreated'] : [],
-    ...enhanced ? ['Iptc4xmpExt:DigitalSourceType'] : [], ...imported ? ['ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords'] : []].map(fullName));
-  const texts = (part: Part) => part.value.replace(/<[^>]*>/g, '').replace(/^["']/, '').trim();
-  const goes = (part: Part) => replaced.has(part.name)
-    || [fullName('xmp:CreatorTool'), fullName('tiff:Software')].includes(part.name) && isClaudesMark(texts(part))
-    || part.name === fullName('exif:DateTimeOriginal') && Boolean(created) && !texts(part).startsWith(created!.slice(0, 10));
-  const isProperty = ({ name }: Part) => !/^xmlns(:|$)/.test(name) && !name.startsWith(`{${RDF}}`) && !name.startsWith(`{${XML}}`) && name !== '{}about';
-  const descriptions = rdf.children.filter(({ name }) => name === `{${RDF}}Description`), about = descriptions.flatMap(({ attributes }) => attributes).find(({ name }) => name === `{${RDF}}about` || name === '{}about')?.value ?? '""';
-  const removed = descriptions.flatMap((description): Part[] => {
-    const parts = [...description.attributes.filter(isProperty), ...description.children], old = parts.filter(goes);
-    return old.length === parts.length ? [description] : old;
-  });
+  const isAbout = ({ name }: Part) => name === `{${RDF}}about` || name === '{}about';
+  const about = descriptionsOf(old).flatMap(({ attributes }) => attributes).find(isAbout)?.value ?? '""';
+  const used = Object.entries(NAMESPACES).filter(([prefix]) => properties.includes(`${prefix}:`)), names = used.map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
+  return rewritten(old, removed, `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${names}>${properties}</rdf:Description>`);
+};
 
-  const taken = [
-    inLanguages('dc:title', title), inLanguages('dc:description', comment), list('dc:subject', 'Bag', keywords), list('dc:creator', 'Seq', author?.split(';')),
-    property('photoshop:DateCreated', created), list('Iptc4xmpExt:PersonInImage', 'Bag', people), property('Iptc4xmpCore:Location', place), pixels ? faceAreas(faces, pixels) : '',
-    enhanced ? property('Iptc4xmpExt:DigitalSourceType', 'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia') : '',
-    property('ftb:ImportedTitle', imported?.title), property('ftb:ImportedComment', imported?.comment), list('ftb:ImportedKeywords', 'Bag', imported?.keywords),
-  ].join('');
-  const prefixes = Object.entries(NAMESPACES).filter(([prefix]) => taken.includes(`${prefix}:`)).map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
-  let written = '', at = root.start;
-  for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
-  written += `${xml.slice(at, rdf.contentEnd).trimEnd()}${taken && `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${prefixes}>${taken}</rdf:Description>`}${xml.slice(rdf.contentEnd, root.end)}`;
-  return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
+/** For a packet that gets no new texts: only what contradicts the details goes. null: it is damaged, or nothing is left. */
+export const withoutOldXmp = (packet: string, details: DownloadDetails): string | null => {
+  const old = read(packet);
+  if (!old) return null;
+  const created = createdAt(details), letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, ''), author = letters(escaped(details.author ?? ''));
+  const removed = oldParts(old, details, part => part.name === fullName('photoshop:DateCreated') && Boolean(created) && !textOf(part).startsWith(created!.slice(0, 10))
+    || [fullName('dc:creator'), fullName('tiff:Artist')].includes(part.name) && Boolean(author) && letters(textOf(part)) !== author);
+  return old.rdf.children.every(child => removed.includes(child)) ? null : rewritten(old, removed);
 };

@@ -109,7 +109,8 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
     return rows.length ? [{ tag, type: 4, count: 1, value: () => numbers(littleEndian, directory(rows)) }] : [];
   };
 
-  const { taken, camera, gps: position } = details, addedTime = taken && !(exif?.has(TAKEN) && keep.exif(TAKEN, exif.get(TAKEN))) ? [plainText(TAKEN, taken)] : [];
+  const { taken, camera, gps: position } = details;
+  const addedTime = taken && !(exif?.has(TAKEN) && keep.exif(TAKEN, exif.get(TAKEN))) ? [plainText(TAKEN, taken)] : [];
   const says = (tag: number) => { const entry = main.get(tag); return Boolean(entry && undeclaredText(entryBytes(block, entry))); };
   const addedCamera = camera && !says(MAKE) && !says(MODEL) ? camera : undefined;
   const addedPosition = position && ![1, 2, 3, 4].every(tag => gps?.has(tag)) ? position : undefined;
@@ -117,11 +118,15 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
     const all = Math.round(Math.abs(value) * 36_000_000), minutes = Math.floor(all / 600_000);
     return numbers(littleEndian, Math.floor(minutes / 60), 1, minutes % 60, 1, all % 600_000, 10_000);
   };
-  const title = cleanText(details.title), keywords = details.keywords.map(cleanText).filter(Boolean).join(';'), author = cleanText(details.author), subject = cleanText(details.subject);
+  const [title, author, subject] = [details.title, details.author, details.subject].map(cleanText), keywords = details.keywords.map(cleanText).filter(Boolean).join(';');
+  const isReplaced = (tag: number) => tag === EXIF || tag === GPS || Boolean(addedCamera) && (tag === MAKE || tag === MODEL);
   const rows = [
-    ...oldRows(block, mainStart(block), main, (tag, entry) => tag !== EXIF && tag !== GPS && !(addedCamera && (tag === MAKE || tag === MODEL)) && keep.main(tag, entry), ours).rows,
-    ...title ? [plainText(DESCRIPTION, title), windowsText(TITLE, title)] : [], ...comment ? [windowsText(COMMENT, comment)] : [], ...keywords ? [windowsText(KEYWORDS, keywords)] : [],
-    ...author ? [plainText(ARTIST, author), windowsText(AUTHOR, author)] : [], ...subject ? [windowsText(SUBJECT, subject)] : [],
+    ...oldRows(block, mainStart(block), main, (tag, entry) => !isReplaced(tag) && keep.main(tag, entry), ours).rows,
+    ...title ? [plainText(DESCRIPTION, title), windowsText(TITLE, title)] : [],
+    ...comment ? [windowsText(COMMENT, comment)] : [],
+    ...keywords ? [windowsText(KEYWORDS, keywords)] : [],
+    ...author ? [plainText(ARTIST, author), windowsText(AUTHOR, author)] : [],
+    ...subject ? [windowsText(SUBJECT, subject)] : [],
     ...addedCamera ? [plainText(MAKE, cleanText(addedCamera.make)), ...addedCamera.model ? [plainText(MODEL, cleanText(addedCamera.model))] : []] : [],
     ...part(EXIF, exif, keep.exif, addedTime),
     ...part(GPS, gps, tag => !addedPosition || tag < 1 || tag > 4, addedPosition ? [
@@ -158,8 +163,13 @@ export const appendExif = (block: ExifBlock | null, details: DownloadDetails, li
 /** For a block with no room for new texts: only what contradicts the details goes, and every byte else keeps its place. */
 export const withoutOutdated = (block: ExifBlock, details: DownloadDetails): Uint8Array => {
   const bytes = new Uint8Array(block.bytes), view = viewOf(bytes), keep = kept(block, details);
-  const { title, comment, author, subject } = details, said: Record<number, string | undefined> = { [TITLE]: title, [COMMENT]: comment, [KEYWORDS]: details.keywords.join(';'), [AUTHOR]: author, [SUBJECT]: subject, [DESCRIPTION]: title, [ARTIST]: author };
-  const isRight = (tag: number, entry?: ExifEntry) => Boolean(entry && tag in said && cleanText(said[tag]) === (tag === DESCRIPTION || tag === ARTIST ? undeclaredText : utf16Text)(entryBytes(block, entry)));
+  const { title, comment, author, subject } = details, keywords = details.keywords.join(';');
+  const windows: Record<number, string | undefined> = { [TITLE]: title, [COMMENT]: comment, [KEYWORDS]: keywords, [AUTHOR]: author, [SUBJECT]: subject };
+  const plain: Record<number, string | undefined> = { [DESCRIPTION]: title, [ARTIST]: author };
+  const isRight = (tag: number, entry?: ExifEntry) => {
+    const value = entry && entryBytes(block, entry);
+    return Boolean(value && (tag in windows && cleanText(windows[tag]) === utf16Text(value) || tag in plain && cleanText(plain[tag]) === undeclaredText(value)));
+  };
   const compact = (start: number, entries: Map<number, ExifEntry>, keepIn: Keep, next: number) => {
     const { rows } = oldRows(block, start, entries, keepIn), size = view.getUint16(start, block.littleEndian);
     if (rows.length === size) return;
