@@ -231,6 +231,7 @@ test.describe('joining', () => {
       await rescanned(page);
       await open(page);
       await expect(joining(page)).toContainText('Added as a better scan');
+      await choose(page, /a\.png/);
       await expect(joining(page)).not.toContainText('no place'); // the faces of a stay on a
       await choose(page, /b\.png/);
       await expect(joining(page)).toContainText('These two pictures could not be lined up');
@@ -307,6 +308,79 @@ test.describe('joining', () => {
       await button(joining(page), 'Join photos').click();
       await expect(dialog(page)).toContainText('No photos are waiting');
       expect((await stored(page)).b).toMatchObject({ location: 'Trnava', mergedIds: ['a'] });
+    });
+
+    test('is preselected, unless it needs rescanning', async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await expect(joining(page).getByRole('radio', { name: /b\.png/ })).toBeChecked(); // though a is larger
+      await elsewhere(page, 'b', { needsRescan: true });
+      await page.reload();
+      await open(page);
+      await expect(joining(page).getByRole('radio', { name: /a\.png/ })).toBeChecked();
+    });
+
+    /** Another job keeps the queue, as when its download stands still. */
+    const blocked = async page => {
+      await page.evaluate(async () => { const { runImageInference } = await import('/services/inferenceScheduler.ts'); void runImageInference(() => new Promise(resolve => { window.goOn = resolve; }), { priority: 100 }); });
+      await page.waitForFunction(() => Boolean(window.goOn));
+      await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+    };
+    const FAILED = 'could not be compared just now';
+
+    test('that waits for another job can be left, and joined after a while', async ({ page }) => {
+      test.slow();
+      await rescanned(page, { apart: false, address: '?page=photos&edit' });
+      await blocked(page);
+      const since = Date.now();
+      await startJoining(page);
+      await expect(joining(page)).toContainText('Comparing the two scans');
+      await expect(button(joining(page), 'Join photos')).toHaveAttribute('aria-disabled', 'true');
+      await button(joining(page), 'Back').click();
+      await button(dialog(page), 'Close').first().click();
+      await expect(dialog(page)).toHaveCount(0);
+      await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+      await startJoining(page);
+      await expect(joining(page)).toContainText(FAILED, { timeout: 25000 });
+      expect(Date.now() - since).toBeLessThan(35000);
+      await expect(joining(page)).not.toContainText('could not be lined up');
+      await expect(joining(page)).toContainText('no place on the chosen scan: Anna');
+      await button(joining(page), 'Back').click();
+      await startJoining(page);
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      expect((await stored(page)).b).toMatchObject({ people: ['Anna'], faceTags: [], mergedIds: ['a'] });
+    });
+
+    test('that could not be compared in time is compared again, and its faces go along', async ({ page }) => {
+      test.slow();
+      const faces = await rescanned(page, { apart: false, address: '?page=photos&edit' });
+      await blocked(page);
+      await startJoining(page);
+      await expect(joining(page)).toContainText(FAILED, { timeout: 25000 });
+      await page.evaluate(() => window.goOn());
+      await button(joining(page), 'Compare again').click();
+      await expect(joining(page)).not.toContainText(FAILED);
+      await expect(joining(page)).toContainText('Two photos become one', { timeout: 15000 });
+      await expect(joining(page)).not.toContainText('Anna');
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      near((await stored(page)).b.faceTags[0], middle(faces.b[1]));
+    });
+
+    for (const [language, same, texts, again] of [['en', 'Same picture', FAILED, 'Compare again'], ['sk', 'Tá istá fotografia', 'sa teraz nepodarilo porovnať', 'Znova porovnať']]) test(`an error while comparing is told apart from two different pictures (${language})`, async ({ page }) => {
+      await rescanned(page, { language, address: '?page=photos&edit' });
+      await page.route('**/duplicates.worker*', route => route.abort());
+      await page.reload();
+      await page.getByRole('button', { name: /^(Duplicates|Duplikáty) \(\d+\)$/ }).click();
+      const window = page.locator('dialog[open]');
+      await button(window, same).click();
+      await expect(window).toContainText(texts, { timeout: 15000 });
+      await expect(button(window, again)).toBeVisible();
+      await page.unroute('**/duplicates.worker*');
+      await button(window, again).click();
+      await expect(window).toContainText(language === 'en' ? 'could not be lined up' : 'nepodarilo zarovnať', { timeout: 15000 });
+      await expect(button(window, again)).toHaveCount(0);
     });
 
     test('is a pair with the photo that the other one was joined into', async ({ page }) => {

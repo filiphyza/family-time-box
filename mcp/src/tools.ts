@@ -739,7 +739,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   if (options.localFileUploads) server.registerTool('upload_photos', {
     title: 'Upload photos',
-    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg. As with the app\'s Upload button, what the file says about itself (title, comment, keywords, camera…) is kept as its file details, together with the path you give; the date comes from its comment, marked as unsure when it is a guess, and place and description are only suggested until somebody confirms them. The app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg. As with the app\'s Upload button, what the file says about itself (title, comment, keywords, camera…) is kept as its file details, together with the path you give; the date comes from its comment, marked as unsure when it is a guess, and place and description are only suggested until somebody confirms them. A TIFF that breaks off is marked as needing a rescan. The app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
     inputSchema: {
       paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
       rescanOf: z.string().min(1).optional().describe('Id of the photo in the archive that this file is a better scan of; then give exactly one path. The new photo stands first under Duplicates in the app, next to the old one. Nothing is replaced or joined by this.'),
@@ -757,7 +757,9 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       if (better !== undefined && !photos.some(({ id }) => id === better)) throw new Error(`No photo with id "${rescanOf}".`);
       const existingNames = new Set(photos.map(photo => (photo.fileName || '').toLowerCase()));
       const results: Record<string, unknown>[] = [];
+      let signedOut: string | undefined; // no more photos can be uploaded, but those before are there
       for (const filePath of paths) {
+        if (signedOut) { results.push({ file: filePath, uploaded: false, error: signedOut }); continue; }
         try {
           if (!path.isAbsolute(filePath)) throw new Error('Give an absolute path.');
           const prepared = await prepareUploadFile(filePath);
@@ -770,12 +772,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
             file: filePath, uploaded: true, photoId: id, fileName: prepared.fileName, convertedFromTiff: prepared.converted,
             date: record.dateOfPhoto || 'unknown', ...(record.unconfirmed?.date ? { dateUnconfirmed: true } : {}), ...(suggested.length ? { suggestedFromFile: Object.fromEntries(suggested) } : {}),
             ...(!prepared.details ? { fileDetails: 'not saved: they could not be read from the file' } : withDetails ? {} : { fileDetails: 'not saved: the archive does not take file details right now, and they are not read later' }), sizeBytes: prepared.bytes.length,
+            ...(prepared.brokenOff ? { needsRescan: 'The scan breaks off, so it is marked as needing a rescan.' } : {}),
             ...(existingNames.has(prepared.fileName.toLowerCase()) ? { sameNameInArchive: true } : {}),
           });
           existingNames.add(prepared.fileName.toLowerCase());
         } catch (error) {
-          if (error instanceof AuthError) throw error;
-          results.push({ file: filePath, uploaded: false, error: (error as Error).message });
+          if (error instanceof AuthError) signedOut = `Not uploaded: ${error.message}`;
+          results.push({ file: filePath, uploaded: false, error: signedOut ?? (error as Error).message });
         }
       }
       source.invalidate();

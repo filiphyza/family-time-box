@@ -476,6 +476,41 @@ for (const kind of KINDS) {
     expect(await page.evaluate(() => ['a', 'a2', 'a3'].map(id => shown(id).rescanOf ?? null))).toEqual([null, null, 'a']);
   });
 
+  // b was added as a better scan of x, and a as one of b.
+  const chain = () => ({ ...pair('', { rescanOf: 'b' }, { rescanOf: 'x' }), x: { fileName: 'x.tif' } });
+  const offered = page => page.evaluate(async () => (await import('/utils/duplicatePairs.ts')).waitingPairs(await storage.loadPhotos()).map(({ first, second }) => [first.id, second.id].sort().join('-')));
+  for (const [kept, removed] of [['a', 'b'], ['b', 'a']]) test(`a join that stops anywhere leaves a pair to go on with (${kept} stays, ${kind})`, async ({ page }) => {
+    const stops = { 'before the first save': () => failOnce('saveResult', 'before'), 'after the first save': () => failOnce('saveResult', 'after'), 'before the deletion': () => failOnce('deletePhoto', 'before'),
+      'after the deletion': () => failOnce('deletePhoto', 'after'), 'before the last save': () => { const { adapter } = storage, { deletePhoto, saveResult } = adapter; adapter.deletePhoto = async (...args) => { await deletePhoto.apply(adapter, args); adapter.saveResult = () => { adapter.saveResult = saveResult; return Promise.reject(new Error('Test failure')); }; }; } };
+    await open(page, kind, Object.assign({}, ...Object.keys(stops).map((_, n) => Object.fromEntries(Object.entries(chain()).map(([id, photo]) => [`${id}${n}`, { ...photo, ...(photo.rescanOf ? { rescanOf: `${photo.rescanOf}${n}` } : {}) }])))));
+    for (const [n, [when, stop]] of Object.entries(stops).entries()) {
+      await page.evaluate(stop => { const { adapter } = storage; window.steps = [adapter.saveResult, adapter.deletePhoto]; new Function(`return (${stop})()`)(); }, stop.toString());
+      await join(page, `${kept}${n}`, `${removed}${n}`);
+      await page.evaluate(() => { [storage.adapter.saveResult, storage.adapter.deletePhoto] = window.steps; });
+      const left = await look(page), pairs = await offered(page);
+      expect(pairs, when).toContain(left[`${removed}${n}`] ? `a${n}-b${n}` : `${kept}${n}-x${n}`);
+      if (left[`${removed}${n}`]) expect(await join(page, `${kept}${n}`, `${removed}${n}`), when).toBe('done');
+      const photos = await look(page);
+      expect(photos[`${removed}${n}`], when).toBeUndefined();
+      expect(photos[`${kept}${n}`], when).toMatchObject({ rescanOf: `x${n}`, mergedIds: [`${removed}${n}`] });
+      expect(await offered(page), when).toContain(`${kept}${n}-x${n}`);
+    }
+  });
+
+  test(`a join that is taken back leaves the pair (${kind})`, async ({ page }) => {
+    await open(page, kind, chain());
+    await page.evaluate(() => failOnce('deletePhoto', 'before'));
+    expect(await join(page, 'a', 'b')).toBe('Test failure');
+    await page.evaluate(() => elsewhere('b', { location: 'Vzorov' }));
+    await look(page); // as after a reload
+    expect(await join(page, 'a', 'b')).toBe('PhotoChangedElsewhere');
+    const { a } = await look(page);
+    expect([a.mergedIds ?? [], a.rescanOf]).toEqual([[], 'b']);
+    expect((await offered(page)).sort()).toEqual(['a-b', 'b-x']);
+    expect(await join(page, 'a', 'b')).toBe('done');
+    expect((await look(page)).a).toMatchObject({ rescanOf: 'x', location: 'Vzorov' });
+  });
+
   test(`a mark that could not be taken off does not stop the join, and makes no pair (${kind})`, async ({ page }) => {
     await open(page, kind, pair('', { rescanOf: 'b' }));
     await page.evaluate(() => failOnce('saveResult', 'before', 0));

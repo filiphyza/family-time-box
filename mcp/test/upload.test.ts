@@ -99,6 +99,7 @@ describe('upload_photos tool', () => {
   let client: Client;
   let refused: number | undefined; // how the file details are answered
   let commits: string[][];
+  let signedOutAfter: number; // uploads until the sign-in is refused
   const call = async (args: Record<string, unknown>) => {
     const { isError, content } = await client.callTool({ name: 'upload_photos', arguments: args }) as any;
     return { isError, text: content[0].text as string, data: isError ? undefined : JSON.parse(content[0].text) };
@@ -109,6 +110,7 @@ describe('upload_photos tool', () => {
     objects = new Map();
     refused = undefined;
     commits = [];
+    signedOutAfter = Infinity;
     docs = new Map([['photos/old', { id: 'old', fileName: 'photo.png', originalUrl: 'x', uploadDate: 1, description: '', people: [], tags: [], faceTags: [], dateOfPhoto: '' }]]);
     vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit = {}) => {
       const url = new URL(input);
@@ -116,6 +118,7 @@ describe('upload_photos tool', () => {
       if (url.host === 'firebasestorage.googleapis.com') {
         expect(init.method).toBe('POST');
         expect((init.headers as Record<string, string>).Authorization).toBe('Firebase id');
+        if (objects.size >= signedOutAfter) return reply(401, {});
         const name = url.searchParams.get('name')!;
         objects.set(name, { contentType: (init.headers as Record<string, string>)['Content-Type'], size: (init.body as Uint8Array).length });
         return reply(200, { name, downloadTokens: 'tok' });
@@ -191,6 +194,30 @@ describe('upload_photos tool', () => {
     expect(result).toMatchObject({ uploaded: true, fileDetails: expect.stringContaining('not saved') });
     expect(docs.get(`photos/${result.photoId}`)).toMatchObject({ dateOfPhoto: '1990', location: 'Vzorovo', autoSuggestions: { faces: false, metadata: false, file: false } });
     expect(docs.has(`photoFiles/${result.photoId}`)).toBe(false);
+  });
+
+  it('marks a scan that breaks off and says so', async () => {
+    const [whole, broken] = ['whole', 'broken'].map(name => path.join(dir, `${name}.tif`));
+    const pixels = Uint8Array.from({ length: 40 * 40 * 4 }, (_, at) => at % 4 === 3 ? 255 : (at >> 2) * 7 % 200);
+    await writeFile(whole, Buffer.from(UTIF.encodeImage(pixels, 40, 40)));
+    await writeFile(broken, Buffer.from(UTIF.encodeImage(pixels.map((value, at) => at >= 40 * 34 * 4 && at % 4 !== 3 ? 0 : value), 40, 40)));
+    const { results } = (await call({ paths: [whole, broken] })).data;
+    expect(docs.get(`photos/${results[0].photoId}`)).not.toHaveProperty('needsRescan');
+    expect(results[0]).not.toHaveProperty('needsRescan');
+    expect(docs.get(`photos/${results[1].photoId}`)).toMatchObject({ needsRescan: true });
+    expect(results[1].needsRescan).toContain('breaks off');
+    expect((await prepareUploadPages(broken))[0]).not.toHaveProperty('brokenOff');
+  });
+
+  it('has a line for every photo when the sign-in is refused in the middle', async () => {
+    const file = path.join(dir, 'several.png');
+    await writeFile(file, PNG_1x1);
+    signedOutAfter = 1;
+    const { data } = await call({ paths: [file, file, file] });
+    expect(data).toMatchObject({ uploaded: 1, failed: 2, note: expect.stringContaining('Reload') });
+    expect(data.results[0]).toMatchObject({ uploaded: true, photoId: expect.any(String) });
+    for (const line of data.results.slice(1)) expect(line).toEqual({ file, uploaded: false, error: expect.stringMatching(/^Not uploaded: Firebase Storage refused/) });
+    expect(objects.size).toBe(1);
   });
 
   describe('a better scan', () => {

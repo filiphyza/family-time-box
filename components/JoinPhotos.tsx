@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Language, Photo, ScanMatch } from '../types';
+import type { Language, Photo } from '../types';
+import type { LinedUp } from '../hooks/useLinedUp';
 import { useScan } from '../hooks/useScan';
 import { PhotoChangedElsewhere, PictureUnavailable } from '../services/storageService';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
@@ -11,8 +12,7 @@ import { flipMatch, holds } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
 import { FaceCutout } from './FaceCutout';
 
-/** `match`: undefined while the two are being compared, null when they cannot be lined up. */
-interface JoinPhotosProps { pair: DuplicatePair; match: ScanMatch | null | undefined; language: Language; directory: PeopleDirectory; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices) => Promise<void> }
+interface JoinPhotosProps { pair: DuplicatePair; linedUp: LinedUp; language: Language; directory: PeopleDirectory; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices) => Promise<void> }
 
 /** Answers by photo, not by "kept": they stay right when the other scan is chosen. */
 interface Answers { fields: Partial<Record<JoinField, string>>; faces: Record<string, string> }
@@ -26,7 +26,7 @@ const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-4 text-sm fon
 const strong = 'min-h-[44px] rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-45 sm:min-h-[36px]';
 
 /** The last step before two photos become one: which scan is shown, and what the two disagree about. */
-export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, rescan }, match, language, directory, onBack, onJoin }) => {
+export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, rescan }, linedUp: { match, failed: notCompared, again }, language, directory, onBack, onJoin }) => {
   const d = duplicateTranslations[language], t = translations[language];
   const group = useId(), start = useRef<HTMLDivElement>(null);
   const scans = [useScan(first), useScan(second)];
@@ -41,14 +41,15 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
   }, []);
 
   const measured = scans.every(({ size, failed }) => size || failed), comparing = match === undefined, ready = measured && !comparing;
-  const larger = () => {
+  const suggested = () => {
+    if (rescan && !second.needsRescan) return second; // it was added for this
     const pixels = scans.map(({ size }) => size ? size.width * size.height : 0);
     if (Boolean(first.needsRescan) !== Boolean(second.needsRescan)) return first.needsRescan ? second : first;
     return pixels[1] > pixels[0] ? second : first;
   };
   // Joining began, and only has to be finished: what is shown is decided.
   const begun = first.mergedIds?.includes(second.id) ? first : second.mergedIds?.includes(first.id) ? second : null;
-  const kept = begun ?? (chosenId === null ? larger() : chosenId === second.id ? second : first), removed = kept === first ? second : first;
+  const kept = begun ?? (chosenId === null ? suggested() : chosenId === second.id ? second : first), removed = kept === first ? second : first;
   const questions = useMemo(() => joinQuestions(kept, removed, !match ? null : kept === first ? match : flipMatch(match)), [kept, removed, match]);
   const preset = useMemo(() => preselected(kept, removed, questions.fields), [kept, removed, questions]);
   const idOf = (side?: 'kept' | 'removed' | 'both') => side === 'both' ? BOTH : side === 'removed' ? removed.id : kept.id;
@@ -131,8 +132,13 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
         </fieldset>;
       })}
 
+      {notCompared && <div role="note" className="space-y-2 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">
+        <p className="font-semibold">{d.notCompared}</p>
+        <p>{d.notComparedHelp}</p>
+        <button type="button" onClick={() => { start.current?.focus({ preventScroll: true }); again(); }} className={quiet}>{d.compareAgain}</button>
+      </div>}
       {!comparing && (names.length > 0 || questions.unplacedRejections > 0) && <div role="note" className="space-y-1 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">
-        {!match && <p className="font-semibold">{d.apart}.</p>}
+        {!match && !notCompared && <p className="font-semibold">{d.apart}.</p>}
         {names.length > 0 && <p>{d.joinLosesTags(names)}</p>}
         {questions.unplacedRejections > 0 && <p>{d.rejectionsLost(questions.unplacedRejections)}</p>}
       </div>}

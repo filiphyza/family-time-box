@@ -119,7 +119,8 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `upload_photos` | Adds local image files (absolute paths, up to 50 per call) to the hosted archive, like the app's **Upload** button, with their [file details](../FILE_DETAILS.md) |
 
 It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free part is `utils/imageUploadCore.ts`):
-- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`.
+- JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged. A TIFF becomes a full-size JPEG (quality 95) of its first page, turned upright and placed on white, named `*.jpg`. One that breaks off is marked as needing a rescan, and the answer says so.
+- Every file has a line in the answer. If the sign-in is refused in the middle, the rest is listed as not uploaded, with the reason.
 - What the file says is read by the app's own functions (`utils/fileMetadata.ts`, `utils/fileDetails.ts`), so the date, the unsure mark and the suggestions are the same. The path is kept as it was given. Without `automaticSuggestions: true` a photo is like one uploaded with suggestions set to manual, as the connector cannot know the app's setting.
 - The file details go to `photoFiles/<id>`, saved together with the photo. Where the archive does not take them, the photo is saved without them, and the answer says so.
 - `rescanOf` with the id of a photo says that the one file is a better scan of it. The new photo then stands first under **Duplicates**, next to the other one ([DUPLICATES.md](../DUPLICATES.md)). An unknown photo or more than one path is refused before anything is stored. If that photo was joined into another one, the mark names the one that is there now.

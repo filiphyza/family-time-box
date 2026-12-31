@@ -331,7 +331,7 @@ test('the earlier upload date, the ids of both and the separate shots of both', 
 test('what a photo is a better scan of: gone between the two once they are one, and kept towards others', async ({ page }) => {
   const mark = async (kept, removed) => {
     const { result } = await join(page, photo('a', kept), photo('b', removed));
-    const done = await page.evaluate(async ({ result, removed }) => (await import('/utils/joinPhotos.ts')).withoutOwnRescan(result, removed), { result, removed: photo('b', removed) });
+    const done = await page.evaluate(async ({ result, removed }) => (await import('/utils/joinPhotos.ts')).withoutOwnRescan(result), { result });
     return [result.rescanOf, done.rescanOf];
   };
   expect(await mark({}, { rescanOf: 'a' })).toEqual([undefined, undefined]);
@@ -342,7 +342,7 @@ test('what a photo is a better scan of: gone between the two once they are one, 
   expect(await mark({ rescanOf: 'x' }, {})).toEqual(['x', 'x']);
   expect(await mark({}, { rescanOf: 'x' })).toEqual(['x', 'x']);
   expect(await mark({ rescanOf: 'x' }, { rescanOf: 'a' })).toEqual(['x', 'x']);
-  expect(await mark({ rescanOf: 'b' }, { rescanOf: 'x' })).toEqual(['b', 'x']);
+  expect(await mark({ rescanOf: 'b' }, { rescanOf: 'x' })).toEqual(['x', 'x']); // at once: only the removed photo knows it
   expect((await join(page, photo('a'), photo('b', { rescanOf: 'a' }))).result).not.toHaveProperty('rescanOf');
 });
 

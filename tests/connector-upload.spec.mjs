@@ -9,15 +9,18 @@ import { fakeWorkers, stored } from './suggestion-fixtures.mjs';
 // One file added with the app and with the connector has to give the same photo.
 const [TITLE, COMMENT, KEYWORDS] = [40091, 40092, 40094];
 for (const tag of [TITLE, COMMENT, KEYWORDS]) UTIF._types.basic.rest[tag] = 1;
-const scan = texts => Buffer.from(UTIF.encodeImage(new Uint8Array(600 * 400 * 4).fill(255), 600, 400,
+/** A picture with something at every edge; `broken`: its lower tenth is empty, as when the scanner stopped. */
+const picture = broken => Uint8Array.from({ length: 600 * 400 * 4 }, (_, at) => at % 4 === 3 ? 255 : broken && at >= 600 * 360 * 4 ? 0 : 60 + (at >> 2) * 7 % 180);
+const scan = ({ broken, ...texts }) => Buffer.from(UTIF.encodeImage(picture(broken), 600, 400,
   Object.fromEntries(Object.entries(texts).map(([tag, text]) => [`t${tag}`, Array.from(Buffer.from(`${text}\0`, 'utf16le'))]))));
 const FILES = {
   'an unsure year': { [TITLE]: 'Pri jazere', [COMMENT]: 'cca 1990', [KEYWORDS]: 'Miesto: Vzorovo?;pôvodný sken: img7;Osoba: Eva Vzorová' },
   'a certain day': { [COMMENT]: '5. 8. 1960 – dvor', [KEYWORDS]: 'Formát: 9x13 cm' },
   'no texts': {},
+  'half a picture': { broken: true, [TITLE]: 'Pri jazere' },
 };
-const compared = ({ fileName, dateOfPhoto, unconfirmed, location, description, aiMetadata, fileDetails, people, tags }) =>
-  ({ fileName, dateOfPhoto, unconfirmed, location, description, aiMetadata, people, tags, details: Object.values(fileDetails ?? {}) });
+const compared = ({ fileName, dateOfPhoto, unconfirmed, location, description, aiMetadata, fileDetails, people, tags, needsRescan }) =>
+  ({ fileName, dateOfPhoto, unconfirmed, location, description, aiMetadata, people, tags, needsRescan, details: Object.values(fileDetails ?? {}) });
 
 let folder;
 test.beforeAll(async () => { folder = await mkdtemp(path.join(os.tmpdir(), 'ftb-both-ways-')); });
@@ -32,6 +35,7 @@ for (const mode of ['manual', 'automatic']) for (const [name, texts] of Object.e
     expect(Object.keys(record.fileDetails)).toEqual(['p-legacy-v1']);
     const { path: given, ...details } = record.fileDetails['p-legacy-v1'];
     expect(given).toBe(file);
+    expect(record.needsRescan).toBe(texts.broken);
     if (mode === 'automatic') expect(record.autoSuggestions).toMatchObject({ faces: true, metadata: true });
     else expect(record.autoSuggestions?.faces || record.autoSuggestions?.metadata || false).toBe(false);
 

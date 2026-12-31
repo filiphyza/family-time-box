@@ -90,14 +90,14 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const pair = waiting.find(item => pairKey(item) === shown.current) ?? waiting[0];
   const key = pair && pairKey(pair);
   shown.current = key;
-  const match = useLinedUp(pair);
+  const linedUp = useLinedUp(pair), match = linedUp.match ?? null;
   useEffect(() => { setFailed(false); if (pair) onShow?.(pair); }, [key]);
 
   const joining = Boolean(pair) && joiningKey === key, wasJoining = useRef(false);
   useEffect(() => { if (wasJoining.current && !joining) same.current?.focus(); wasJoining.current = joining; }, [joining]);
   const join = async (keptId: string, choices: JoinChoices) => {
     setSaving(true);
-    try { await onJoin({ ...pair, match: match ?? null }, keptId, choices); }
+    try { await onJoin({ ...pair, match }, keptId, choices); }
     catch (error) { console.error('Could not join two photos.', error); throw error; }
     finally { setSaving(false); }
   };
@@ -115,8 +115,8 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const once = (act: () => void) => (event: React.MouseEvent) => { if (event.detail < 2) act(); };
 
   return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
-    {joining ? <JoinPhotos key={key} pair={pair} match={match} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
-      <Comparison key={key} pair={pair} match={match ?? null} language={language} />
+    {joining ? <JoinPhotos key={key} pair={pair} linedUp={linedUp} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
+      <Comparison key={key} pair={pair} match={match} language={language} />
       <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
         {failed && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{d.saveFailed}</p>}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">

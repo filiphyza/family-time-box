@@ -117,9 +117,13 @@ test('a better scan makes a pair of its own, first, with or without a match', as
       'found from the old one': found([photo('new', { rescanOf: 'old' }), photo('old', {}, [match('new')])]),
       'found from the new one': found([photo('new', { rescanOf: 'old' }, [match('old')]), photo('old')]),
       'joined since': found([photo('new', { rescanOf: 'old' }), photo('kept', { mergedIds: ['old'] })]),
+      unfinished: found([photo('new', { rescanOf: 'old' }), photo('old'), photo('kept', { mergedIds: ['gone', 'other'] }), photo('other')]),
+      'unfinished, of a better scan': found([photo('kept', { mergedIds: ['new'] }), photo('new', { rescanOf: 'kept' })]),
+      'unfinished, and found': found([photo('kept', { mergedIds: ['other'] }, [match('other')]), photo('other')]),
       two: found([photo('new', { rescanOf: 'old' }), photo('newer', { rescanOf: 'old' }), photo('old')]).map(([pair]) => pair),
       none: {
         gone: found([photo('new', { rescanOf: 'old' })]),
+        'unfinished, but separate': found([photo('kept', { mergedIds: ['other'], separateFrom: ['other'] }), photo('other')]),
         separate: found([photo('new', { rescanOf: 'old', separateFrom: ['old'] }), photo('old')]),
         'separate, written on the other one': found([photo('new', { rescanOf: 'old' }), photo('kept', { mergedIds: ['old'], separateFrom: ['new'] })]),
         itself: found([photo('new', { rescanOf: 'old', mergedIds: ['old'] })]),
@@ -134,6 +138,9 @@ test('a better scan makes a pair of its own, first, with or without a match', as
     'found from the old one': [['old-new', '0.8 first', true]],
     'found from the new one': [['old-new', '0.8 second', true]], // the better scan is always the second
     'joined since': [['kept-new', null, true]],
+    unfinished: [['other-kept', null, undefined], ['old-new', null, true]], // to be finished before anything else
+    'unfinished, of a better scan': [['kept-new', null, true]],
+    'unfinished, and found': [['other-kept', '0.8 second', undefined]],
     two: ['old-new', 'old-newer'],
   });
   for (const [why, found] of Object.entries(none)) expect(found, why).toEqual([]);
