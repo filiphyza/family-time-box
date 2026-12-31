@@ -50,11 +50,36 @@ for (const [name, make] of Object.entries(FORMATS)) {
   test(`${name}: old texts of the picture do not come back`, () => {
     const old = { exif: tiff({ main: { 0x9c9b: windowsText('Starý'), 0x9c9c: windowsText('Starý'), 0x9c9e: windowsText('Osoba: Iný'), 0x010e: ascii('Starý'), 0x0131: ascii('Skener; metadata by Claude') }, exif: { 0x9286: raw(Buffer.from('ASCII\0\0\0Starý')), 0x9003: ascii('2020:01:01 10:00:00') } }),
       xmp: xmp(xmpList('dc:title', 'Alt', 'Starý') + xmpList('dc:description', 'Alt', 'Starý') + xmpList('dc:subject', 'Bag', 'Osoba: Iný')), iptc: iptc(IPTC_UTF8, [2, 5, 'Starý'], [2, 25, 'Osoba: Iný'], [2, 80, 'Autor'], [2, 120, 'Starý']) };
-    const file = written(make(old), { ...none, date: '1989' }), read = readFileMetadata(file);
+    const file = written(make(old), { ...none, date: '1989', imported: { title: 'Zo súboru' } }), read = readFileMetadata(file);
     expect(read).toEqual({ keywords: [APP], pixels: { width: 60, height: 40 }, ...(name === 'jpeg' ? { author: 'Autor' } : {}) });
     expect(readExif(file.subarray(file.indexOf('II*\0'))).exif?.has(0x9003) ?? false).toBe(false);
   });
 }
+
+const importedIn = file => { const read = readXmp(file.toString('utf8').match(/<\?xpacket begin.*<\?xpacket end="w"\?>/s)[0]); return ['Title', 'Comment', 'Keywords'].map(name => read.get(`ftb:Imported${name}`)); };
+for (const [name, make] of Object.entries(FORMATS)) test(`${name}: without imported texts in the details, those of the picture are kept`, () => {
+  const old = { exif: tiff({ main: { 0x9c9b: windowsText('Starý názov'), 0x9c9c: windowsText('Starý & popis') } }), xmp: xmp(xmpList('dc:subject', 'Bag', 'Osoba: Iný', 'voz')) }, kept = [['Starý názov'], ['Starý & popis'], ['Osoba: Iný', 'voz']];
+  const { imported, ...older } = details;
+  // The app's texts win, its own are used where the app has none; keywords are never mixed.
+  const both = written(make(old), older), bare = written(make(old), none);
+  expect(readFileMetadata(both)).toMatchObject({ title: details.title, comment: details.comment, keywords: details.keywords });
+  expect(readFileMetadata(bare)).toMatchObject({ title: 'Starý názov', comment: 'Starý & popis', keywords: [APP] });
+  for (const file of [both, bare]) expect(importedIn(file)).toEqual(kept);
+  // Again, also with other texts of the app: the first import stays, and nothing doubles.
+  expect(written(both, older).equals(both)).toBe(true);
+  expect(written(bare, none).equals(bare)).toBe(true);
+  expect(written(both, none).toString('utf8').match(/<ftb:ImportedTitle>/g)).toHaveLength(1);
+  expect(importedIn(written(both, { ...none, title: 'Iný' }))).toEqual(kept);
+  // What the details bring wins over the picture and over an earlier download.
+  for (const file of [make(old), both]) expect(importedIn(written(file, details))).toEqual([['Stará'], ['Starý & <popis>'], ['voz', 'pole']]);
+  expect(readFileMetadata(written(make(old), { ...none, imported })).title).toBeUndefined();
+  // The app's own texts are no import: a second download adds nothing.
+  for (const given of [older, { ...older, comment: 'ž'.repeat(9000) }]) { const file = written(make(), given); expect(importedIn(file)).toEqual([undefined, undefined, undefined]); expect(written(file, given).equals(file)).toBe(true); }
+  // A camera's text is kept, but is no title.
+  const device = written(make({ exif: tiff({ main: { 0x010e: ascii('OLYMPUS DIGITAL CAMERA') } }) }), none);
+  expect(readFileMetadata(device).comment).toBeUndefined();
+  expect(importedIn(device)).toEqual([undefined, ['OLYMPUS DIGITAL CAMERA'], undefined]);
+});
 
 for (const little of [true, false]) test(`${little ? 'little' : 'big'} endian: camera, position, preview and maker's block keep their bytes and places`, () => {
   const maker = Buffer.from('VYMYSLENÝ výrobca\0\x10\x20\x30', 'latin1');

@@ -5,9 +5,11 @@ import { cleanText, isClaudesMark } from './writeExif';
 export interface StoredPixels { width: number; height: number; orientation: number }
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', XML = 'http://www.w3.org/XML/1998/namespace';
+/** The name of the app's own properties. */
+export const FTB = 'urn:family-time-box:1.0:';
 const NAMESPACES = {
   dc: 'http://purl.org/dc/elements/1.1/', xmp: 'http://ns.adobe.com/xap/1.0/', photoshop: 'http://ns.adobe.com/photoshop/1.0/', exif: 'http://ns.adobe.com/exif/1.0/', tiff: 'http://ns.adobe.com/tiff/1.0/',
-  Iptc4xmpCore: 'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', Iptc4xmpExt: 'http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ftb: 'urn:family-time-box:1.0:',
+  Iptc4xmpCore: 'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', Iptc4xmpExt: 'http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ftb: FTB,
   'mwg-rs': 'http://www.metadataworkinggroup.com/schemas/regions/', stDim: 'http://ns.adobe.com/xap/1.0/sType/Dimensions#', stArea: 'http://ns.adobe.com/xmp/sType/Area#',
   'mwg-kw': 'http://www.metadataworkinggroup.com/schemas/keywords/', MP: 'http://ns.microsoft.com/photo/1.2/', MicrosoftPhoto: 'http://ns.microsoft.com/photo/1.0/', lr: 'http://ns.adobe.com/lightroom/1.0/',
   digiKam: 'http://www.digikam.org/ns/1.0/', mediapro: 'http://ns.iview-multimedia.com/mediapro/1.0/',
@@ -140,6 +142,6 @@ export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels
   const prefixes = Object.entries(NAMESPACES).filter(([prefix]) => taken.includes(`${prefix}:`)).map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
   let written = '', at = root.start;
   for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
-  written += `${xml.slice(at, rdf.contentEnd)}${taken && `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${prefixes}>${taken}</rdf:Description>`}${xml.slice(rdf.contentEnd, root.end)}`;
+  written += `${xml.slice(at, rdf.contentEnd).trimEnd()}${taken && `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${prefixes}>${taken}</rdf:Description>`}${xml.slice(rdf.contentEnd, root.end)}`;
   return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
 };
