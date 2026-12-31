@@ -56,7 +56,7 @@ describe('FirestoreSource', () => {
     expect(indexCalls).toHaveLength(1);
     expect(firestoreCalls).toHaveLength(5); // and the notes and file details
     expect(photoCalls[0].url).toContain('/projects/demo/databases/(default)/documents/photos?');
-    expect(new URL(photoCalls[0].url).searchParams.getAll('mask.fieldPaths')).toEqual(expect.arrayContaining(['faceTags', 'series', 'notInSeries', 'needsRescan', 'otherScans', 'mergedIds', 'separateFrom', 'restoredFrame']));
+    expect(new URL(photoCalls[0].url).searchParams.getAll('mask.fieldPaths')).toEqual(expect.arrayContaining(['faceTags', 'series', 'notInSeries', 'needsRescan', 'otherScans', 'mergedIds', 'separateFrom', 'rescanOf', 'restoredFrame']));
     for (const call of firestoreCalls) expect(call.url).not.toContain('similarityIndex');
     for (const call of firestoreCalls) {
       expect(call.init?.method ?? 'GET').toBe('GET');

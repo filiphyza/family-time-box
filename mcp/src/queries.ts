@@ -5,6 +5,7 @@ import { indexPeople, nameKey, idKey, resolveFaceTag, resolvePhotoPeople, type P
 import { getPersonLocations } from '../../utils/familyTree';
 import { isPartialDate } from '../../utils/partialDates';
 import { comparePhotoDates } from '../../utils/photoDates';
+import { waitingPairs } from '../../utils/duplicatePairs';
 import { collectSeries, type PhotoSeries } from '../../utils/photoSeries';
 import { fileTexts, shownScanId } from '../../utils/fileSource';
 import type { ArchivePhoto } from './archive';
@@ -256,8 +257,10 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   };
 };
 
-export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
-  const resolver = personResolver(tree);
+/** `photos`: the whole archive, to tell which better scan waits for which photo, as the app's Duplicates shows it. */
+export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData, photos: ArchivePhoto[] = []) => {
+  const resolver = personResolver(tree), better = waitingPairs(photos as Photo[]).filter(({ rescan }) => rescan);
+  const rescanOf = better.find(({ second }) => second.id === photo.id)?.first.id, waiting = better.filter(({ first }) => first.id === photo.id).map(({ second }) => second.id);
   const faceTag = (tag: FaceTag) => {
     const person = resolver.faceOf(tag, photo), { personId } = person;
     return { name: tag.name, label: resolver.label(person), ...(personId ? { personId } : {}), position: { xPercent: Math.round(tag.x), yPercent: Math.round(tag.y) } };
@@ -294,6 +297,7 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData) => {
     tags: photo.tags,
     ...(photo.series ? { series: seriesOf(photo.series) } : {}),
     needsRescan: Boolean(photo.needsRescan),
+    ...(rescanOf ? { rescanOf } : {}), ...(waiting.length ? { betterScansWaiting: waiting } : {}),
     ...(photo.detailsUnread ? { note: `${DETAILS_UNREAD}. This does not mean that there are none; try again later.` } : {}),
     ...detailsOf(shownScanId(photo)),
     // Never their addresses, which carry access tokens.

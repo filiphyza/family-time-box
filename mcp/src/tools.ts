@@ -141,7 +141,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_photo', {
     title: 'Get photo details',
-    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family. Here as in every other tool, the id of a photo that was joined into another one stands for that one, and "joined" says so.',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, better scans of it that wait under Duplicates in the app ("betterScansWaiting") or the photo this one is a better scan of ("rescanOf"), unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family. Here as in every other tool, the id of a photo that was joined into another one stands for that one, and "joined" says so.',
     inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
     annotations: readOnly,
   }, async ({ photoId }) => {
@@ -149,7 +149,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const { photos, tree } = await load();
       const ids = photoIds(photos), id = ids.one(photoId), photo = photos.find(candidate => candidate.id === id);
       if (!photo) throw new Error(`No photo with id "${photoId}".`);
-      return json(ids.inAnswer(photoDetail(photo, tree)));
+      return json(ids.inAnswer(photoDetail(photo, tree, photos)));
     } catch (error) { return failure(error); }
   });
 

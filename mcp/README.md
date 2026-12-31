@@ -60,7 +60,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `archive_overview` | Totals, photos per decade, gaps (undated, no people, unnamed faces), top people, places and tags |
 | `search_photos` | Words (accents ignored; also in what the files say), person, tag, series, place, date range, gaps, photos to be scanned again; paged |
 | `list_series` | Photo series: name, dates, number of photos, cover |
-| `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces, series, needs rescanning, other scans, and the [file details](../FILE_DETAILS.md) of each scan |
+| `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces, series, needs rescanning, other scans, better scans that wait under Duplicates (`betterScansWaiting`, and `rescanOf` on the new photo), and the [file details](../FILE_DETAILS.md) of each scan |
 | `view_photo` | Thumbnails (up to 8), or the restored or original scan (up to 2; over 3.75 MB falls back to the thumbnail) |
 | `list_people` | Family tree people with relationships to the person who is signed in and photo counts, plus names tagged but not in the tree |
 | `get_person` | Names, dates, places, parents, partners, siblings, children, photos; `relativeTo` gives how two people are related |

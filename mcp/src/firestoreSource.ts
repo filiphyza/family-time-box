@@ -64,7 +64,7 @@ export const decodeFirestoreFields = (fields: Record<string, FirestoreValue> | u
 export const PHOTO_FIELDS = [
   'id', 'fileName', 'uploadDate', 'description', 'notes', 'unconfirmed', 'location', 'people', 'personIds', 'tags', 'faceTags', 'dateOfPhoto',
   'originalUrl', 'originalRevision', 'restoredUrl', 'thumbnailUrl', 'thumbnailSource', 'aiMetadata',
-  'autoSuggestions', 'faceRecognition', 'series', 'notInSeries', 'needsRescan', 'otherScans', 'mergedIds', 'separateFrom', 'restoredFrame',
+  'autoSuggestions', 'faceRecognition', 'series', 'notInSeries', 'needsRescan', 'otherScans', 'mergedIds', 'separateFrom', 'rescanOf', 'restoredFrame',
 ];
 /** From an index record only the face detections are needed. */
 export const PHOTO_INDEX_FIELDS = ['faceRecognition'];

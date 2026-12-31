@@ -546,6 +546,14 @@ describe('many photos at once, details and Claude\'s own notes', () => {
     expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { back: 'Eva' } } }); // not signed: not written by this call
   });
 
+  it('shows which better scan waits for which photo, until somebody has decided', async () => {
+    const scan = (id: string, more: object) => firestore.put(`photos/${id}`, { ...structuredClone(rawPhotos[2]), id, ...more });
+    const shown = async (id: string) => { const { data } = await call('get_photo', { photoId: id }); return [data.rescanOf, data.betterScansWaiting]; };
+    scan('p3', { mergedIds: ['old'] });
+    scan('b1', { rescanOf: 'p3' }); scan('b2', { rescanOf: 'old' }); scan('b3', { rescanOf: 'p3', separateFrom: ['p3'] }); scan('b4', { rescanOf: 'deleted' });
+    expect(await Promise.all(['p3', 'b1', 'b2', 'b3', 'b4', 'p1'].map(shown))).toEqual([[undefined, ['b1', 'b2']], ['p3', undefined], ['p3', undefined], [undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+  });
+
   describe('an id of a photo that was joined into another', () => {
     const LINE = 'old was joined into p3', own = 'Poznámka (Claude, 22. 12. 2026):\nDvor';
     beforeEach(() => {
