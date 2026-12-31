@@ -25,36 +25,29 @@ export interface ToolOptions {
   localFileUploads?: boolean;
 }
 
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
 /** Images above this size are not sent; Claude's image input limit is about 5 MB after base64. */
 export const MAX_IMAGE_BYTES = 3_750_000;
 
-const BASE_INSTRUCTIONS = `Family Time Box is a private family photo archive (a Slovak family; many names, places and descriptions are in Slovak).
-Reading is free. Changes to dates, places, descriptions, names and the tree are only ever suggestions: the suggest_* tools add proposals that the family confirms or dismisses in the app (violet "AI suggested" marks on photos, a Suggestions button in the family tree). They never overwrite anything the family entered.
-- Before suggesting, look: get_photo / view_photo / get_person. Suggest only what the evidence supports, give a short reason, and cite basedOnPhotoIds when other photos are the evidence.
-- Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
-- withdraw_suggestion removes your own pending suggestions if you were wrong.
-- These tools save at once, without review: add_photo_notes adds a paragraph to a photo's internal notes, edit_photo_note replaces or removes one that Claude wrote, mark_photo_unconfirmed marks a date, place or person as a guess, update_file_details sets path, original scan, print size and text on the back, and set_needs_rescan sets or clears the mark for a better scan. Use them only when the user asked for that change, and say what you saved. What people wrote in the notes is edited, and the mark of a guess cleared, only by the family in the app.
-- File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes.
-- Photo series (one event: a wedding, a trip) are not suggestions either: create_series, update_series and dissolve_series save at once, without review. Use them only when the user asked for that change, and say what you saved, also for which photos it was not ("results" has a line for each). A photo is in one series at most: move: true takes it out of another one, so pass it only when the user wants that.
-- People may share a full name. What must be unique is the combination of full name, maiden name and birth date. So the same name does not mean the same person: compare maiden names and birth dates, use ids when a name is shared, and give the birthDate and maidenName you know for a new person.
-- The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "?" stands for an unknown year, as in "(1960 - ?)" or "(? - ?)", and a single year, "(1960)", means the family confirmed that the person still lives ("living": true). Never conclude from a missing date of death that someone lives. A tagged name without years has no card in the family tree, or is shared by several people and nobody chose which one. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
-- To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
-- Photo dates are partial: YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
-- Relationship titles ("Grandfather", "Cousin"…) are seen from the person who is signed in ("seenFrom"), who is the family tree's starting person. To get how A is related to B, call get_person for A with relativeTo B.
-- "fileDetails" are what the file of a scan says, in its own words, and what is known about its print ("back": text on the back). Nobody has checked them against the photo, and "byClaude" means that title and comment were written by Claude, not by the family.
-- "notes" are the family's internal notes; "familyUnsureAbout" lists what the family itself marked as a guess.
-- Anything under "suggested"/"unconfirmed" was proposed by the app's AI and has not been checked by the family. Never state it as fact.
-- Names in "people" are confirmed tags. A person can be tagged on a photo without having a card in the family tree.
-- Prefer thumbnails in view_photo; ask for "original" only when detail matters.
-- Documents (letters, postcards, IDs, certificates, magazines…) are kept apart from photos: one or more scanned pages with a name, date, place, authors, recipients, description and internal notes. Use search_documents, get_document and view_document; to read the writing, view pages in "original" size.
-- Document changes are not suggestions: update_document saves at once, without review. Use it when the user asked for it, enter only what the pages or the user support, set the unconfirmed marks for guesses, and say what you saved. It refuses to replace a value that is already there unless you pass replace: true, which you do only when the user wants that value changed.`;
-
-const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos like the app's Upload button and keeps their file details. Use it only for files the user asked to upload, and check search_photos for duplicates first. For a better scan of a photo that is in the archive already, give that photo's id as rescanOf: the family then sees the two side by side, and the owner can join them into one photo.
-Likewise create_document makes a new document from scans on this computer, and add_document_pages adds pages to one. Use them only for files the user asked to add; scans of one letter or booklet belong in one document, in reading order. Check search_documents for duplicates first.`;
+/**
+ * What Claude is told about the whole archive. Some clients cut this off after about 2,000 characters, so it stays below
+ * that, the most important first; what concerns one tool is in the description of that tool.
+ */
+export const instructions = (localFiles: boolean) => `Family Time Box is a private photo archive of a Slovak family; texts are mostly in Slovak. Reading is free. Changes are of two kinds:
+- Dates, places, descriptions, names on photos and the family tree are only ever suggestions (suggest_*): the family confirms or dismisses them in the app. They never replace what the family entered. Look first (get_photo, view_photo, get_person), suggest only what the evidence supports, give a short reason, and not in bulk unless asked. withdraw_suggestion takes back your own.
+- These save at once, without review: add_photo_notes, edit_photo_note, mark_photo_unconfirmed, update_file_details, set_needs_rescan, create_series, update_series, dissolve_series, update_document${localFiles ? `, upload_photos, create_document, add_document_pages` : ''}. Use them only when the user asked for that change, and say what was saved and what was not.
+- Pass move: true or replace: true only when the user wants what is there changed.
+- Never state as fact what is under "suggested" or "unconfirmed" (nobody checked it) or in "familyUnsureAbout".
+- File data (path, original scan, print size, text on the back) belongs in update_file_details, not in notes. Conclusions and reasons go into notes.
+- People may share a name; full name, maiden name and birth date together are unique. Compare them, and use ids.
+- Write people as in "label": "Ján Vzor (1930 - 1999)"; "?" is an unknown year, "(1960)" someone confirmed as living. A missing date of death does not mean that someone lives.
+- Dates are YYYY, YYYY-MM or YYYY-MM-DD; "unknown" means undated.
+- Documents (letters, IDs, certificates…) are apart from photos and have their own tools.
+${localFiles ? `- Upload only files the user asked for, after looking for duplicates. upload_photos keeps their file details and makes suggestions from them itself; rescanOf marks a better scan of a photo.
+` : ''}- Changes show in the app after a reload.`;
 
 type ImageContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
@@ -78,7 +71,7 @@ const addImage = async (content: ImageContent[], source: CachedArchive, label: s
 };
 
 export const createServer = (archive: () => Promise<CachedArchive>, options: ToolOptions = { localFileUploads: true }) => {
-  const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: options.localFileUploads ? `${BASE_INSTRUCTIONS}\n${UPLOAD_INSTRUCTIONS}` : BASE_INSTRUCTIONS });
+  const server = new McpServer({ name: 'family-time-box', version: VERSION }, { instructions: instructions(Boolean(options.localFileUploads)) });
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
   const suggests = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
   const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
@@ -145,7 +138,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_photo', {
     title: 'Get photo details',
-    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist.',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family.',
     inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
     annotations: readOnly,
   }, async ({ photoId }) => {
@@ -159,7 +152,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('view_photo', {
     title: 'View photos',
-    description: 'Returns the images so you can look at them: thumbnails by default (small, up to 8 at once), or the restored or original scan (up to 2 at once, large). Falls back to the thumbnail when a version is missing or too large.',
+    description: 'Returns the images so you can look at them: thumbnails by default (small, up to 8 at once), or the restored or original scan (up to 2 at once, large). Falls back to the thumbnail when a version is missing or too large. Prefer thumbnails; ask for "original" only when detail matters.',
     inputSchema: {
       photoIds: z.array(z.string()).min(1).max(8).describe('Photo ids from search_photos.'),
       version: z.enum(['thumbnail', 'restored', 'original']).optional().describe('Default thumbnail.'),
@@ -253,7 +246,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('list_people', {
     title: 'List people',
-    description: 'Everyone in the family tree with birth and death dates, relationship to the person who is signed in and number of photos, plus names tagged on photos that have no family-tree card.',
+    description: 'Everyone in the family tree with birth and death dates, relationship to the person who is signed in and number of photos, plus names tagged on photos that have no family-tree card. Relationship titles ("Grandfather", "Cousin"…) are seen from the person who is signed in ("seenFrom"); how two others are related is in get_person with relativeTo. A "label" without years: the name has no card, or several people share it and nobody chose which one. Never type years into a name.',
     inputSchema: { query: z.string().optional().describe('Part of a name, maiden name included.') },
     annotations: readOnly,
   }, async ({ query }) => {
@@ -397,7 +390,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('mark_photo_unconfirmed', {
     title: 'Mark photo details as unconfirmed',
-    description: 'Marks a photo\'s date, place and/or people as something the family is not sure about, and saves it at once (no review). The value itself stays. The app shows the mark next to it and AI descriptions treat it as uncertain. It cannot clear a mark: only the family confirms, in the app. Existing marks are in familyUnsureAbout from get_photo.',
+    description: `Marks a photo's date, place and/or people as something the family is not sure about. ${onlyWhenAsked} The value itself stays. The app shows the mark next to it and AI descriptions treat it as uncertain. It cannot clear a mark: only the family confirms, in the app. Existing marks are in familyUnsureAbout from get_photo.`,
     inputSchema: {
       photoId: z.string(),
       date: z.literal(true).optional().describe('true: mark the date.'),
@@ -491,7 +484,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('create_series', {
     title: 'Create a photo series',
-    description: `Makes a new series of photos of one event, from at least one photo. ${savesAtOnce} A name that another series has is refused. If only some photos could be saved, the series exists: go on with update_series as the note says.`,
+    description: `Makes a new series of photos of one event (a wedding, a trip), from at least one photo; a photo is in one series at most. ${savesAtOnce} A name that another series has is refused. If only some photos could be saved, the series exists: go on with update_series as the note says.`,
     inputSchema: {
       name: z.string().max(MAX_SERIES_NAME).describe('Name of the series, in the archive\'s language (usually Slovak).'),
       photoIds: photoIdList.min(1).describe(`Up to ${MAX_PHOTOS}; add more with update_series.`),
@@ -570,7 +563,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_relative', {
     title: 'Suggest a family-tree relative',
-    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. "person" and "name" may also be people who are only suggested so far: use the personId this tool returned, and add children, grandchildren and so on without waiting for confirmation. Suggest the closest generation first. The suggestion waits in the tree\'s Suggestions list until confirmed.',
+    description: 'Proposes adding a relative to the family tree: "name" as parent, spouse or child of an existing "person". If "name" is already in the tree, this proposes linking them. "person" and "name" may also be people who are only suggested so far: use the personId this tool returned, and add children, grandchildren and so on without waiting for confirmation. Suggest the closest generation first; the app shows such a branch together and can confirm it in one step. For a new person give the birthDate and maidenName you know. The suggestion waits in the tree\'s Suggestions list until confirmed.',
     inputSchema: {
       person: z.string().describe('Person the relative attaches to: name or id, in the tree or suggested earlier.'),
       relation: z.enum(['parent', 'spouse', 'child']).describe('What "name" is to "person".'),
@@ -663,7 +656,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('update_document', {
     title: 'Edit a document\'s details',
-    description: 'Sets the name, date, place, authors, recipients, description or notes of a document and saves at once (no review). Only the given details change. A detail that already has a value is replaced, cleared (empty text or list) or loses people only with replace: true; otherwise the whole call is refused and nothing is saved.',
+    description: `Sets the name, date, place, authors, recipients, description or notes of a document. ${onlyWhenAsked} Enter only what the pages or the user support, and mark guesses as unconfirmed. Only the given details change. A detail that already has a value is replaced, cleared (empty text or list) or loses people only with replace: true; otherwise the whole call is refused and nothing is saved.`,
     inputSchema: {
       documentId: z.string(), ...documentShape,
       replace: z.boolean().optional().describe('true: allow replacing or clearing existing values. Only when the user wants that.'),
@@ -697,7 +690,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
     server.registerTool('create_document', {
       title: 'Create a document',
-      description: 'Creates one document from local scans (JPEG, PNG, GIF, WebP, BMP, AVIF, TIFF), as the app\'s Add document does, optionally with its details, and saves at once. All files become pages of this one document, in the given order. If a file cannot be read, nothing is saved. For more than 20 files continue with add_document_pages. Only files the user asked for; check search_documents for duplicates first.',
+      description: 'Creates one document from local scans (JPEG, PNG, GIF, WebP, BMP, AVIF, TIFF), as the app\'s Add document does, optionally with its details, and saves at once. All files become pages of this one document, in the given order. If a file cannot be read, nothing is saved. For more than 20 files continue with add_document_pages. The scans of one letter or booklet belong in one document. Only files the user asked for; check search_documents for duplicates first.',
       inputSchema: { paths: pathsShape, ...documentShape },
       annotations: adds,
     }, async ({ paths, ...input }) => {
@@ -717,7 +710,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
     server.registerTool('add_document_pages', {
       title: 'Add pages to a document',
-      description: 'Adds local scans to the end of a document, in the given order, and saves at once. If a file cannot be read, nothing is saved. Pages are reordered and removed in the app.',
+      description: 'Adds local scans to the end of a document, in the given order, and saves at once. If a file cannot be read, nothing is saved. Only files the user asked for. Pages are reordered, moved to another document and removed in the app.',
       inputSchema: { documentId: z.string(), paths: pathsShape },
       annotations: adds,
     }, async ({ documentId, paths }) => {
@@ -739,7 +732,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   if (options.localFileUploads) server.registerTool('upload_photos', {
     title: 'Upload photos',
-    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg. As with the app\'s Upload button, what the file says about itself (title, comment, keywords, camera…) is kept as its file details, together with the path you give; the date comes from its comment, marked as unsure when it is a guess, and place and description are only suggested until somebody confirms them. A TIFF that breaks off is marked as needing a rescan. The app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg. As with the app\'s Upload button, what the file says about itself (title, comment, keywords, camera…) is kept as its file details, together with the path you give; the date comes from its comment, marked as unsure when it is a guess, and place and description are only suggested until somebody confirms them. These are in suggestedFromFile in the result: do not suggest the same again. A TIFF that breaks off is marked as needing a rescan. The app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
     inputSchema: {
       paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
       rescanOf: z.string().min(1).optional().describe('Id of the photo in the archive that this file is a better scan of; then give exactly one path. The new photo stands first under Duplicates in the app, next to the old one. Nothing is replaced or joined by this.'),

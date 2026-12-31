@@ -3,7 +3,8 @@
 A local [MCP](https://modelcontextprotocol.io) server that lets Claude read the family archive
 (search photos, look at them, explore people and the family tree) and **suggest** additions.
 Suggestions never change family data. They wait for a person to confirm or dismiss them in the app.
-Documents (letters, IDs, magazines…) can be read, created and edited directly.
+Some things it saves at once, but only when you ask for that change: notes, file details, marks, photo series and documents (letters, IDs, magazines…).
+Claude is told so in the connector's instructions and in the description of each of these tools.
 
 It comes in two forms with the same tools: this local server for Claude Code and Claude Desktop on one computer, and a
 [hosted connector](#hosted-connector-claudeai-web-and-phone) in the app's Firebase backend for claude.ai on any device.
@@ -89,14 +90,16 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `set_needs_rescan` | Sets or clears "Needs rescanning" on up to 50 photos |
 | `mark_photo_unconfirmed` | Marks a photo's date, place or people as something the family is not sure about |
 
-- These save at once, without a review step. The mark of a guess can be set but not cleared: the family does that in the app.
+- These save at once, without a review step, so Claude uses them only when the user asked for that change, and says what it saved.
+- The mark of a guess can be set but not cleared: the family does that in the app.
+- Several photos in one call (`set_needs_rescan`, `suggest_photo_details` with `photos`): the answer has a line for each, and one that fails does not stop the others.
 - A paragraph of the notes counts as Claude's when its first line names Claude and a date in brackets. All others are refused. An
   empty line ends a paragraph, so Claude's text is stored without empty lines. The date is the day in Slovakia.
 - A replacement keeps a clear heading: the mark at the very start, or words without punctuation before it and ":" after it
   ("… (Claude, 22. 12. 2026) k fotke:" too, as a whole line). Any other first line may be a sentence, so it is replaced too and gets the usual heading. New text with
-  other brackets that name Claude is refused.
+  other brackets that name Claude, or with its heading in bold (`**…**`), is refused.
 - The file's own texts (title, comment, keywords…) cannot be changed.
-- File data belongs in `update_file_details`, not in notes.
+- File data belongs in `update_file_details`, not in notes. It replaces a value that is there; the answer has the old and the new one.
 
 | Tool | What it does |
 |---|---|
@@ -104,12 +107,12 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `update_series` | Renames a series, sets its cover, adds and takes out photos (up to 50 in one call) |
 | `dissolve_series` | Ends a series; its photos stay |
 
-- These save at once too. The rules are the app's own (`utils/photoSeries.ts`), and all of it is in the change history.
+- These save at once too, and only when the user asked for it. The rules are the app's own (`utils/photoSeries.ts`), and all of it is in the change history.
 - A photo in another series is refused unless called with `move: true`. A new name that another series has is refused.
 - The answer has a line for every photo, and `saved` says whether this call changed anything. When no
   answer came to a save, the archive is read again to see; only if that fails too is `saved` "unknown". After an interruption `note` says
   how to finish the rest: the same call with the id of the series (its name may be another one by then), and after
-  `create_series`, which is refused once the series exists, a call of `update_series`.
+  `create_series`, which is refused once the series exists, a call of `update_series`. When a repeated `dissolve_series` says "There is no series", it is done.
 - When photos to be added could not be, the last photos of a series are not taken out in the same call, so it is not lost.
 
 ### Uploading
@@ -137,10 +140,10 @@ It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free pa
 | `create_document` | Makes one document from local scans (up to 20 files per call, in the given order), optionally with its details | Local only |
 | `add_document_pages` | Adds local scans to the end of a document | Local only |
 
-- These save at once, without a review step. `update_document` refuses to replace or clear a value, or to drop a person, unless called with `replace: true`.
+- These save at once, without a review step, and only when the user asked for it. `update_document` refuses to replace or clear a value, or to drop a person, unless called with `replace: true`.
 - Every page of a TIFF becomes a page. If any file cannot be read, nothing is saved.
 - Previews are made for JPEG and TIFF scans. Other formats use the scan itself as the preview.
-- Removing or reordering pages, restoring them and deleting documents is done in the app.
+- Removing or reordering pages, moving one to another document, restoring them and deleting documents is done in the app.
 
 People and names:
 
@@ -157,15 +160,14 @@ Safety rules, enforced by the connector:
 - A suggestion only fills an empty field or replaces another unconfirmed suggestion. Anything the family entered
   or confirmed is never changed. A tree detail that differs from an existing one is refused.
 - A suggestion that comes from the photo's own file ("From the file") is not replaced either, and `suggest_face_name`
-  refuses a photo while the name in its file still waits for the app. The hosted connector does both only once it is
-  published again, with the later connector release.
+  refuses a photo while the name in its file still waits for the app. Connectors before version 2.6.0 do neither.
 - Photo suggestions use the app's existing AI markers (`aiMetadata`, `aiSuggested` face tags), with
   `suggestedBy: "Claude"` and an optional reason. Until confirmed they are not reported as facts, and they are not used as evidence.
 - Tree suggestions are kept in their own record (Firestore `archive/treeSuggestions`), never inside the tree, so a tree save
   cannot lose them and they cannot be mistaken for family data. They are checked against the tree when made and again
   when confirmed. One that no longer fits is shown with the reason and can only be dismissed.
 - Every write changes only its own fields, and only if the record has not changed since it was read; otherwise it reads again and
-  re-checks. Before each write, the record as it was is appended to `%USERPROFILE%\.family-time-box-mcp\backups\<date>.jsonl`.
+  re-checks, three times for a photo. Before each write, the record as it was is appended to `%USERPROFILE%\.family-time-box-mcp\backups\<date>.jsonl`.
 - `withdraw_suggestion` only removes Claude's own pending suggestions.
 - Suggestions and direct edits can only be saved to the hosted archive. With `--folder`, those tools refuse.
 
@@ -191,7 +193,7 @@ How sign-in works:
   someone cuts them off within a minute, and another role applies within a minute. To sign everyone out at once, delete the `mcpTokens` collection.
 - Sign-in only sends codes to `claude.ai`, `claude.com` or a loopback address (Claude Code). `MCP_REDIRECT_HOSTS`
   in `functions/.env` changes the hosts, comma-separated.
-- Every suggestion is written in a Firestore transaction, with an entry in `mcpBackups`: who, which fields, and the
+- Every change is written in a Firestore transaction, with an entry in `mcpBackups`: who, which fields, and the
   record as it was.
 
 ### Deploy (once, about 10 minutes)
@@ -247,7 +249,9 @@ the connector in claude.ai.
 ## Data sources
 
 - **Default: the hosted archive** (Firebase). The server uses the Firestore REST API with your own sign-in,
-  so `firestore.rules` decide access, exactly as in the app. Reads are GET requests. Suggestions are conditional PATCHes of named fields.
+  so `firestore.rules` decide access, exactly as in the app. Reads are GET requests. A change of a photo is one commit of the named fields in the photo, its notes and its file details. It is refused when
+  one of these records or the search data has changed since it was read, also one that is not written, and is then planned again. Changes of
+  documents and tree suggestions name their fields too, and are refused when their record has changed.
   It never downloads the scene fingerprints. Face embeddings are dropped before anything reaches Claude.
 - **A folder archive**, for offline use or testing: `--folder <path>` or `FTB_ARCHIVE_FOLDER`. This is the folder
   chosen in the app's folder storage mode, the one that holds `ancestry_db.json`.

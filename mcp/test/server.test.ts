@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CachedArchive } from '../src/archive';
 import { FolderSource } from '../src/folderSource';
 import { createServer, MAX_IMAGE_BYTES } from '../src/server';
+import { instructions } from '../src/tools';
 import { rawPhotos, tree } from './fixtures';
 
 let folder: string;
@@ -67,6 +68,13 @@ describe('MCP server', () => {
       expect(client.getInstructions()).toContain(tool);
     }
     for (const tool of ['suggest_photo_details', 'add_photo_notes', 'update_file_details']) expect(about(tool)).toMatch(/File data .*belongs? in|File data .*belongs here/);
+  });
+
+  it('keeps the instructions short, as some clients cut them off, and names every tool that saves at once', async () => {
+    for (const local of [true, false]) expect(instructions(local).length, instructions(local)).toBeLessThanOrEqual(2000);
+    for (const { name, annotations } of (await client.listTools()).tools)
+      if (!annotations?.readOnlyHint && !/^(suggest|withdraw)_/.test(name)) expect(instructions(true)).toMatch(new RegExp(`save at once, without review: [^\\n]*\\b${name}\\b`));
+    expect(instructions(false)).not.toMatch(/upload_photos|create_document|add_document_pages/);
   });
 
   it('says that its uploads keep the file details, and how to add a better scan', async () => {
