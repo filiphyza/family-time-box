@@ -45,7 +45,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - Documents (letters, postcards, IDs, certificates, magazines…) are kept apart from photos: one or more scanned pages with a name, date, place, authors, recipients, description and internal notes. Use search_documents, get_document and view_document; to read the writing, view pages in "original" size.
 - Document changes are not suggestions: update_document saves at once, without review. Use it when the user asked for it, enter only what the pages or the user support, set the unconfirmed marks for guesses, and say what you saved. It refuses to replace a value that is already there unless you pass replace: true, which you do only when the user wants that value changed.`;
 
-const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos exactly like the app's Upload button. Use it only for files the user asked to upload, and check search_photos for duplicates first.
+const UPLOAD_INSTRUCTIONS = `There is also upload_photos, which adds new photos. Unlike the app's Upload button it keeps no file details and suggests nothing from the file. Use it only for files the user asked to upload, and check search_photos for duplicates first.
 Likewise create_document makes a new document from scans on this computer, and add_document_pages adds pages to one. Use them only for files the user asked to add; scans of one letter or booklet belong in one document, in reading order. Check search_documents for duplicates first.`;
 
 type ImageContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
@@ -582,7 +582,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   if (options.localFileUploads) server.registerTool('upload_photos', {
     title: 'Upload photos',
-    description: 'Adds local image files to the archive exactly as the app\'s Upload button does: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg and dated from its Windows comment when it has one. New photos start with no description, place, people or tags; the app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
+    description: 'Adds local image files to the archive: JPEG, PNG, GIF, WebP, BMP and AVIF are stored unchanged; a TIFF becomes a full-size JPEG of its first page, named *.jpg and dated from its Windows comment when it has one, without marking a guessed date as unsure. Unlike the app\'s Upload button it keeps no file details (title, comment, keywords…) and suggests nothing from them. New photos start with no description, place, people or tags; the app finds faces and similar photos the next time it is open. Like the app, it does not skip duplicates: check search_photos first, and see sameNameInArchive in the result. Upload only files the user asked for, by absolute path.',
     inputSchema: {
       paths: z.array(z.string()).min(1).max(50).describe('Absolute paths of image files on this computer.'),
       automaticSuggestions: z.boolean().optional().describe('Like uploading in the app\'s Automatic suggestion mode: the app then proposes faces and date/place for these photos. Default false (Manual).'),
@@ -601,7 +601,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
           const prepared = await prepareUploadFile(filePath);
           const id = generatePhotoId();
           const originalUrl = await uploader.uploadImage(`photos/${id}/original`, prepared.bytes, prepared.contentType);
-          // The record the app's upload creates (App.tsx handleUpload).
+          // The record the app's upload creates (App.tsx handleUpload), without file details.
           await uploader.createPhoto({
             id, originalUrl, fileName: prepared.fileName, uploadDate: Date.now(),
             description: '', people: [], tags: [], faceTags: [], dateOfPhoto: prepared.dateOfPhoto || '', isRestoring: false,

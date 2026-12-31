@@ -6,7 +6,7 @@ import { convertedTiffName, orientOnWhite, UNSUPPORTED_TIFF, uploadKind } from '
 import { decodeFirstTiffPage, decodeTiffPages, type DecodedTiff } from '../../utils/tiffPages';
 
 /**
- * Prepares a local file the way the app's Upload button does (utils/imageUpload.ts): ordinary
+ * Prepares the picture of a local file the way the app's Upload button does (utils/imageUpload.ts), without its file details: ordinary
  * images are stored unchanged; a TIFF becomes a full-size JPEG (quality 95) of its first page,
  * upright and on white, named *.jpg, dated from its Windows comment when it has one.
  */
