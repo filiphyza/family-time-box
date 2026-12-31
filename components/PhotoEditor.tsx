@@ -9,6 +9,7 @@ import { X, Wand2, ArrowLeftRight, ChevronDown, Download, Sparkles, RotateCcw, M
 import { storageService } from '../services/storageService';
 import * as AiService from '../services/aiProvider';
 import { aiTarget, runAiRequest, useAiRequests } from '../services/aiRequests';
+import { loadOnDemand } from '../utils/lazyLoad';
 import { trackWork } from '../utils/unsavedWork';
 import { PersonPicker } from './PersonPicker';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
@@ -118,6 +119,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 
 // Someone working through suggestions keeps the panel open from photo to photo.
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
+const loadDownloadDetails = loadOnDemand(() => import('../utils/downloadDetails'));
 
 export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, scanChanges, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewTypes, recognized, seriesFor, seriesAnswers, reviewNotice }) => {
   const { isRunning } = useAiRequests();
@@ -412,6 +414,17 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const activeImage = (viewOriginal || !photo.restoredUrl) ? photo.originalUrl : photo.restoredUrl;
   // Everything drawn over the photo is positioned on the version that is shown.
   const showsOriginal = activeImage === photo.originalUrl;
+  const [savedWithoutDetails, setSavedWithoutDetails] = useState(false);
+  useEffect(() => setSavedWithoutDetails(false), [photo.id, showsOriginal]); // it was about the other picture
+  /** Of the picture that is shown at the click, with what was typed until then. */
+  const detailsToSave = async () => {
+    setSavedWithoutDetails(false);
+    saveTyped();
+    const current = getCurrentPhoto(photo.id), shown = showsOriginal ? 'original' : 'restored';
+    const same = current && (showsOriginal ? current.originalUrl : current.restoredUrl) === activeImage; // not replaced a moment ago
+    const { downloadDetails } = await loadDownloadDetails();
+    return downloadDetails(same ? current : photo, directory, shown);
+  };
   const shownFrame = showsOriginal ? undefined : photo.restoredFrame;
   const shownTags = shownFaceTags(photo, showsOriginal);
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
@@ -485,7 +498,10 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 className={large || !phone ? 'min-h-0 w-full flex-1' : 'h-[42dvh] w-full landscape:h-[60dvh] md:h-auto md:min-h-0 md:flex-1'}
                 contentClassName={isTaggingMode ? 'cursor-crosshair' : ''} onContentClick={handleImageClick}
                 holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || changingImages)}
-                tools={zoom => (
+                tools={zoom => (<>
+            <div aria-live="polite" className="w-full shrink-0">
+                {savedWithoutDetails && <p className="border-t border-slate-700 bg-slate-900 px-3 py-1.5 text-center text-sm text-slate-100">{t.savedWithoutDetails}</p>}
+            </div>
             <div className="flex w-full shrink-0 flex-wrap items-center justify-center gap-1 border-t border-slate-700 bg-slate-900 px-2 py-1.5 sm:gap-2">
                 {photo.restoredUrl && <span className="mr-auto px-2 text-xs font-medium text-white max-sm:hidden">{viewOriginal ? t.originalScan : t.restoredByAi}</span>}
                 <button 
@@ -527,8 +543,11 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 <DownloadLink
                     href={activeImage} 
                     name={`family-time-box-${photo.id}`}
-                    className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700 aria-busy:animate-pulse aria-busy:cursor-progress"
                     title={t.download}
+                    details={detailsToSave}
+                    detailsIncomplete={can.edit && storageService.fileDetailsUnavailable()}
+                    onWithoutDetails={() => setSavedWithoutDetails(true)}
                 >
                     <Download size={20} />
                 </DownloadLink>
@@ -536,7 +555,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 {phone && !isTaggingMode && <button type="button" onClick={() => onToolChange(large ? null : 'large')} aria-label={large ? t.shrinkPhoto : t.enlargePhoto} title={large ? t.shrinkPhoto : t.enlargePhoto}
                   className="flex h-10 w-10 items-center justify-center rounded-full text-white transition-colors hover:bg-slate-700">{large ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}</button>}
             </div>
-                )}
+                </>)}
             >
                 {showFaceTags && (isTaggingMode || (recognitionResult && activeImage === photo.originalUrl)) && unassignedFaces.map((face, index) => (
                   <button

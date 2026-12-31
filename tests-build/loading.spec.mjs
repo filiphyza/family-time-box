@@ -68,6 +68,29 @@ test('the gallery fetches the other pages ahead, and an AI SDK only when it is u
   expect(scripts().flatMap(script => script.sdks)).toEqual(['gemini']);
 });
 
+test('what writes the details into a download is fetched at the click; without it the picture is saved as it is', async ({ page }) => {
+  const scripts = watchScripts(page), writers = () => scripts().filter(({ name }) => readScript(name).includes('ImportedKeywords'));
+  await openLocalArchive(page, PAUSED);
+  const editor = await openEditor(page), link = editor.getByRole('link', { name: 'Download', exact: true });
+  await editor.getByRole('textbox', { name: 'Description', exact: true }).fill('House by the lake');
+  const download = async () => {
+    const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+    return readFileSync(await file.path());
+  };
+  await page.waitForTimeout(3000); // longer than the gallery waits before it fetches the other pages
+  expect(writers()).toEqual([]);
+  const names = readdirSync(ASSETS).filter(name => name.endsWith('.js') && readScript(name).includes('ImportedKeywords'));
+  expect(names).toHaveLength(1);
+  await page.route(`**/assets/${names[0]}`, missing);
+  const plain = await download();
+  await expect(editor.getByText('Saved without its details.', { exact: true })).toBeVisible();
+  expect(plain.includes('House by the lake')).toBe(false);
+  await page.unroute(`**/assets/${names[0]}`);
+  expect((await download()).includes('House by the lake')).toBe(true);
+  await expect(editor.getByText('Saved without its details.', { exact: true })).toHaveCount(0);
+  expect(writers()).toHaveLength(1);
+});
+
 test('a page whose script is missing says so, leaves the rest working and can be tried again', async ({ page }) => {
   let requests = 0, answer = route => route.abort('internetdisconnected');
   await page.route(TREE, route => { requests++; return answer(route); });
