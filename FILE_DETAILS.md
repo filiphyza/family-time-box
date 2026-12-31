@@ -94,7 +94,7 @@ In this order:
    ```powershell
    npx firebase-tools deploy --only firestore:rules --project <projectId>
    ```
-2. **Functions.** They record the history of `photoFiles` from the first change, and the photo analysis leaves faces alone while the name in a file waits for the app. Name them, because `--only functions` would also publish the hosted connector:
+2. **Functions.** They record the history of `photoFiles` from the first change, and the photo analysis leaves faces alone while the name in a file waits for the app. They need `functions/.env` with the region of the live functions (see `functions/README.md`); git ignores that file, so a new worktree does not have it, and without it the functions would be set up a second time in the United States. The first time, publish `historyOfPhotoFiles` by itself with `--force`, which a new function that retries needs. Name them, because `--only functions` would also publish the hosted connector:
    ```powershell
    npx firebase-tools deploy --project <projectId> --only "functions:analysis:analyzeNewPhoto,functions:analysis:analyzeArchive,functions:analysis:checkHistory,functions:analysis:historyOfPhotos,functions:analysis:historyOfDocuments,functions:analysis:historyOfPhotoNotes,functions:analysis:historyOfDocumentNotes,functions:analysis:historyOfPhotoFiles,functions:analysis:historyOfArchive,functions:analysis:historyOfMembers,functions:analysis:historyOfSuggestions"
    ```
