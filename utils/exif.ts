@@ -15,7 +15,7 @@ export interface ExifBlock {
 const TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-const readDirectory = (bytes: Uint8Array, littleEndian: boolean, start: number) => {
+export const readDirectory = (bytes: Uint8Array, littleEndian: boolean, start: number) => {
   if (start < 8 || start + 2 > bytes.length) return undefined;
   const view = viewOf(bytes), size = view.getUint16(start, littleEndian), end = start + 2 + size * 12;
   const entries = new Map<number, ExifEntry>();

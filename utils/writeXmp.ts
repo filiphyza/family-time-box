@@ -12,7 +12,7 @@ const NAMESPACES = {
   Iptc4xmpCore: 'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', Iptc4xmpExt: 'http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ftb: FTB,
   'mwg-rs': 'http://www.metadataworkinggroup.com/schemas/regions/', stDim: 'http://ns.adobe.com/xap/1.0/sType/Dimensions#', stArea: 'http://ns.adobe.com/xmp/sType/Area#',
   'mwg-kw': 'http://www.metadataworkinggroup.com/schemas/keywords/', MP: 'http://ns.microsoft.com/photo/1.2/', MicrosoftPhoto: 'http://ns.microsoft.com/photo/1.0/', lr: 'http://ns.adobe.com/lightroom/1.0/',
-  digiKam: 'http://www.digikam.org/ns/1.0/', mediapro: 'http://ns.iview-multimedia.com/mediapro/1.0/',
+  digiKam: 'http://www.digikam.org/ns/1.0/', mediapro: 'http://ns.iview-multimedia.com/mediapro/1.0/', xmpNote: 'http://ns.adobe.com/xmp/note/',
 };
 /** Where programs keep a title, comment, keywords, place, people and faces. Old values must not contradict the app. */
 const REPLACED = ['dc:title', 'dc:description', 'dc:subject', 'exif:UserComment', 'tiff:ImageDescription', 'Iptc4xmpCore:Location', 'Iptc4xmpExt:PersonInImage', 'mwg-rs:Regions', 'MP:RegionInfo',
@@ -126,16 +126,18 @@ const textOf = (part: Part) => part.value.replace(/<[^>]*>/g, '').replace(/^["']
 const isProperty = ({ name }: Part) => !/^xmlns(:|$)/.test(name) && !name.startsWith(`{${RDF}}`) && !name.startsWith(`{${XML}}`) && name !== '{}about';
 const descriptionsOf = ({ rdf }: Packet) => rdf.children.filter(({ name }) => name === `{${RDF}}Description`);
 
+const partsThat = (packet: Packet, goes: (part: Part) => boolean) => descriptionsOf(packet).flatMap((description): Part[] => {
+  const parts = [...description.attributes.filter(isProperty), ...description.children], old = parts.filter(goes);
+  return old.length === parts.length ? [description] : old;
+});
+
 /** The properties that are replaced or contradict the app; a whole description when nothing else is in it. */
 const oldParts = (packet: Packet, details: DownloadDetails, alsoGoes: (part: Part) => boolean) => {
   const replaced = new Set(REPLACED.map(fullName)), created = createdAt(details), programs = ['xmp:CreatorTool', 'tiff:Software'].map(fullName), cameraDate = fullName('exif:DateTimeOriginal');
   const goes = (part: Part) => replaced.has(part.name) || alsoGoes(part)
     || programs.includes(part.name) && isClaudesMark(textOf(part))
     || part.name === cameraDate && Boolean(created) && !textOf(part).startsWith(created!.slice(0, 10));
-  return descriptionsOf(packet).flatMap((description): Part[] => {
-    const parts = [...description.attributes.filter(isProperty), ...description.children], old = parts.filter(goes);
-    return old.length === parts.length ? [description] : old;
-  });
+  return partsThat(packet, goes);
 };
 
 /** The packet without these parts, and with `added` at the end of its properties. */
@@ -144,6 +146,15 @@ const rewritten = ({ xml, root, rdf }: Packet, removed: Part[], added = '') => {
   for (const { start, end } of removed) { written += xml.slice(at, start).trimEnd(); at = end; }
   written += xml.slice(at, rdf.contentEnd).trimEnd() + added + xml.slice(rdf.contentEnd, root.end);
   return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>${written}<?xpacket end="w"?>`;
+};
+
+/** The packet without these parts, and with these properties in a description of their own. */
+const withProperties = (old: Packet, removed: Part[], properties: string) => {
+  if (!properties) return rewritten(old, removed);
+  const isAbout = ({ name }: Part) => name === `{${RDF}}about` || name === '{}about';
+  const about = descriptionsOf(old).flatMap(({ attributes }) => attributes).find(isAbout)?.value ?? '""';
+  const used = Object.entries(NAMESPACES).filter(([prefix]) => properties.includes(`${prefix}:`)), names = used.map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
+  return rewritten(old, removed, `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${names}>${properties}</rdf:Description>`);
 };
 
 const propertiesOf = (details: DownloadDetails, pixels?: StoredPixels) => [
@@ -173,13 +184,7 @@ export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels
     ...details.enhanced ? ['Iptc4xmpExt:DigitalSourceType'] : [],
     ...details.imported ? ['ftb:ImportedTitle', 'ftb:ImportedComment', 'ftb:ImportedKeywords'] : [],
   ].map(fullName));
-  const removed = oldParts(old, details, ({ name }) => replaced.has(name)), properties = propertiesOf(details, pixels);
-  if (!properties) return rewritten(old, removed);
-
-  const isAbout = ({ name }: Part) => name === `{${RDF}}about` || name === '{}about';
-  const about = descriptionsOf(old).flatMap(({ attributes }) => attributes).find(isAbout)?.value ?? '""';
-  const used = Object.entries(NAMESPACES).filter(([prefix]) => properties.includes(`${prefix}:`)), names = used.map(([prefix, name]) => ` xmlns:${prefix}="${name}"`).join('');
-  return rewritten(old, removed, `<rdf:Description xmlns:rdf="${RDF}" rdf:about=${about}${names}>${properties}</rdf:Description>`);
+  return withProperties(old, oldParts(old, details, ({ name }) => replaced.has(name)), propertiesOf(details, pixels));
 };
 
 /** For a packet that gets no new texts: only what contradicts the details goes. null: it is damaged, or nothing is left. */
@@ -190,4 +195,27 @@ export const withoutOldXmp = (packet: string, details: DownloadDetails): string 
   const removed = oldParts(old, details, part => part.name === fullName('photoshop:DateCreated') && Boolean(created) && !textOf(part).startsWith(created!.slice(0, 10))
     || [fullName('dc:creator'), fullName('tiff:Artist')].includes(part.name) && Boolean(author) && letters(textOf(part)) !== author);
   return old.rdf.children.every(child => removed.includes(child)) ? null : rewritten(old, removed);
+};
+
+/** How the names begin of what belongs to the pixels of the old picture: previews, areas, its colours, and further pictures in the file, which a turned one does not have. */
+const OF_OLD_PIXELS = [
+  ...['xmp:Thumbnails', 'mwg-rs:Regions', 'MP:RegionInfo', 'Iptc4xmpExt:ImageRegion', 'exif:SubjectArea', 'exif:SubjectLocation', 'photoshop:ICCProfile', 'xmpNote:HasExtendedXMP'].map(fullName),
+  '{http://ns.acdsee.com/regions/}', '{http://ns.adobe.com/hdr-gain-map/', ...['container/', 'depthmap/', 'image/', 'panorama/', 'camera/}MotionPhoto', 'camera/}MicroVideo'].map(name => `{http://ns.google.com/photos/1.0/${name}`),
+];
+
+/** The packet for the same picture turned upright, as `turnedExif`. null: it is damaged, or nothing is left. */
+export const turnedXmp = (packet: string, { width, height }: { width: number; height: number }, sideways: boolean): string | null => {
+  const old = read(packet);
+  if (!old) return null;
+  const parts = descriptionsOf(old).flatMap(({ attributes, children }) => [...attributes, ...children]);
+  const numberOf = (name: string) => { const part = parts.find(part => part.name === fullName(name)); return part && /\d+(?:\/\d+)?/.exec(textOf(part))?.[0]; };
+  const x = numberOf('tiff:XResolution'), y = numberOf('tiff:YResolution');
+  const now = {
+    'tiff:Orientation': '1', 'tiff:ImageWidth': `${width}`, 'tiff:ImageLength': `${height}`, 'exif:PixelXDimension': `${width}`, 'exif:PixelYDimension': `${height}`, 'exif:ColorSpace': '1',
+    ...sideways && x && y ? { 'tiff:XResolution': y, 'tiff:YResolution': x } : {},
+  };
+  const changed = Object.entries(now).filter(([name]) => parts.some(part => part.name === fullName(name))), names = new Set(changed.map(([name]) => fullName(name)));
+  const removed = partsThat(old, ({ name }) => names.has(name) || OF_OLD_PIXELS.some(start => name.startsWith(start)));
+  if (!changed.length && old.rdf.children.every(child => removed.includes(child))) return null;
+  return withProperties(old, removed, changed.map(([name, value]) => property(name, value)).join(''));
 };

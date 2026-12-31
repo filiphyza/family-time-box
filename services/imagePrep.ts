@@ -50,7 +50,16 @@ const loadMeasure = loadOnDemand(() => import('../utils/monochrome'));
 export const looksMonochrome = async (image: { mimeType: string; data: string }): Promise<boolean> =>
   (await loadMeasure()).looksMonochrome(image);
 
-/** Turns a picture clockwise by whole quarter turns. A PNG stays exact, anything else becomes a high-quality JPEG. */
+// Loaded before anything is turned: without it camera data would be lost for good, and nobody would notice.
+const loadWriter = loadOnDemand(() => import('../utils/writeMetadata'));
+const bytesOf = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+const base64Of = (bytes: Uint8Array) => {
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 32_768) binary += String.fromCharCode(...bytes.subarray(at, at + 32_768));
+  return btoa(binary);
+};
+
+/** Turns a picture clockwise by whole quarter turns. A PNG stays exact, anything else becomes a high-quality JPEG. The metadata stay, as far as they can be read. */
 export const rotateImage = async (
   image: { mimeType: string; data: string },
   quarterTurns: QuarterTurns,
@@ -58,7 +67,8 @@ export const rotateImage = async (
   if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
     throw new Error('Rotating a photo needs a browser.');
   }
-  const bytes = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
+  const { carryMetadata } = await loadWriter();
+  const bytes = bytesOf(image.data);
   const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
   try {
     const sideways = quarterTurns % 2 === 1;
@@ -72,7 +82,11 @@ export const rotateImage = async (
     const mimeType = image.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
     const dataUrl = canvas.toDataURL(mimeType, 0.95);
     if (!dataUrl.startsWith(`data:${mimeType}`)) throw new Error('The picture is too large to rotate here.');
-    return { mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+    const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    try {
+      const turned = bytesOf(data), written = carryMetadata(bytes, turned, { width: canvas.width, height: canvas.height });
+      return { mimeType, data: written === turned ? data : base64Of(written) };
+    } catch { return { mimeType, data }; } // no memory for another copy
   } finally {
     bitmap.close();
   }

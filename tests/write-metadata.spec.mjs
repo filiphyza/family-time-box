@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { crc32 } from 'node:zlib';
 import { ascii, iptc, IPTC_UTF8, jpeg, loadSource, long, png, rational, raw, short, tiff, webp, windowsText, xmp, xmpList } from './metadata-files.mjs';
 
-const { writeMetadata } = await loadSource('utils/writeMetadata.ts');
+const { carryMetadata, writeMetadata } = await loadSource('utils/writeMetadata.ts');
 const { appendExif } = await loadSource('utils/writeExif.ts');
 const { mergeXmp } = await loadSource('utils/writeXmp.ts');
 const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
@@ -397,4 +397,110 @@ test('the browser shows all three with the same pixels, and its XML parser reads
     return { same, errors: packets.map(packet => new DOMParser().parseFromString(packet, 'text/xml').querySelector('parsererror')?.textContent ?? '') };
   }, { details, packets: [mergeXmp(null, details, { width: 6, height: 4, orientation: 1 }), mergeXmp(xmp('<dc:rights>A</dc:rights>', 'xmp:Rating="5"').toString(), details), xmpOf(written(jpeg()))] });
   expect(results).toEqual({ same: [true, true, true, true], errors: ['', '', ''] });
+});
+
+// ---- A turned picture: `carryMetadata`
+
+const SIDEWAYS = { width: 40, height: 60 }, TIFF_NAMES = 'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/"';
+const carried = (from, to = jpeg(SIDEWAYS), size = SIDEWAYS) => Buffer.from(carryMetadata(from, to, size));
+const numbersOf = (block, directory, ...tags) => tags.map(tag => entryNumber(block, block[directory].get(tag)));
+
+for (const little of [true, false]) test(`turned, ${little ? 'little' : 'big'} endian: new size and orientation, no preview, the maker's block in its place`, () => {
+  const maker = Buffer.from('VYMYSLENÝ výrobca', 'latin1'), preview = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from('nahlad'), Buffer.alloc(300, 9), Buffer.from([0xff, 0xd9])]);
+  const main = { 0x0100: short(60), 0x0101: short(40), 0x010f: ascii('Vymyslená'), 0x0112: short(6), 0x011a: rational([300, 1]), 0x011b: rational([200, 1]), 0x013e: rational([1, 3], [1, 3]) };
+  const exif = { 0x927c: raw(maker), 0x9214: short(5, 6), 0xa001: short(0xffff), 0xa002: long(60), 0xa003: short(40), 0xa005: long(8) };
+  const plain = tiff({ little, main, exif }), at = plain.length, second = Buffer.alloc(2 + 24 + 4), u16 = little ? 'writeUInt16LE' : 'writeUInt16BE', u32 = little ? 'writeUInt32LE' : 'writeUInt32BE';
+  second[u16](2, 0);
+  [[0x0201, at + second.length], [0x0202, preview.length]].forEach(([tag, value], index) => { second[u16](tag, 2 + index * 12); second[u16](4, 4 + index * 12); second[u32](1, 6 + index * 12); second[u32](value, 10 + index * 12); });
+  const old = Buffer.concat([tiff({ little, main, exif, next: at }), second, preview]), before = readExif(old), untouched = Buffer.from(old);
+  const file = carried(jpeg({ exif: old })), after = readExif(exifOf(file));
+  expect(old.equals(untouched)).toBe(true);
+  expect(numbersOf(after, 'main', 0x0100, 0x0101, 0x0112, 0x011a, 0x011b)).toEqual([40, 60, 1, 200, 300]);
+  expect(numbersOf(after, 'exif', 0xa001, 0xa002, 0xa003)).toEqual([1, 40, 60]);
+  expect([after.next, after.main.has(0x013e), after.exif.has(0x9214), after.exif.has(0xa005)]).toEqual([0, false, false, false]);
+  expect(after.exif.get(0x927c)).toEqual(before.exif.get(0x927c));
+  expect(Buffer.from(entryBytes(after, after.exif.get(0x927c))).equals(maker)).toBe(true);
+  expect(file.includes('nahlad')).toBe(false);
+  expect(exifOf(file).length).toBe(old.length - preview.length);
+  // Half a turn: x and y stay.
+  expect(numbersOf(readExif(exifOf(carried(jpeg({ exif: old }), jpeg(), { width: 60, height: 40 }))), 'main', 0x0100, 0x0101, 0x011a, 0x011b)).toEqual([60, 40, 300, 200]);
+});
+
+test('turned: XMP keeps its texts, with the new size and without old areas, previews and further pictures', () => {
+  const packet = xmp(`${xmpList('dc:title', 'Alt', 'Žatva')}<tiff:ImageWidth>60</tiff:ImageWidth><tiff:YResolution>200/1</tiff:YResolution><mwg-rs:Regions xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/" rdf:parseType="Resource"><mwg-rs:AppliedToDimensions/></mwg-rs:Regions><xmp:Thumbnails><rdf:Alt/></xmp:Thumbnails>`,
+    `${TIFF_NAMES} tiff:Orientation="6" tiff:XResolution="300/1" exif:PixelXDimension="60" exif:PixelYDimension="40" exif:ColorSpace="65535" exif:FNumber="28/10" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="0123" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" GCamera:MotionPhoto="1" GCamera:BurstID="b"`);
+  for (const [make, to, find] of [[jpeg, jpeg(SIDEWAYS), xmpOf], [png, png(SIDEWAYS), file => file.toString('utf8')], [webp, jpeg(SIDEWAYS), xmpOf]]) {
+    const text = find(carried(make({ xmp: packet }), to)), read = readXmp(text);
+    expect(Object.fromEntries(['dc:title', 'tiff:Orientation', 'tiff:ImageWidth', 'tiff:XResolution', 'tiff:YResolution', 'exif:PixelXDimension', 'exif:PixelYDimension', 'exif:ColorSpace', 'exif:FNumber', 'GCamera:BurstID'].map(name => [name, read.get(name)?.join()])))
+      .toEqual({ 'dc:title': 'Žatva', 'tiff:Orientation': '1', 'tiff:ImageWidth': '40', 'tiff:XResolution': '200/1', 'tiff:YResolution': '300/1', 'exif:PixelXDimension': '40', 'exif:PixelYDimension': '60', 'exif:ColorSpace': '1', 'exif:FNumber': '28/10', 'GCamera:BurstID': 'b' });
+    expect(text).not.toMatch(/Regions|Thumbnails|MotionPhoto|HasExtended|tiff:ImageLength/);
+  }
+  // Turned back, it says the same as before, and nothing has gathered.
+  const once = carried(jpeg({ xmp: packet })), back = carried(once, jpeg(), { width: 60, height: 40 });
+  expect(readXmp(xmpOf(back)).get('tiff:XResolution')).toEqual(['300/1']);
+  expect(xmpOf(back).length).toBe(xmpOf(once).length);
+});
+
+test('turned: IPTC, comments and the resolution are carried; colour profile, picture list, previews and other segments are not', () => {
+  const resource = (id, ...parts) => { const value = Buffer.concat(parts.map(part => Buffer.from(part, 'latin1'))), length = Buffer.alloc(4); length.writeUInt32BE(value.length); return Buffer.concat([Buffer.from([0x38, 0x42, 0x49, 0x4d, id >> 8, id & 255, 0, 0]), length, value, Buffer.alloc(value.length % 2)]); };
+  const records = iptc(IPTC_UTF8, [2, 5, 'Žatva'], [2, 90, 'Vzorov']), across = Buffer.from([1, 44, 0, 0, 0, 1, 0, 1]), down = Buffer.from([0, 200, 0, 0, 0, 1, 0, 1]);
+  const file = jpegWith(segment(0xe0, 'JFIF\0\x01\x02\x01', Buffer.from([1, 44, 0, 200, 0, 0])), segment(0xe2, 'ICC_PROFILE\0\x01\x01stary'), segment(0xe2, 'MPF\0stary'), segment(0xee, 'Adobe\0stary'),
+    segment(0xed, 'Photoshop 3.0\0', resource(0x040c, 'stary'), resource(0x03ed, across, down), resource(0x0404, records), resource(0x040f, 'stary')), segment(0xfe, 'poznamka'));
+  const profile = segment(0xe2, 'ICC_PROFILE\0\x01\x01novy'), rest = jpeg(SIDEWAYS).subarray(2), to = Buffer.concat([Buffer.from([0xff, 0xd8]), segment(0xe0, 'JFIF\0\x01\x01\0\0\x01\0\x01\0\0'), profile, rest]);
+  const after = carried(file, to), { found } = segments(after);
+  expect(found.map(({ marker }) => marker)).toEqual([0xe0, 0xed, 0xfe, 0xe2]);
+  expect(after.includes('stary')).toBe(false);
+  expect(after.subarray(-profile.length - rest.length).equals(Buffer.concat([profile, rest]))).toBe(true);
+  expect([...found[0].body.subarray(7, 12)]).toEqual([1, 0, 200, 1, 44]);
+  expect(after.includes(Buffer.concat([down, across]))).toBe(true);
+  expect(after.includes(records)).toBe(true);
+  expect(readFileMetadata(after)).toEqual({ title: 'Žatva', keywords: [], dpi: { x: 200, y: 300 }, pixels: SIDEWAYS });
+});
+
+test('turned: a PNG keeps its texts and resolution, but no hidden EXIF of another program', () => {
+  const chunk = (type, body) => { const named = Buffer.from(type + body, 'latin1'), bytes = Buffer.alloc(named.length + 8); bytes.writeUInt32BE(named.length - 4); named.copy(bytes, 4); bytes.writeUInt32BE(crc32(named), named.length + 4); return bytes; };
+  const metres = Buffer.from([0, 0, 0x20, 0, 0, 0, 0x10, 0, 1]).toString('latin1'), plain = png();
+  const from = Buffer.concat([plain.subarray(0, 33), chunk('iCCP', 'a\0\0x'), chunk('pHYs', metres), chunk('tEXt', 'Title\0Zatva'), chunk('tEXt', 'Raw profile type exif\0abc'), plain.subarray(33)]), after = carried(from, png(SIDEWAYS)), chunks = chunksOf(after);
+  expect(chunks.map(bytes => bytes.toString('latin1', 4, 8))).toEqual(['IHDR', 'pHYs', 'tEXt', 'IDAT', 'IEND']);
+  expect([chunks[1].readUInt32BE(8), chunks[1].readUInt32BE(12)]).toEqual([0x1000, 0x2000]);
+  for (const bytes of chunks) expect(bytes.readUInt32BE(bytes.length - 4)).toBe(crc32(bytes.subarray(4, -4)));
+});
+
+test('turned: camera data over several segments stay whole, and those of a cut-off picture are read', () => {
+  const maker = Buffer.alloc(90_000, 'výrobca '), block = tiff({ main: { 0x010f: ascii('Vymyslená'), 0x0112: short(6) }, exif: { 0x927c: raw(maker) } });
+  // The main directory at the start, as cameras do it.
+  const front = Buffer.alloc(8 + 2 + 36 + 4), rows = block.subarray(block.readUInt32LE(4) + 2, block.readUInt32LE(4) + 2 + 36);
+  block.copy(front, 0, 0, 4); front.writeUInt32LE(8, 4); front.writeUInt16LE(3, 8); rows.copy(front, 10);
+  const moved = Buffer.concat([front, block.subarray(front.length)]), makerAt = front.length;
+  moved.writeUInt32LE(block.readUInt32LE(block.readUInt32LE(4) + 2 + 8), 18); // the name's place is the same
+  // The Exif directory stood where the main one is now.
+  const exifAt = moved.length, all = Buffer.concat([moved, Buffer.from([1, 0, 0x7c, 0x92, 7, 0]), Buffer.alloc(12)]);
+  all.writeUInt32LE(1000, exifAt + 6); all.writeUInt32LE(makerAt, exifAt + 10); all.writeUInt32LE(exifAt, 10 + 24 + 8);
+  const file = carried(jpegWith(...exifSegments(all))), after = readExif(wholeExif(file));
+  expect(segments(file).found).toHaveLength(2);
+  expect(numbersOf(after, 'main', 0x0112)).toEqual([1]);
+  expect(Buffer.from(entryBytes(after, after.exif.get(0x927c))).equals(all.subarray(makerAt, makerAt + 1000))).toBe(true);
+  // From a WebP: a directory that programs would not find is not written.
+  expect(carried(webp({ exif: block })).equals(jpeg(SIDEWAYS))).toBe(true);
+  expect(readFileMetadata(carried(jpeg({ exif: tiff({ main: { 0x010f: ascii('A') } }) }).subarray(0, -40))).camera).toEqual({ make: 'A' });
+});
+
+test('turned: with nothing to carry, or a file that cannot be used, the answer is the picture itself', () => {
+  const to = jpeg(SIDEWAYS), exif = tiff({ main: { 0x010f: ascii('A') } });
+  for (const from of [jpeg(), png(), webp(), Buffer.alloc(0), Buffer.from('GIF89a'), exif, jpeg({ exif: Buffer.from('nonsense') }), jpeg({ xmp: Buffer.from('nonsense') })]) expect(carryMetadata(from, to, SIDEWAYS)).toBe(to);
+  for (const other of [webp(), to.subarray(0, -30), png().subarray(0, 60), Buffer.alloc(0)]) expect(carryMetadata(jpeg({ exif }), other, SIDEWAYS)).toBe(other);
+});
+
+test('turned: whatever is damaged, the picture stays the same and is never turned by its metadata', () => {
+  const exif = tiff({ main: { 0x010f: ascii('Vymyslená'), 0x0112: short(6), 0x011a: rational([300, 1]), 0x011b: rational([200, 1]) }, exif: { 0x9003: ascii('2020:01:01 10:00:00'), 0xa002: long(60) }, gps: { 1: ascii('N') }, next: 8 });
+  const packet = xmp('<dc:title>A</dc:title>', `${TIFF_NAMES} tiff:Orientation="6"`), records = iptc([2, 5, 'A']);
+  for (const [make, to] of [[jpeg, jpeg(SIDEWAYS)], [png, png(SIDEWAYS)], [webp, jpeg(SIDEWAYS)]]) {
+    const from = make({ exif, xmp: packet, iptc: records }), picture = to[0] === 0xff ? to.subarray(2) : to.subarray(33);
+    for (let at = 0; at < from.length; at++) for (const value of [0, 0xff, from[at] ^ 1]) {
+      const damaged = Buffer.from(from); damaged[at] = value;
+      const after = carried(damaged, to), block = readExif(to[0] === 0xff ? exifOf(after) ?? [] : after.subarray(Math.max(0, after.indexOf('eXIf')) + 4)), orientation = block?.main.get(0x0112);
+      expect(after.subarray(-picture.length).equals(picture), `${at}`).toBe(true);
+      if (orientation) expect(entryNumber(block, orientation), `${at}`).toBe(1);
+    }
+  }
 });

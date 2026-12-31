@@ -1,5 +1,5 @@
 import type { DownloadDetails } from './downloadDetails';
-import { entryBytes, entryNumber, readExif, undeclaredText, userCommentText, utf16Text, type ExifBlock, type ExifEntry } from './exif';
+import { entryBytes, entryNumber, readDirectory, readExif, undeclaredText, userCommentText, utf16Text, type ExifBlock, type ExifEntry } from './exif';
 
 /**
  * Writes details into an EXIF block. A maker's own block holds offsets that nobody else can correct, so nothing old
@@ -186,4 +186,59 @@ export const withoutOutdated = (block: ExifBlock, details: DownloadDetails): Uin
   compact(mainStart(block), block.main, (tag, entry) => keep.main(tag, entry) || isRight(tag, entry), block.next);
   if (block.exif) compact(entryNumber(block, block.main.get(EXIF))!, block.exif, keep.exif, 0);
   return bytes;
+};
+
+const ORIENTATION = 0x0112, X_RESOLUTION = 0x011a, Y_RESOLUTION = 0x011b, COLOUR_SPACE = 0xa001, PREVIEW = 0x0201, PREVIEW_LENGTH = 0x0202, SHORT = 3, LONG = 4;
+/** What describes the pixels of the old picture, beside its size: colours (also the part that names Adobe RGB), further pictures, the place of the subject. */
+const OLD_COLOURS = [0x012d, 0x013e, 0x013f, 0x0211, 0x0214, 0x8773], OLD_PIXELS = { main: [...OLD_COLOURS, 0x014a], exif: [0x9214, 0xa005, 0xa214, 0xa500] };
+
+/** Takes out the bytes of the preview in the second directory, unless they are also something else. Shortens the block when they are its end. */
+const withoutPreview = (block: ExifBlock): Uint8Array => {
+  const { littleEndian, main, exif, gps } = block, bytes = new Uint8Array(block.bytes), preview = block.next ? readDirectory(bytes, littleEndian, block.next)?.entries : undefined;
+  const from = entryNumber(block, preview?.get(PREVIEW)) ?? 0, to = from + (entryNumber(block, preview?.get(PREVIEW_LENGTH)) ?? 0);
+  if (from < 8 || to > bytes.length || bytes[from] !== 0xff || bytes[from + 1] !== 0xd8) return bytes;
+  const directories = [mainStart(block), entryNumber(block, main.get(EXIF)), entryNumber(block, main.get(GPS))].filter(start => start !== undefined && start + 2 <= bytes.length) as number[];
+  const used = [
+    ...directories.map(start => [start, start + 2 + viewOf(bytes).getUint16(start, littleEndian) * 12 + 4]),
+    ...[main, exif, gps].flatMap(entries => [...entries?.values() ?? []]).map(entry => [entry.offset, entry.offset + entryBytes(block, entry).length]),
+  ];
+  if (used.some(([start, end]) => start < to && end > from)) return bytes;
+  bytes.fill(0, from, to);
+  return used.every(([, end]) => end <= from) && bytes.subarray(to).every(byte => !byte) ? bytes.subarray(0, from) : bytes;
+};
+
+/**
+ * The block for the same picture turned upright: with its new size, in sRGB and without a preview. `sideways`: the sides changed places.
+ * Everything else keeps its place, and the block never grows. null: it cannot be done, or nothing in it can be read.
+ */
+export const turnedExif = (block: ExifBlock, { width, height }: { width: number; height: number }, sideways: boolean): Uint8Array | null => {
+  const { littleEndian } = block, bytes = withoutPreview(block), view = viewOf(bytes);
+  /** Rows without `gone`, and with new numbers in those that are there. Returns the end of the rows. */
+  const change = (start: number, gone: number[], numbers: Record<number, [type: number, value: number]>) => {
+    const size = view.getUint16(start, littleEndian), rows = new Map<number, Uint8Array>();
+    let at = start + 2;
+    for (let left = size; left-- && at + 12 <= bytes.length; at += 12) {
+      const tag = view.getUint16(at, littleEndian), entry = bytes.slice(at, at + 12), to = viewOf(entry), number = numbers[tag];
+      if (gone.includes(tag) || rows.has(tag)) continue;
+      if (number) {
+        entry.fill(0, 2);
+        to.setUint16(2, number[0], littleEndian); to.setUint32(4, 1, littleEndian);
+        if (number[0] === SHORT) to.setUint16(8, number[1], littleEndian); else to.setUint32(8, number[1], littleEndian);
+      }
+      rows.set(tag, entry);
+    }
+    const [x, y] = [rows.get(X_RESOLUTION), rows.get(Y_RESOLUTION)];
+    if (sideways && x && y) { const old = x.slice(2); x.set(y.subarray(2), 2); y.set(old, 2); }
+    bytes.fill(0, start + 2, at);
+    view.setUint16(start, rows.size, littleEndian);
+    [...rows.values()].forEach((entry, index) => bytes.set(entry, start + 2 + index * 12));
+    return start + 2 + rows.size * 12;
+  };
+  const exifStart = block.exif && entryNumber(block, block.main.get(EXIF));
+  if (exifStart) change(exifStart, OLD_PIXELS.exif, { 0xa002: [LONG, width], 0xa003: [LONG, height], [COLOUR_SPACE]: [SHORT, 1] });
+  const end = change(mainStart(block), OLD_PIXELS.main, { [ORIENTATION]: [SHORT, 1], 0x0100: [LONG, width], 0x0101: [LONG, height] });
+  bytes.fill(0, end, end + 4); // no second directory
+  // In a damaged block one directory may lie over another. The picture must not be shown turned once more.
+  const after = readExif(bytes), orientation = after?.main.get(ORIENTATION);
+  return after?.main.size && (!orientation || entryNumber(after, orientation) === 1) ? bytes : null;
 };
