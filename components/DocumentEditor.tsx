@@ -12,11 +12,11 @@ import { trackWork } from '../utils/unsavedWork';
 import { useEscapeKey } from '../hooks/useOverlay';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
 import { saveTyped } from '../utils/typedText';
-import type { DocumentsApi } from '../hooks/useDocuments';
+import { documentTitle, type DocumentsApi } from '../hooks/useDocuments';
 import type { Permissions } from '../utils/roles';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { HistoryButton } from './HistoryButton';
-import { FamilySuggestionList } from './lazyDialogs';
+import { FamilySuggestionList, MovePageDialog } from './lazyDialogs';
 import { PhotoNavigation, swipeTargets, type PhotoNavigationProps } from './PhotoNavigation';
 import { AiFailure, EditorSection } from './PhotoEditor';
 import { PhotoDateField } from './PhotoDateField';
@@ -46,6 +46,8 @@ interface DocumentEditorProps {
   onRestore: (page: DocumentPage, options: AiService.RestorationOptions) => void;
 }
 
+const focusOn = (element: HTMLElement | null) => element?.focus(); // when it appears, not with every render
+
 export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, can, family, directory, locations, language, pageId, onPageChange, onClose, onView, navigation, restoringIds, onRestore }) => {
   const t = translations[language];
   const d = documentTranslations[language];
@@ -69,6 +71,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
   const [removal, setRemoval] = useState<{ pageId: string; done: boolean } | null>(null); // how the last one ended
   const [rotation, setRotation] = useState<{ pageId: string; state: 'running' | 'failed' } | null>(null);
   const rotating = rotation?.state === 'running';
+  const [moving, setMoving] = useState<{ page: DocumentPage; number: number } | null>(null);
+  const [movedTo, setMovedTo] = useState<string | null>(null); // the name of the document
   const working = isAnalyzing || removingRestored || rotating || Boolean(api.progress) || document.pages.some(item => restoringIds.has(item.id));
   useEscapeKey(onClose, !isDeleting);
   useEffect(() => saveTyped, []); // a field that disappears is not left
@@ -90,6 +94,12 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
     const position = document.pages.findIndex(item => item.id === removed.id);
     if (removed.id === page.id) onPageChange((document.pages[position + 1] || document.pages[position - 1]).id);
     update(current => current.pages.length > 1 ? { ...current, pages: current.pages.filter(item => item.id !== removed.id) } : current);
+  };
+  const pageMoved = (target: ArchiveDocument) => {
+    const position = document.pages.findIndex(item => item.id === moving!.page.id);
+    if (moving!.page.id === page.id) onPageChange((document.pages[position + 1] || document.pages[position - 1]).id);
+    setMoving(null);
+    setMovedTo(documentTitle(target));
   };
   const reorder = (ids: string[]) => update(current => {
     const byId = new Map(current.pages.map(item => [item.id, item]));
@@ -224,7 +234,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
 
             <EditorSection title={d.pages}>
               <PageOrganizer pages={document.pages} activeId={page.id} onSelect={onPageChange} onReorder={reorder} onRemove={can.remove ? removePage : undefined} onAdd={addPages}
+                onMove={can.remove && api.documents.length > 1 ? (item, number) => { setMovedTo(null); setMoving({ page: item, number }); } : undefined}
                 adding={api.progress ? `${d.adding} ${Math.min(api.progress.completed + 1, api.progress.total)} / ${api.progress.total}` : null} busyIds={restoringIds} disabled={isDeleting || removingRestored || rotating} language={language} />
+              {/* The button that was pressed is gone with its page, so the focus comes here. */}
+              {movedTo !== null && <p ref={focusOn} tabIndex={-1} role="status" className="border border-edge bg-paper p-3 text-sm text-ink">{d.pageMoved(movedTo)}</p>}
             </EditorSection>
 
             <EditorSection title={d.sectionPeople}>
@@ -304,6 +317,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({ document, api, c
           </div>
         </fieldset>
       </div>
+      {moving && <MovePageDialog number={moving.number} documents={api.documents.filter(item => item.id !== document.id)} directory={directory} language={language}
+        onMove={to => api.movePage(document.id, moving.page.id, to)} onMoved={pageMoved} onClose={() => setMoving(null)} />}
     </div>
   );
 };

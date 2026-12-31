@@ -115,7 +115,7 @@ To go back, clear the custom domain and run the workflow again.
 | Look at photos, documents and the tree | yes | yes | yes |
 | Suggest corrections | yes | (changes them directly) | (changes them directly) |
 | Upload, edit, confirm or dismiss suggestions | no | yes | yes |
-| Delete, replace or rotate an original, remove pages of a document | no | no | yes |
+| Delete, replace or rotate an original, remove pages of a document or move them to another | no | no | yes |
 | Give access, change shared AI keys | no | no | yes |
 
 `firebase/firestore.rules` and `storage.rules` enforce this, whatever the app shows, and the Claude connector keeps to

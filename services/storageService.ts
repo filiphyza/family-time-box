@@ -153,6 +153,7 @@ export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<s
 
 /** Joining and changing scans is rare and only for the owner, so its code is loaded when it is first needed. */
 const loadScanStorage = loadOnDemand(() => import('./scanStorage'));
+const loadPageMove = loadOnDemand(() => import('./movePage'));
 
 // --- Helper for Base64 <-> Blob ---
 
@@ -1229,6 +1230,15 @@ class StorageService {
       } : {};
       await store.saveResult(id, images, stored => check(stored, url => store.reference(url)), change);
       return images;
+    });
+  }
+
+  /** Moves a page to the end of another document of `archive`; `show` hears of each change that is stored. Safe to try again. */
+  public async moveDocumentPage(archive: string, from: string, pageId: string, to: string, show: (id: string, change: (document: ArchiveDocument) => ArchiveDocument) => void): Promise<void> {
+    const { movePage } = await loadPageMove();
+    return this.withDocuments(store => {
+      if (this.archiveKey() !== archive) throw new ArchiveNotOpenError('Another archive is open.');
+      return store.movePage(movePage, from, pageId, to, show);
     });
   }
 

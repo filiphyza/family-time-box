@@ -1,3 +1,4 @@
+import { documentTranslations } from '../utils/documentTranslations';
 import { translations } from '../utils/translations';
 import { lazyView } from './LazyView';
 
@@ -12,4 +13,5 @@ export const FamilySuggestionsDialog = lazyView(async () => (await import('./Fam
 export const FamilySuggestionList = lazyView(async () => (await import('./FamilySuggestionList')).FamilySuggestionList, language => translations[language].fromTheFamily, nothing);
 export const DuplicatesDialog = lazyView(async () => (await import('./DuplicatesDialog')).DuplicatesDialog, language => translations[language].duplicates, nothing);
 export const DuplicateCheckSection = lazyView(async () => (await import('./DuplicateCheckSection')).DuplicateCheckSection, language => translations[language].jobs, nothing);
+export const MovePageDialog = lazyView(async () => (await import('./MovePageDialog')).MovePageDialog, language => documentTranslations[language].movePage, nothing);
 export const JobsPopup = lazyView(async () => (await import('./JobsPopup')).JobsPopup, language => translations[language].jobs, nothing);

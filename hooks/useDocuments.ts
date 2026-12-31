@@ -11,7 +11,7 @@ import { documentRelinker } from '../utils/personDirectory';
 import { AppPartError } from '../utils/lazyLoad';
 import { isTyping, saveTyped, saveWhenLeft } from '../utils/typedText';
 import { holdUnsent, trackWork } from '../utils/unsavedWork';
-import { EditRefusedError, NotSentError, type ResultChange } from '../services/documentStorage';
+import { EditRefusedError, NotSentError, PageNotMoved, type ResultChange } from '../services/documentStorage';
 import { SLOW_MS, useRetry } from './useRetry';
 import type { UploadProgress } from '../components/UploadZone';
 
@@ -70,6 +70,14 @@ export const useDocuments = () => {
     if (copy) committed.current.set(id, change(copy));
     if (sent) uncertain.current.set(id, { ...sent, document: change(sent.document) });
     if (waiting) unsent.current.set(id, { ...waiting, document: change(waiting.document) });
+  };
+
+  /** Shows a change that is in the archive already, without saving it or anything else. */
+  const showStored = (id: string, change: (document: ArchiveDocument) => ArchiveDocument) => {
+    changeCopies(id, change);
+    show(latest.current.map(document => document.id === id ? change(document) : document));
+    const typed = dirty.current.get(id), shown = get(id);
+    if (typed && shown) dirty.current.set(id, { ...typed, document: shown });
   };
 
   const reset = useCallback(() => {
@@ -308,15 +316,33 @@ export const useDocuments = () => {
           if (!stored) throw new AiResultUnused('gone');
           check(stored, reference);
         }, change, shown, original).then(images => {
-          changeCopies(id, document => change(document, images));
-          show(latest.current.map(document => document.id === id ? change(document, images) : document));
-          const typed = dirty.current.has(id) && get(id);
-          if (typed) dirty.current.set(id, { document: typed, archive });
+          showStored(id, document => change(document, images));
           resolve();
         }).catch(reject)));
       } catch (error) { if (!(error instanceof ArchiveNotOpenError)) throw error; }
     }
   };
+
+  /**
+   * Moves a stored page to the end of another document, and saves nothing else. It takes its turn with the saves of
+   * both. After a failure the page may be in both documents; doing it again never adds it twice.
+   */
+  const movePage = (from: string, pageId: string, to: string): Promise<void> => trackWork(async () => {
+    const archive = loadedArchive.current;
+    if (!archive) throw new ArchiveNotOpenError('The documents are being loaded.');
+    const saves = () => [from, to].flatMap(id => saving.current.get(id) ?? []);
+    // A save can wait for a connection for as long as there is none.
+    const tooLong = new Promise<never>((_, reject) => { window.setTimeout(() => reject(new PageNotMoved('unsaved')), 3 * SLOW_MS); });
+    tooLong.catch(() => {});
+    while (saves().length) await Promise.race([Promise.all(saves()), tooLong]);
+    if ([from, to].some(id => holds.current.has(id))) throw new PageNotMoved('unsaved');
+    if ((get(from)?.pages.length ?? 0) < 2) throw new PageNotMoved('last');
+    const moved = storageService.moveDocumentPage(archive, from, pageId, to, showStored);
+    const turn = () => moved.catch(() => {});
+    flush(from, turn);
+    flush(to, turn);
+    await moved;
+  });
 
   const remove = (id: string): Promise<void> => trackWork(async () => {
     dirty.current.delete(id);
@@ -341,6 +367,6 @@ export const useDocuments = () => {
   useEffect(() => anyLost ? holdUnsent() : undefined, [anyLost]);
 
   const people = useMemo(() => documents.flatMap(document => [...document.senders, ...document.recipients]), [documents]);
-  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, updateStored, create, addPages, saveResult, remove, relink };
+  return { documents, people, loading, loadError, saveErrors, lostEdits, dismissLost, progress, get, reset, load, replaceLost, update, updateStored, create, addPages, movePage, saveResult, remove, relink };
 };
 export type DocumentsApi = ReturnType<typeof useDocuments>;
