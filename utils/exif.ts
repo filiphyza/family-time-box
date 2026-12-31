@@ -12,7 +12,7 @@ export interface ExifBlock {
   next: number;
 }
 
-const TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
+export const TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 export const readDirectory = (bytes: Uint8Array, littleEndian: boolean, start: number) => {

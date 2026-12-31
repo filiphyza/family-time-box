@@ -1,8 +1,8 @@
 import type { DownloadDetails } from './downloadDetails';
 import { entryNumber, readExif, type ExifBlock } from './exif';
 import { big, EXIF_HEADER, PHOTOSHOP_HEADER, PNG_XMP, readFileMetadata, small, startsWith, XMP_HEADER } from './fileMetadata';
-import { isDeviceText } from './fileDetails';
-import { appendExif, cleanText, holdsMainDirectory, shortened, turnedExif, withoutOutdated } from './writeExif';
+import { isDeviceText, keywordParts } from './fileDetails';
+import { appendExif, cleanText, holdsMainDirectory, shortened, turnedExif, withoutOutdated, type Written } from './writeExif';
 import { FTB, mergeXmp, turnedXmp, withoutOldXmp, type StoredPixels } from './writeXmp';
 import { readXmp } from './xmp';
 
@@ -22,11 +22,11 @@ const JPEG = '\xff\xd8\xff', PNG = '\x89PNG\r\n\x1a\n', isWebp = (bytes: Uint8Ar
 const exifBlock = (bytes: Uint8Array) => readExif(startsWith(bytes, EXIF_HEADER) ? bytes.subarray(EXIF_HEADER.length) : bytes);
 
 /** `ownTexts`: what the picture says itself, for photos whose file details the app does not have. */
-type Given = DownloadDetails & { ownTexts?: DownloadDetails['imported'] };
+type Given = Written & { ownTexts?: DownloadDetails['imported'] };
 const NOTHING: DownloadDetails = { keywords: [], people: [], faces: [], enhanced: false };
 
 /** What may be shortened when a packet is too long, in this order, and how much of it is always left. */
-const LONG_TEXTS: { least: number; length: (details: DownloadDetails) => number; cut: (details: DownloadDetails, length: number) => DownloadDetails }[] = [
+const LONG_TEXTS: { least: number; length: (details: DownloadDetails) => number; cut: (details: Written, length: number) => Written }[] = [
   { least: 500, length: ({ comment = '' }) => comment.length, cut: (details, length) => ({ ...details, comment: shortened(details.comment ?? '', length) }) },
   { least: 0, length: ({ imported }) => imported?.comment?.length ?? 0, cut: (details, length) => ({ ...details, imported: { ...details.imported, comment: shortened(details.imported?.comment ?? '', length) } }) },
   { least: 0, length: ({ imported }) => imported?.keywords?.length ?? 0, cut: (details, length) => ({ ...details, imported: { ...details.imported, keywords: [...details.imported?.keywords?.slice(0, length) ?? [], '…'] } }) },
@@ -40,7 +40,7 @@ const newXmp = (packet: string | null, { ownTexts, ...given }: Given, pixels?: S
   const imported = given.imported ?? (keptTexts || ownTexts);
   // Under another prefix they are not read, but stay as they are.
   const details = imported && Object.values(imported).some(Boolean) ? { ...given, imported } : given;
-  const written = (shorter: DownloadDetails) => { const bytes = new TextEncoder().encode(mergeXmp(packet, shorter, pixels)); return bytes.length <= limit ? bytes : undefined; };
+  const written = (shorter: Written) => { const bytes = new TextEncoder().encode(mergeXmp(packet, shorter, pixels)); return bytes.length <= limit ? bytes : undefined; };
   let shorter = details, found = written(details);
   for (const { least, length, cut } of LONG_TEXTS) {
     if (found) return found;
@@ -322,7 +322,7 @@ const writeWebp = (picture: Uint8Array, details: Given, pixels: { width: number;
 
 // ---- A turned picture
 
-const HIDDEN = ['exif', 'APP1', 'xmp', 'icc', 'icm'];
+const HIDDEN = ['exif', 'APP1', 'xmp', 'icc', 'icm', '8bim'];
 /** What a turned picture gets from the one it was made of. Colour profiles, lists of further pictures and everything unknown stay behind. */
 interface Carried { blocks: ExifBlock[]; packets: (string | null)[]; photoshop?: Segment[]; comments?: Uint8Array[]; density?: Uint8Array; texts?: Chunk[]; perMetre?: Uint8Array }
 const carriedFrom = (picture: Uint8Array): Carried | undefined => {
@@ -338,7 +338,7 @@ const carriedFrom = (picture: Uint8Array): Carried | undefined => {
     const { chunks } = pngChunks(picture);
     return {
       blocks: blocksOf(chunks.filter(({ type }) => type === 'eXIf')), packets: [pngXmp(chunks)], perMetre: chunks.find(({ type, body }) => type === 'pHYs' && body.length === 9)?.body,
-      // Some programs hide EXIF or XMP, with the orientation, or a colour profile in a text.
+      // Some programs hide EXIF or XMP, with the orientation, a colour profile or an old preview in a text.
       texts: chunks.filter(chunk => isPngText(chunk) && !isPngXmp(chunk) && !HIDDEN.some(name => startsWith(chunk.body, `Raw profile type ${name}\0`))),
     };
   }
@@ -419,8 +419,13 @@ export const writeMetadata = (picture: Uint8Array, details: DownloadDetails): Ui
     const { title, comment, keywords, author, subject, pixels } = readFileMetadata(picture), own = { title, comment, keywords };
     const given: Given = { ...details, author: details.author || author, subject: details.subject || subject };
     if (!details.imported) {
-      const written = (text?: string) => text && !isDeviceText(text) ? text : undefined;
-      Object.assign(given, { title: details.title || written(title), comment: details.comment || written(comment), ownTexts: textsBeyond(own, details) });
+      const written = (text?: string) => text && !isDeviceText(text) ? text : undefined, isNew = (keyword: string) => !details.keywords.some(other => other.toLowerCase() === keyword.toLowerCase());
+      Object.assign(given, {
+        title: details.title || written(title), comment: details.comment || written(comment), ownTexts: textsBeyond(own, details),
+        keepsMark: !details.title && !details.comment && Boolean(written(title) || written(comment)),
+        // Never its place, people, series and the like: the app may have corrected them.
+        keywords: [...details.keywords, ...keywordParts(keywords).other.map(keyword => keyword.replace(/;/g, ',')).filter(isNew)],
+      });
     }
     return write(picture, given, pixels);
   } catch { return null; }

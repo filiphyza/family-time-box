@@ -1,5 +1,5 @@
 import type { DownloadDetails } from './downloadDetails';
-import { entryBytes, entryNumber, readDirectory, readExif, undeclaredText, userCommentText, utf16Text, type ExifBlock, type ExifEntry } from './exif';
+import { TYPE_SIZES, entryBytes, entryNumber, readDirectory, readExif, undeclaredText, userCommentText, utf16Text, type ExifBlock, type ExifEntry } from './exif';
 
 /**
  * Writes details into an EXIF block. A maker's own block holds offsets that nobody else can correct, so nothing old
@@ -7,7 +7,8 @@ import { entryBytes, entryNumber, readDirectory, readExif, undeclaredText, userC
  */
 
 const TITLE = 0x9c9b, COMMENT = 0x9c9c, AUTHOR = 0x9c9d, KEYWORDS = 0x9c9e, SUBJECT = 0x9c9f, DESCRIPTION = 0x010e, ARTIST = 0x013b, SOFTWARE = 0x0131, MAKE = 0x010f, MODEL = 0x0110;
-const EXIF = 0x8769, GPS = 0x8825, TAKEN = 0x9003, TIME_ZONE = 0x9011, SPLIT_SECOND = 0x9291, USER_COMMENT = 0x9286;
+const EXIF = 0x8769, GPS = 0x8825, TAKEN = 0x9003, TIME_ZONE = 0x9011, SPLIT_SECOND = 0x9291, USER_COMMENT = 0x9286, PREVIEW = 0x0201, PREVIEW_LENGTH = 0x0202;
+const UTF8 = 129; // a type of EXIF 3
 
 /** Without what XML forbids: control characters and halves of a surrogate pair. EXIF gets the same text as XMP. */
 export const cleanText = (text = '') => text.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '').trim();
@@ -15,8 +16,13 @@ export const cleanText = (text = '') => text.replace(/[^\t\n\r\u0020-\uD7FF\uE00
 export const shortened = (text: string, letters: number) => text.length <= letters ? text : `${text.slice(0, letters).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
 export const isClaudesMark = (text: string) => /metadata by claude/i.test(text);
 
+/** `keepsMark`: title and comment are the picture's own, so a mark that Claude wrote them stays true. */
+export type Written = DownloadDetails & { keepsMark?: boolean };
+
 /** An old row, which goes on pointing to its value, or a new value. That of a directory is only known when it is written. */
 type Row = { tag: number; old: Uint8Array } | { tag: number; type: number; count: number; value: () => Uint8Array };
+/** Where bytes begin and end. */
+type Span = [from: number, to: number];
 type Keep = (tag: number, entry: ExifEntry | undefined) => boolean;
 
 const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -33,23 +39,46 @@ const numbers = (littleEndian: boolean, ...values: number[]) => {
   return bytes;
 };
 
-/** The rows that can be read and are kept. `ours`: from here on the bytes are written anew, so values there are copied. */
+const directorySpan = ({ bytes, littleEndian }: ExifBlock, start: number): Span => [start, start + 2 + viewOf(bytes).getUint16(start, littleEndian) * 12 + 4];
+const valueSpans = (block: ExifBlock, entries?: Map<number, ExifEntry>) => [...entries?.values() ?? []].map((entry): Span => [entry.offset, entry.offset + entryBytes(block, entry).length]);
+/** The second directory with its values, and its preview. */
+const secondDirectory = (block: ExifBlock) => {
+  const entries = block.next ? readDirectory(block.bytes, block.littleEndian, block.next)?.entries : undefined;
+  const from = entryNumber(block, entries?.get(PREVIEW)) ?? 0, preview: Span = [from, from + (entryNumber(block, entries?.get(PREVIEW_LENGTH)) ?? 0)];
+  return { preview, spans: entries ? [directorySpan(block, block.next), ...valueSpans(block, entries), preview] : [] };
+};
+/** The bytes with zeros in the place of values that go: a removed name must not stay in the file. What is also something else stays. */
+const withoutValues = ({ bytes }: ExifBlock, gone: Span[], used: Span[]) => {
+  const left = new Uint8Array(bytes);
+  for (const [from, to] of gone) left.fill(0, from, to);
+  for (const [from, to] of used) if (from < bytes.length) left.set(bytes.subarray(from, to), from);
+  return left;
+};
+
+/**
+ * The rows that can be read and are kept. `ours`: from here on the bytes are written anew, so values there are copied.
+ * `used` and `gone`: where the values of the kept rows and of the others stand.
+ */
 const oldRows = (block: ExifBlock, start: number, entries: Map<number, ExifEntry>, keep: Keep, ours = Infinity) => {
-  const { bytes, littleEndian } = block, view = viewOf(bytes), size = view.getUint16(start, littleEndian), rows: Row[] = [], seen = new Set<number>();
+  const { bytes, littleEndian } = block, view = viewOf(bytes), size = view.getUint16(start, littleEndian), rows: Row[] = [], used: Span[] = [], gone: Span[] = [], seen = new Set<number>();
   for (let at = start + 2, left = size; left-- && at + 12 <= bytes.length; at += 12) {
     const tag = view.getUint16(at, littleEndian), type = view.getUint16(at + 2, littleEndian), entry = entries.get(tag);
     const isEntry = entry?.type === type && entry.count === view.getUint32(at + 4, littleEndian) && [at + 8, view.getUint32(at + 8, littleEndian)].includes(entry.offset);
+    const isKnown = type > 0 && type < 14, length = (type === UTF8 ? 1 : TYPE_SIZES[type] ?? 8) * view.getUint32(at + 4, littleEndian), from = length > 4 ? view.getUint32(at + 8, littleEndian) : at + 8;
     // A value beyond the end would point into the new bytes. A type that is not known, as UTF-8 of EXIF 3, cannot be checked.
-    if (type > 0 && type < 14 ? !isEntry : entry) continue;
-    if (!keep(tag, entry) || isEntry && seen.has(tag)) continue;
+    if ((isKnown ? !isEntry : entry) || !keep(tag, entry) || isEntry && seen.has(tag)) {
+      if ((isKnown || type === UTF8) && from >= 8 && from + length <= bytes.length) gone.push([from, from + length]);
+      continue;
+    }
     seen.add(tag);
+    used.push([from, from + length]);
     rows.push(entry && entry.offset >= ours && entry.offset !== at + 8 ? { tag, type, count: entry.count, value: () => entryBytes(block, entry) } : { tag, old: bytes.subarray(at, at + 12) });
   }
-  return { rows, same: rows.length === size && start < ours };
+  return { rows, used, gone, same: rows.length === size && start < ours };
 };
 
 /** What the main directory and the Exif directory keep beside these details. */
-const kept = (block: ExifBlock, details: DownloadDetails): Record<'main' | 'exif', Keep> => {
+const kept = (block: ExifBlock, details: Written): Record<'main' | 'exif', Keep> => {
   const plain = (entry: ExifEntry) => undeclaredText(entryBytes(block, entry)), { taken, date } = details;
   const isOutdated = (entry?: ExifEntry) => {
     const text = entry ? plain(entry) : '';
@@ -62,7 +91,7 @@ const kept = (block: ExifBlock, details: DownloadDetails): Record<'main' | 'exif
       if ([TITLE, COMMENT, KEYWORDS, DESCRIPTION].includes(tag)) return false;
       if (tag === AUTHOR || tag === ARTIST) return !cleanText(details.author);
       if (tag === SUBJECT) return !cleanText(details.subject);
-      return tag !== SOFTWARE || !entry || !isClaudesMark(plain(entry));
+      return tag !== SOFTWARE || details.keepsMark || !entry || !isClaudesMark(plain(entry));
     },
     exif: (tag, entry) => {
       if ([TAKEN, TIME_ZONE, SPLIT_SECOND].includes(tag)) return !outdated;
@@ -84,9 +113,9 @@ const oursStart = (block: ExifBlock) => {
   return start >= 8 && MARK.every((byte, index) => block.bytes[start + index] === byte) && viewOf(block.bytes).getUint32(start + 4, block.littleEndian) === block.bytes.length ? start : block.bytes.length;
 };
 
-const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
+const build = (block: ExifBlock, details: Written, comment: string) => {
   const { littleEndian, main, exif, gps } = block, ours = oursStart(block), keep = kept(block, details);
-  const parts: Uint8Array[] = []; let length = 0;
+  const parts: Uint8Array[] = [], used = secondDirectory(block).spans, gone: Span[] = []; let length = 0;
   const add = (bytes: Uint8Array) => {
     const at = length;
     parts.push(bytes); length += bytes.length;
@@ -109,6 +138,8 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
   /** The row of the Exif or GPS directory: the old one when nothing in it changes. */
   const part = (tag: number, entries: Map<number, ExifEntry> | undefined, keepIn: Keep, added: Row[]): Row[] => {
     const pointer = main.get(tag), found = entries && pointer ? oldRows(block, entryNumber(block, pointer)!, entries, keepIn, ours) : undefined;
+    used.push(...found?.used ?? []); gone.push(...found?.gone ?? []);
+    if (found?.same) used.push(directorySpan(block, entryNumber(block, pointer)!));
     if (!added.length && found?.same) return [row(tag, 4, numbers(littleEndian, entryNumber(block, pointer)!), 4)];
     const rows = [...found?.rows ?? [], ...added];
     return rows.length ? [{ tag, type: 4, count: 1, value: () => numbers(littleEndian, directory(rows)) }] : [];
@@ -125,8 +156,10 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
   };
   const [title, author, subject] = [details.title, details.author, details.subject].map(cleanText), keywords = details.keywords.map(cleanText).filter(Boolean).join(';');
   const isReplaced = (tag: number) => tag === EXIF || tag === GPS || Boolean(addedCamera) && (tag === MAKE || tag === MODEL);
+  const old = oldRows(block, mainStart(block), main, (tag, entry) => !isReplaced(tag) && keep.main(tag, entry), ours);
+  used.push(...old.used); gone.push(...old.gone);
   const rows = [
-    ...oldRows(block, mainStart(block), main, (tag, entry) => !isReplaced(tag) && keep.main(tag, entry), ours).rows,
+    ...old.rows,
     ...title ? [plainText(DESCRIPTION, title), windowsText(TITLE, title)] : [],
     ...comment ? [windowsText(COMMENT, comment)] : [],
     ...keywords ? [windowsText(KEYWORDS, keywords)] : [],
@@ -141,7 +174,7 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
     ] : []),
   ];
 
-  add(block.bytes.subarray(0, ours));
+  add(withoutValues(block, gone, used).subarray(0, ours));
   const mark = new Uint8Array(8);
   mark.set(MARK);
   add(mark);
@@ -157,7 +190,7 @@ const build = (block: ExifBlock, details: DownloadDetails, comment: string) => {
 const EMPTY = new Uint8Array([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /** At most `limit` bytes, for which the comment is shortened. null: it does not fit, even so. */
-export const appendExif = (block: ExifBlock | null, details: DownloadDetails, limit: number): Uint8Array | null => {
+export const appendExif = (block: ExifBlock | null, details: Written, limit: number): Uint8Array | null => {
   const old = block ?? readExif(EMPTY)!, comment = cleanText(details.comment), written = build(old, details, comment);
   if (written.length <= limit) return written;
   const letters = comment.length - Math.ceil((written.length - limit) / 2) - 1;
@@ -166,8 +199,8 @@ export const appendExif = (block: ExifBlock | null, details: DownloadDetails, li
 };
 
 /** For a block with no room for new texts: only what contradicts the details goes, and every byte else keeps its place. */
-export const withoutOutdated = (block: ExifBlock, details: DownloadDetails): Uint8Array => {
-  const bytes = new Uint8Array(block.bytes), view = viewOf(bytes), keep = kept(block, details);
+export const withoutOutdated = (block: ExifBlock, details: Written): Uint8Array => {
+  const keep = kept(block, details);
   const { title, comment, author, subject } = details, keywords = details.keywords.join(';');
   const windows: Record<number, string | undefined> = { [TITLE]: title, [COMMENT]: comment, [KEYWORDS]: keywords, [AUTHOR]: author, [SUBJECT]: subject };
   const plain: Record<number, string | undefined> = { [DESCRIPTION]: title, [ARTIST]: author };
@@ -175,33 +208,33 @@ export const withoutOutdated = (block: ExifBlock, details: DownloadDetails): Uin
     const value = entry && entryBytes(block, entry);
     return Boolean(value && (tag in windows && cleanText(windows[tag]) === utf16Text(value) || tag in plain && cleanText(plain[tag]) === undeclaredText(value)));
   };
-  const compact = (start: number, entries: Map<number, ExifEntry>, keepIn: Keep, next: number) => {
-    const { rows } = oldRows(block, start, entries, keepIn), size = view.getUint16(start, block.littleEndian);
+  const starts = [mainStart(block), ...[[EXIF, block.exif], [GPS, block.gps]].flatMap(([tag, entries]) => entries ? [entryNumber(block, block.main.get(tag as number))!] : [])];
+  const main = oldRows(block, starts[0], block.main, (tag, entry) => keep.main(tag, entry) || isRight(tag, entry)), exif = block.exif && oldRows(block, starts[1], block.exif, keep.exif);
+  const used = [...starts.map(start => directorySpan(block, start)), ...main.used, ...exif?.used ?? [], ...valueSpans(block, block.gps), ...secondDirectory(block).spans];
+  const bytes = withoutValues(block, [...main.gone, ...exif?.gone ?? []], used), view = viewOf(bytes);
+  const compact = (start: number, rows: Row[], next: number) => {
+    const size = view.getUint16(start, block.littleEndian);
     if (rows.length === size) return;
     bytes.fill(0, start, Math.min(bytes.length, start + 2 + size * 12 + 4));
     view.setUint16(start, rows.length, block.littleEndian);
     rows.forEach((entry, index) => { if ('old' in entry) bytes.set(entry.old, start + 2 + index * 12); });
     view.setUint32(start + 2 + rows.length * 12, next, block.littleEndian);
   };
-  compact(mainStart(block), block.main, (tag, entry) => keep.main(tag, entry) || isRight(tag, entry), block.next);
-  if (block.exif) compact(entryNumber(block, block.main.get(EXIF))!, block.exif, keep.exif, 0);
+  compact(starts[0], main.rows, block.next);
+  if (exif) compact(starts[1], exif.rows, 0);
   return bytes;
 };
 
-const ORIENTATION = 0x0112, X_RESOLUTION = 0x011a, Y_RESOLUTION = 0x011b, COLOUR_SPACE = 0xa001, PREVIEW = 0x0201, PREVIEW_LENGTH = 0x0202, SHORT = 3, LONG = 4;
+const ORIENTATION = 0x0112, X_RESOLUTION = 0x011a, Y_RESOLUTION = 0x011b, COLOUR_SPACE = 0xa001, SHORT = 3, LONG = 4;
 /** What describes the pixels of the old picture, beside its size: colours (also the part that names Adobe RGB), further pictures, the place of the subject. */
 const OLD_COLOURS = [0x012d, 0x013e, 0x013f, 0x0211, 0x0214, 0x8773], OLD_PIXELS = { main: [...OLD_COLOURS, 0x014a], exif: [0x9214, 0xa005, 0xa214, 0xa500] };
 
 /** Takes out the bytes of the preview in the second directory, unless they are also something else. Shortens the block when they are its end. */
 const withoutPreview = (block: ExifBlock): Uint8Array => {
-  const { littleEndian, main, exif, gps } = block, bytes = new Uint8Array(block.bytes), preview = block.next ? readDirectory(bytes, littleEndian, block.next)?.entries : undefined;
-  const from = entryNumber(block, preview?.get(PREVIEW)) ?? 0, to = from + (entryNumber(block, preview?.get(PREVIEW_LENGTH)) ?? 0);
+  const { main, exif, gps } = block, bytes = new Uint8Array(block.bytes), [from, to] = secondDirectory(block).preview;
   if (from < 8 || to > bytes.length || bytes[from] !== 0xff || bytes[from + 1] !== 0xd8) return bytes;
   const directories = [mainStart(block), entryNumber(block, main.get(EXIF)), entryNumber(block, main.get(GPS))].filter(start => start !== undefined && start + 2 <= bytes.length) as number[];
-  const used = [
-    ...directories.map(start => [start, start + 2 + viewOf(bytes).getUint16(start, littleEndian) * 12 + 4]),
-    ...[main, exif, gps].flatMap(entries => [...entries?.values() ?? []]).map(entry => [entry.offset, entry.offset + entryBytes(block, entry).length]),
-  ];
+  const used = [...directories.map(start => directorySpan(block, start)), ...[main, exif, gps].flatMap(entries => valueSpans(block, entries))];
   if (used.some(([start, end]) => start < to && end > from)) return bytes;
   bytes.fill(0, from, to);
   return used.every(([, end]) => end <= from) && bytes.subarray(to).every(byte => !byte) ? bytes.subarray(0, from) : bytes;

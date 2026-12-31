@@ -24,7 +24,7 @@ for (const [description, title] of [
   ['Dňa 5. Marec ešte trval. Eva spí.', 'Dňa 5. Marec ešte trval.'], ['Pri kostole sv. Jána vo Vzorove. Eva spí.', 'Pri kostole sv. Jána vo Vzorove.'], ['E. Vzorová a J. Vzor. Svadba.', 'E. Vzorová a J. Vzor.'],
   ['Eva spí… Ján nie.', 'Eva spí…'], ['„Kde si?“ Eva volá.', '„Kde si?“'], ['na 3.5 metra a potom', 'na 3.5 metra a potom'],
 ]) test(`the title is the first sentence: ${JSON.stringify(description)}`, () => {
-  expect(made({ description, file: { title: 'Zo súboru' } })).toMatchObject({ title, comment: description.trim() });
+  expect(made({ description, file: { title: 'Zo súboru' } })).toMatchObject({ title, comment: `${description.trim()}\nDátum: neznámy` });
 });
 
 test('without a description the title is the file\'s, unless a camera wrote it', () => {
@@ -48,17 +48,39 @@ for (const [what, comment, fields, kept] of [
   expect(made({ description: 'Na dvore.', dateOfPhoto: '1989', file: { comment }, ...fields }).comment.includes('Pôvodný komentár: ')).toBe(kept);
 });
 
+for (const [what, fields] of [
+  ['a year in the description', { description: 'Babka spomínala na vojnu v roku 1944. Fotené neskôr.' }],
+  ['a date that is only suggested', { description: 'Stretnutie rodákov, založené 1921', dateOfPhoto: '1950', aiMetadata: { dateOfPhoto: suggestion('1950') } }],
+  ['a line in the description like the app\'s own', { description: 'Opis.\nDátum: 1911' }], ['only such a line', { description: 'Dátum: 1911' }], ['another such line', { description: 'Na rube: 1911' }],
+  ['text on the back', { file: { back: 'Pre babku, 1950' } }], ['a comment of the file', { description: 'Na dvore.', file: { comment: 'V roku 1944' } }],
+]) test(`a photo without a confirmed date says so, and an upload takes no other year for it: ${what}`, () => {
+  const { comment, ...first } = made(fields), uploaded = { title: first.title, comment, keywords: first.keywords }, said = suggestionsFromFile(uploaded);
+  expect(comment.split('\n').filter(line => line === 'Dátum: neznámy')).toHaveLength(1);
+  expect(JSON.stringify({ ...first, comment, imported: undefined })).not.toMatch(/1950(?<!babku, 1950)/);
+  expect(said.dateOfPhoto).toBe('');
+  expect(said.unconfirmed).toBeUndefined();
+  // Uploaded and downloaded once more, with the description confirmed.
+  const { description } = photoWith(fields), again = made({ description, file: { ...uploaded, back: fields.file?.back } }).comment;
+  expect(again).toBe(comment);
+});
+
+test('the line for no date is only written beside another text, and never beside a date', () => {
+  expect(made({ dateOfPhoto: '1950', aiMetadata: { dateOfPhoto: suggestion('1950') } })).toStrictEqual({ keywords: [APP], people: [], faces: [], enhanced: false });
+  expect(made({ description: 'Na dvore.', file: { back: 'Pre babku', comment: 'Eva' } }).comment).toBe('Na dvore.\nDátum: neznámy\nNa rube: Pre babku\nPôvodný komentár: Eva');
+  expect(made({ description: 'Na dvore.', dateOfPhoto: '1950', unconfirmed: { date: true } }).comment).toBe('Na dvore.\nDátum: 1950 (?)');
+});
+
 test('a comment of an earlier download does not nest', () => {
   const again = (comment, keywords = ['Family Time Box foto: p0'], more = {}) => made({ description: 'Nové.', file: { comment, keywords, ...more } }).comment;
-  expect(again('Staré.\nDátum: 1989\nPôvodný komentár: Eva\ns kravou')).toBe('Nové.\nPôvodný komentár: Eva\ns kravou');
-  expect(again('Staré.\r\nKomentár (doplnil Claude): Eva')).toBe('Nové.\nKomentár (doplnil Claude): Eva');
-  expect(again('Staré.\nDátum: 1989')).toBe('Nové.');
-  expect(again('Staré.\nNa rube: Pre babku')).toBe('Nové.');
+  expect(again('Staré.\nDátum: 1989\nPôvodný komentár: Eva\ns kravou')).toBe('Nové.\nDátum: neznámy\nPôvodný komentár: Eva\ns kravou');
+  expect(again('Staré.\r\nKomentár (doplnil Claude): Eva')).toBe('Nové.\nDátum: neznámy\nKomentár (doplnil Claude): Eva');
+  expect(again('Staré.\nDátum: 1989')).toBe('Nové.\nDátum: neznámy');
+  expect(again('Staré.\nNa rube: Pre babku')).toBe('Nové.\nDátum: neznámy');
   // The scan agent wrote the keyword into many scans, too: without a label of the app the comment is the file's own.
-  expect(again('Eva s kravou')).toBe('Nové.\nPôvodný komentár: Eva s kravou');
-  expect(again('Eva, Dátum: 1989')).toBe('Nové.\nPôvodný komentár: Eva, Dátum: 1989');
+  expect(again('Eva s kravou')).toBe('Nové.\nDátum: neznámy\nPôvodný komentár: Eva s kravou');
+  expect(again('Eva, Dátum: 1989')).toBe('Nové.\nDátum: neznámy\nPôvodný komentár: Eva, Dátum: 1989');
   // Claude's mark is gone from every file that the app has written.
-  expect(again('Eva', undefined, { byClaude: true })).toBe('Nové.\nKomentár (doplnil Claude): Eva');
+  expect(again('Eva', undefined, { byClaude: true })).toBe('Nové.\nDátum: neznámy\nKomentár (doplnil Claude): Eva');
 });
 
 test('keywords in their order and form', () => {
@@ -139,11 +161,25 @@ test('who was taken off the photo leaves no trace for a later suggestion', () =>
   expect(removePhotoPerson(both, 'id:ivan2', directory.index)).toMatchObject({ personIds: ['ivan1'], taggedAt: { 'name:ivan vzor': 5 } });
 });
 
-test('a name beside a suggested face stays when nothing tells who put it there', () => {
+test('a name that only suggestions brought is not confirmed when the first of them is dismissed', () => {
+  const both = photoWith({ people: ['Ivan Vzor', 'Eva Vzorová'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2'), { ...guess('c', 'eva'), name: 'Eva Vzorová' }] }), peopleOf = photo => downloadDetails(photo, directory, 'original').people;
+  expect(peopleOf(both)).toEqual(['Eva Vzorová']);
+  const one = removePhotoFaceTag(both, 'a', directory.index);
+  expect(one.faceTags).toEqual([{ ...both.faceTags[1], aiAddedPerson: true }, both.faceTags[2]]);
+  expect(peopleOf(one)).toEqual(['Eva Vzorová']);
+  expect(removePhotoFaceTag(one, 'b', directory.index)).toMatchObject({ people: ['Eva Vzorová'], faceTags: [both.faceTags[2]] });
+  // The same person, suggested for two faces.
+  expect(removePhotoFaceTag(photoWith({ people: ['Eva Vzorová'], faceTags: [{ ...guess('a', 'eva', { aiAddedPerson: true }), name: 'Eva Vzorová' }, { ...guess('b', 'eva'), name: 'Eva Vzorová' }] }), 'a', directory.index).faceTags[0].aiAddedPerson).toBe(true);
+});
+
+test('a dismissed suggestion hands nothing on when somebody entered the name, or when it did not bring it', () => {
   const both = photoWith({ people: ['Ivan Vzor'], faceTags: [guess('a', 'ivan1', { aiAddedPerson: true }), guess('b', 'ivan2')] });
-  expect(downloadDetails(both, directory, 'original').people).toEqual([]);
-  // The same data as of a photo on which the family wrote the name before taggedAt existed.
-  expect(downloadDetails(removePhotoFaceTag(both, 'a', directory.index), directory, 'original').people).toEqual(['Ivan Vzor']);
+  const entered = removePhotoFaceTag(addPhotoPerson(both, { name: 'Ivan Vzor' }, 5), 'a', directory.index);
+  expect(entered.faceTags).toEqual([both.faceTags[1]]);
+  expect(downloadDetails(entered, directory, 'original').people).toEqual(['Ivan Vzor']);
+  expect(removePhotoFaceTag(both, 'b', directory.index).faceTags).toEqual([both.faceTags[0]]);
+  const confirmed = { id: 'b', name: 'Ivan Vzor', personId: 'ivan2', x: 10, y: 10 };
+  expect(removePhotoFaceTag(photoWith({ ...both, faceTags: [both.faceTags[0], confirmed] }), 'a', directory.index).faceTags).toEqual([confirmed]);
 });
 
 test('the date taken is a whole day, with the time of the camera on the same day', () => {
@@ -223,7 +259,8 @@ test('the line with the date counts only in a file from the app', () => {
   const comment = 'Dom z roku 1901.\nDátum: 1989';
   expect(suggestionsFromFile({ comment }).dateOfPhoto).toBe('');
   expect(suggestionsFromFile({ comment: comment.replace('\n', '\r\n'), keywords: [APP] })).toMatchObject({ dateOfPhoto: '1989', description: 'Dom z roku 1901.' });
-  expect(suggestionsFromFile({ comment: 'Dátum: neznámy\nNa dvore 1975', keywords: [APP] }).dateOfPhoto).toBe('1975');
+  expect(suggestionsFromFile({ comment: 'Dátum: neurčený\nNa dvore 1975', keywords: [APP] }).dateOfPhoto).toBe('1975');
+  expect(suggestionsFromFile({ comment: 'Na dvore 1975\r\nDátum: neznámy\r\nNa rube: 1980', keywords: [APP] })).toMatchObject({ dateOfPhoto: '', description: 'Na dvore 1975' });
 });
 
 const again = (fields, more = {}) => { const { title, comment, keywords } = made(fields); return suggestionsFromFile({ title, comment, keywords, ...more }); };

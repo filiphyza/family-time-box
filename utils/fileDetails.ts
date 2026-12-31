@@ -89,6 +89,8 @@ export const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)
 
 /** How the lines start that a download adds to the comment (downloadDetails.ts). */
 export const DATE_LABEL = 'Dátum:', BACK_LABEL = 'Na rube:', ORIGINAL_LABEL = 'Pôvodný komentár:', CLAUDES_LABEL = 'Komentár (doplnil Claude):';
+/** Instead of a date, so that nobody takes a year in the other texts for it. */
+export const NO_DATE = 'neznámy';
 const labelled = /^(?:Dátum|Na rube|Pôvodný komentár|Komentár \(doplnil Claude\)):/m;
 /** A text for such a comment: a space goes before its further lines that look like the app's own, so that they are not taken for them. */
 export const withoutLabels = (text: string) => text.split('\n').map((line, at) => at && labelled.test(line) ? ` ${line}` : line).join('\n');
@@ -98,8 +100,8 @@ export const composedByApp = ({ comment = '', keywords, byClaude }: FileDetails)
 const downloadedTexts = (details: FileDetails): { description: string; date?: ReturnType<typeof parseCommentDate> } | undefined => {
   if (!composedByApp(details)) return undefined;
   const lines = details.comment!.split(/\r?\n/), isDate = (line: string) => line.startsWith(DATE_LABEL), first = lines.findIndex(line => labelled.test(line)), other = lines.findIndex(line => labelled.test(line) && !isDate(line));
-  const line = lines.slice(0, other < 0 ? undefined : other).filter(isDate).at(-1) ?? lines.find(isDate), date = line && parseCommentDate(line.slice(DATE_LABEL.length)) || undefined;
-  if (line && date?.rest !== '') return undefined; // the app writes nothing else there
+  const line = lines.slice(0, other < 0 ? undefined : other).filter(isDate).at(-1) ?? lines.find(isDate), said = line?.slice(DATE_LABEL.length).trim(), date = said && said !== NO_DATE && parseCommentDate(said) || undefined;
+  if (line && said !== NO_DATE && date?.rest !== '') return undefined; // the app writes nothing else there
   return { description: lines.slice(0, first).join('\n').trim(), date };
 };
 

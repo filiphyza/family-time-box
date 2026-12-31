@@ -1,5 +1,5 @@
 import type { DownloadDetails } from './downloadDetails';
-import { cleanText, isClaudesMark } from './writeExif';
+import { cleanText, isClaudesMark, type Written } from './writeExif';
 
 /** The stored picture, before its EXIF orientation is applied. */
 export interface StoredPixels { width: number; height: number; orientation: number }
@@ -132,10 +132,10 @@ const partsThat = (packet: Packet, goes: (part: Part) => boolean) => description
 });
 
 /** The properties that are replaced or contradict the app; a whole description when nothing else is in it. */
-const oldParts = (packet: Packet, details: DownloadDetails, alsoGoes: (part: Part) => boolean) => {
+const oldParts = (packet: Packet, details: Written, alsoGoes: (part: Part) => boolean) => {
   const replaced = new Set(REPLACED.map(fullName)), created = createdAt(details), programs = ['xmp:CreatorTool', 'tiff:Software'].map(fullName), cameraDate = fullName('exif:DateTimeOriginal');
   const goes = (part: Part) => replaced.has(part.name) || alsoGoes(part)
-    || programs.includes(part.name) && isClaudesMark(textOf(part))
+    || !details.keepsMark && programs.includes(part.name) && isClaudesMark(textOf(part))
     || part.name === cameraDate && Boolean(created) && !textOf(part).startsWith(created!.slice(0, 10));
   return partsThat(packet, goes);
 };
@@ -171,7 +171,7 @@ const propertiesOf = (details: DownloadDetails, pixels?: StoredPixels) => [
  * The packet with these details in a description of its own; everything the app does not manage stays as it is written.
  * A damaged packet is replaced. The areas of faces need the size of the picture.
  */
-export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels?: StoredPixels): string => {
+export const mergeXmp = (packet: string | null, details: Written, pixels?: StoredPixels): string => {
   const old = (packet && read(packet)) || read(FRESH)!;
   const replaced = new Set([
     ...cleanText(details.author) ? ['dc:creator', 'tiff:Artist'] : [],
@@ -189,7 +189,7 @@ export const mergeXmp = (packet: string | null, details: DownloadDetails, pixels
 };
 
 /** For a packet that gets no new texts: only what contradicts the details goes. null: it is damaged, or nothing is left. */
-export const withoutOldXmp = (packet: string, details: DownloadDetails): string | null => {
+export const withoutOldXmp = (packet: string, details: Written): string | null => {
   const old = read(packet);
   if (!old) return null;
   const created = createdAt(details), letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, ''), author = letters(escaped(details.author ?? ''));

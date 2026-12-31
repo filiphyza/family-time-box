@@ -3,7 +3,7 @@ import { crc32 } from 'node:zlib';
 import { ascii, iptc, IPTC_UTF8, jpeg, loadSource, long, png, rational, raw, short, tiff, webp, windowsText, xmp, xmpList } from './metadata-files.mjs';
 
 const { carryMetadata, writeMetadata } = await loadSource('utils/writeMetadata.ts');
-const { appendExif } = await loadSource('utils/writeExif.ts');
+const { appendExif, withoutOutdated } = await loadSource('utils/writeExif.ts');
 const { mergeXmp } = await loadSource('utils/writeXmp.ts');
 const { readFileMetadata } = await loadSource('utils/fileMetadata.ts');
 const { readExif, entryBytes, entryNumber, undeclaredText } = await loadSource('utils/exif.ts');
@@ -56,14 +56,32 @@ for (const [name, make] of Object.entries(FORMATS)) {
   });
 }
 
+for (const [name, make] of Object.entries(FORMATS)) test(`${name}: Claude's mark stays only with a comment that is the picture's own`, () => {
+  const mark = 'Skener; metadata by Claude', texts = { 0x9c9b: windowsText('Názov'), 0x9c9c: windowsText('Dve osoby pred domom') }, uploaded = (file, given) => toFileDetails(readFileMetadata(written(file, given)), 'a.jpg');
+  for (const file of [make({ exif: tiff({ main: { ...texts, 0x0131: ascii(mark) } }) }), make({ exif: tiff({ main: texts }), xmp: xmp(`<xmp:CreatorTool>${mark}</xmp:CreatorTool>`) })]) {
+    expect(uploaded(file, none)).toMatchObject({ comment: 'Dve osoby pred domom', byClaude: true });
+    expect(uploaded(written(file, none), none).byClaude).toBe(true);
+    for (const given of [{ ...none, comment: 'Na dvore.' }, { ...none, title: 'Na dvore.' }, { ...none, imported: { title: 'Názov' } }]) expect(uploaded(file, given).byClaude).toBeUndefined();
+  }
+});
+
+for (const [name, make] of Object.entries(FORMATS)) test(`${name}: without imported texts in the details, the picture's other keywords go along`, () => {
+  const old = ['rodina', 'Miesto: Staré', 'Osoba: Iný', 'dátum odhadnutý', 'Séria: Stará', 'Formát: 10x15 cm', 'pôvodný sken: img1', 'Family Time Box foto: p0', 'LETO'];
+  const file = written(make({ exif: tiff({ main: { 0x9c9e: windowsText(old.join(';')) } }) }), { ...none, keywords: ['Miesto: Vzorov', APP, 'leto'] });
+  expect(readFileMetadata(file).keywords).toEqual(['Miesto: Vzorov', APP, 'leto', 'rodina']);
+  expect(importedIn(file)[2]).toEqual(old);
+  expect(written(file, { ...none, keywords: ['Miesto: Vzorov', APP, 'leto'] }).equals(file)).toBe(true);
+  expect(readFileMetadata(written(make({ exif: tiff({ main: { 0x9c9e: windowsText('rodina') } }) }), { ...none, imported: { keywords: ['voz'] } })).keywords).toEqual([APP]);
+});
+
 const importedIn = file => { const read = readXmp(file.toString('utf8').match(/<\?xpacket begin.*<\?xpacket end="w"\?>/s)[0]); return ['Title', 'Comment', 'Keywords'].map(name => read.get(`ftb:Imported${name}`)); };
 for (const [name, make] of Object.entries(FORMATS)) test(`${name}: without imported texts in the details, those of the picture are kept`, () => {
   const old = { exif: tiff({ main: { 0x9c9b: windowsText('Starý názov'), 0x9c9c: windowsText('Starý & popis') } }), xmp: xmp(xmpList('dc:subject', 'Bag', 'Osoba: Iný', 'voz')) }, kept = [['Starý názov'], ['Starý & popis'], ['Osoba: Iný', 'voz']];
   const { imported, ...older } = details;
-  // The app's texts win, its own are used where the app has none; keywords are never mixed.
+  // The app's texts win, its own are used where the app has none; so are its plain keywords, but no place and no person.
   const both = written(make(old), older), bare = written(make(old), none);
-  expect(readFileMetadata(both)).toMatchObject({ title: details.title, comment: details.comment, keywords: details.keywords });
-  expect(readFileMetadata(bare)).toMatchObject({ title: 'Starý názov', comment: 'Starý & popis', keywords: [APP] });
+  expect(readFileMetadata(both)).toMatchObject({ title: details.title, comment: details.comment, keywords: [...details.keywords, 'voz'] });
+  expect(readFileMetadata(bare)).toMatchObject({ title: 'Starý názov', comment: 'Starý & popis', keywords: [APP, 'voz'] });
   for (const file of [both, bare]) expect(importedIn(file)).toEqual(kept);
   // Again, also with other texts of the app: the first import stays, and nothing doubles.
   expect(written(both, older).equals(both)).toBe(true);
@@ -83,12 +101,17 @@ for (const [name, make] of Object.entries(FORMATS)) test(`${name}: without impor
 
 for (const little of [true, false]) test(`${little ? 'little' : 'big'} endian: camera, position, preview and maker's block keep their bytes and places`, () => {
   const maker = Buffer.from('VYMYSLENÝ výrobca\0\x10\x20\x30', 'latin1');
-  const old = tiff({ little, main: { 0x010f: ascii('Iný výrobca'), 0x0110: ascii('Model X1'), 0x0112: short(6), 0x9c9b: windowsText('Starý') }, exif: { 0x829a: rational([1, 60]), 0x927c: raw(maker), 0x9003: ascii('2020:01:01 10:00:00'), 0x9291: ascii('123456') },
-    gps: { 0: raw([2, 2, 0, 0], 1), 1: ascii('N'), 2: rational([48, 1], [30, 1], [0, 1]), 3: ascii('E'), 4: rational([17, 1], [0, 1], [0, 1]) }, next: 40 });
+  const make = next => tiff({ little, main: { 0x010f: ascii('Iný výrobca'), 0x0110: ascii('Model X1'), 0x0112: short(6), 0x9c9b: windowsText('Starý') }, exif: { 0x829a: rational([1, 60]), 0x927c: raw(maker), 0x9003: ascii('2020:01:01 10:00:00'), 0x9291: ascii('123456') },
+    gps: { 0: raw([2, 2, 0, 0], 1), 1: ascii('N'), 2: rational([48, 1], [30, 1], [0, 1]), 3: ascii('E'), 4: rational([17, 1], [0, 1], [0, 1]) }, next });
+  const next = make(0).length, old = Buffer.concat([make(next), Buffer.alloc(6)]); // an empty second directory
   const before = readExif(old), bytes = appendExif(before, details, Infinity), after = readExif(bytes);
-  expect(Buffer.from(bytes.subarray(8, old.length)).equals(old.subarray(8))).toBe(true);
+  // Only the values that went are empty now.
+  const rest = Buffer.from(old);
+  for (const entry of [before.main.get(0x9c9b), before.exif.get(0x9003), before.exif.get(0x9291)]) rest.fill(0, entry.offset, entry.offset + entryBytes(before, entry).length);
+  for (const tag of [0x8769, 0x8825]) rest.fill(0, before.main.get(tag).offset, before.main.get(tag).offset + 4); // nobody reads the old directory any more
+  expect(Buffer.from(bytes.subarray(8, old.length)).equals(rest.subarray(8))).toBe(true);
   expect(after.littleEndian).toBe(little);
-  expect(after.next).toBe(40);
+  expect(after.next).toBe(next);
   expect(after.exif.get(0x927c)).toEqual(before.exif.get(0x927c));
   expect(after.exif.get(0x829a)).toEqual(before.exif.get(0x829a));
   expect(after.gps).toEqual(before.gps);
@@ -167,6 +190,53 @@ test('camera data that goes on in the next segment is not torn apart', () => {
   const { found } = segments(written(jpegWith(segment(0xe1, 'Exif\0\0', block), more)));
   expect(found.slice(0, 2).map(({ body }) => body.length)).toEqual([block.length + 6, 18]);
   expect(xmpOf(written(jpegWith(segment(0xe1, 'Exif\0\0', block), more)))).toContain('Vzorov?');
+});
+
+const says = (file, text) => [Buffer.from(text), Buffer.from(text, 'utf16le')].some(bytes => Buffer.from(file).includes(bytes));
+const REMOVED = { 0x9c9e: windowsText('Osoba: Peter Odstránený'), 0x010e: ascii('Peter Odstránený'), 0x9c9b: windowsText('Ó') }, removedNote = { 0x9286: raw(Buffer.from('ASCII\0\0\0Peter Odstránený')) };
+for (const [name, make] of Object.entries(FORMATS)) test(`${name}: a removed name is not in the bytes any more`, () => {
+  const old = tiff({ main: { 0x010f: ascii('Vymyslená'), ...REMOVED }, exif: { 0x829a: rational([1, 60]), ...removedNote } }), given = { ...none, imported: { title: 'Názov' } };
+  const file = written(make({ exif: old }), given);
+  expect(says(file, 'Peter')).toBe(false);
+  expect(says(file, 'Vymyslená')).toBe(true);
+  expect(written(file, given).equals(file)).toBe(true);
+});
+
+test('a removed name is not in the bytes of a second block, or of one without room for new texts', () => {
+  const block = (maker, more = {}) => tiff({ main: { 0x010f: ascii('Vymyslená'), ...REMOVED, ...more }, exif: { 0x829a: rational([1, 60]), 0x927c: raw(Buffer.alloc(maker, 7)), ...removedNote } });
+  const given = { ...none, comment: 'Nový', imported: { title: 'Názov' } };
+  // In a block over two segments the main directory has to stand at the start.
+  const mainFirst = old => {
+    const start = old.readUInt32LE(4), size = 2 + old.readUInt16LE(start) * 12 + 4, sizes = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1 }, moved = Buffer.concat([old.subarray(0, 8), old.subarray(start, start + size), old.subarray(8)]);
+    const move = at => { for (let left = moved.readUInt16LE(at), row = at + 2; left--; row += 12) if (sizes[moved.readUInt16LE(row + 2)] * moved.readUInt32LE(row + 4) > 4 || moved.readUInt16LE(row) === 0x8769) moved.writeUInt32LE(moved.readUInt32LE(row + 8) + size, row + 8); };
+    moved.fill(0, start + size, start + 2 * size); moved.writeUInt32LE(8, 4);
+    move(8); const read = readExif(moved); move(entryNumber(read, read.main.get(0x8769)));
+    return moved;
+  };
+  for (const [old, parts] of [[block(65_280), 1], [mainFirst(block(90_000)), 2]]) {
+    const file = written(jpegWith(...parts === 1 ? [segment(0xe1, 'Exif\0\0', old)] : exifSegments(old)), given), after = wholeExif(file), before = readExif(old);
+    expect(says(file, 'Peter')).toBe(false);
+    expect(after.length).toBe(old.length); // no room, so nothing moves
+    expect(Buffer.from(entryBytes(readExif(after), readExif(after).exif.get(0x927c))).equals(Buffer.alloc(before.exif.get(0x927c).count, 7))).toBe(true);
+  }
+  const second = written(jpegWith(segment(0xe1, 'Exif\0\0', tiff({ main: { 0x010f: ascii('Prvý') } })), segment(0xe1, 'Exif\0\0', block(10))), given);
+  expect(says(second, 'Peter')).toBe(false);
+  expect(says(second, 'Vymyslená')).toBe(true);
+});
+
+test('bytes of a value that goes stay where another row, or the second directory, uses them', () => {
+  const text = '1999:01:01 10:00:00', old = tiff({ main: { 0x010f: ascii('Peter Odstránený'), 0x010e: ascii('Peter Odstránený') }, exif: { 0x9003: ascii(text), 0x9004: ascii(text) } }), rows = readExif(old);
+  // Programs may write the same text once: the kept row points to the value of the one that goes.
+  const point = (start, tag, to) => { for (let at = start + 2; ; at += 12) if (old.readUInt16LE(at) === tag) return old.writeUInt32LE(to, at + 8); }, main = old.readUInt32LE(4), exif = entryNumber(rows, rows.main.get(0x8769));
+  point(main, 0x010f, rows.main.get(0x010e).offset); point(exif, 0x9004, rows.exif.get(0x9003).offset);
+  for (const limit of [Infinity, 0]) {
+    const after = readExif(limit ? appendExif(readExif(old), details, limit) : withoutOutdated(readExif(old), details));
+    expect(undeclaredText(entryBytes(after, after.main.get(0x010f)))).toBe('Peter Odstránený');
+    expect(undeclaredText(entryBytes(after, after.exif.get(0x9004)))).toBe(text);
+  }
+  const preview = tiff({ main: { 0x010e: ascii('Spoločný text') } }), start = preview.readUInt32LE(4), at = preview.length, whole = Buffer.concat([preview, preview.subarray(start, start + 18)]);
+  whole.writeUInt32LE(at, start + 14); // the second directory has the same row
+  for (const bytes of [appendExif(readExif(whole), details, Infinity), withoutOutdated(readExif(whole), details)]) expect(says(bytes, 'Spoločný text')).toBe(true);
 });
 
 /** An EXIF block as segments of at most 65,000 bytes. */
@@ -482,7 +552,7 @@ test('turned: IPTC, comments and the resolution are carried; colour profile, pic
 test('turned: a PNG keeps its texts and resolution, but no hidden EXIF of another program', () => {
   const chunk = (type, body) => { const named = Buffer.from(type + body, 'latin1'), bytes = Buffer.alloc(named.length + 8); bytes.writeUInt32BE(named.length - 4); named.copy(bytes, 4); bytes.writeUInt32BE(crc32(named), named.length + 4); return bytes; };
   const metres = Buffer.from([0, 0, 0x20, 0, 0, 0, 0x10, 0, 1]).toString('latin1'), plain = png();
-  const from = Buffer.concat([plain.subarray(0, 33), chunk('iCCP', 'a\0\0x'), chunk('pHYs', metres), chunk('tEXt', 'Title\0Zatva'), ...['exif', 'APP1', 'xmp', 'icc', 'icm', 'iptc'].map(name => chunk('tEXt', `Raw profile type ${name}\0abc`)), plain.subarray(33)]), after = carried(from, png(SIDEWAYS)), chunks = chunksOf(after);
+  const from = Buffer.concat([plain.subarray(0, 33), chunk('iCCP', 'a\0\0x'), chunk('pHYs', metres), chunk('tEXt', 'Title\0Zatva'), ...['exif', 'APP1', 'xmp', 'icc', 'icm', '8bim', 'iptc'].map(name => chunk('tEXt', `Raw profile type ${name}\0abc`)), plain.subarray(33)]), after = carried(from, png(SIDEWAYS)), chunks = chunksOf(after);
   expect(chunks.map(bytes => bytes.toString('latin1', 4, 8))).toEqual(['IHDR', 'pHYs', 'tEXt', 'tEXt', 'IDAT', 'IEND']);
   expect(chunks[3].includes('Raw profile type iptc')).toBe(true);
   expect([chunks[1].readUInt32BE(8), chunks[1].readUInt32BE(12)]).toEqual([0x1000, 0x2000]);

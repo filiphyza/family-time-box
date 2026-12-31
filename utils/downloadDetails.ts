@@ -1,6 +1,6 @@
 import type { FileDetails, Photo } from '../types';
 import { isAiMetadata } from './aiMetadata';
-import { BACK_LABEL, CLAUDES_LABEL, composedByApp, DATE_LABEL, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, ORIGINAL_LABEL, withoutLabels, withoutYears } from './fileDetails';
+import { BACK_LABEL, CLAUDES_LABEL, composedByApp, DATE_LABEL, detailsOfShownScan, isDeviceText, isUnsure, keywordParts, NO_DATE, ORIGINAL_LABEL, withoutLabels, withoutYears } from './fileDetails';
 import { formatPartialDate, isPartialDate, markUnconfirmed } from './partialDates';
 import { personNameKey } from './people';
 import { idKey, isUnconfirmedPerson, nameKey, resolveFaceTag, type PeopleDirectory, type PeopleIndex, type PhotoPerson } from './personDirectory';
@@ -82,10 +82,9 @@ export const downloadDetails = (photo: Photo, directory: PeopleDirectory, shown:
     const sameDate = said && date.startsWith(said.date) && (said.unsure || parts.estimated) === unsureDate;
     return saysAlready(held, text) || Boolean(sameDate && saysAlready(held, said.rest));
   };
-  const comment = [
-    withoutLabels(description), date && `${DATE_LABEL} ${markUnconfirmed(formatPartialDate(date, 'sk'), unsureDate)}`, back && `${BACK_LABEL} ${withoutLabels(back)}`,
-    original && !isKnown(originalText) && `${original.label} ${withoutLabels(originalText)}`,
-  ].filter(Boolean).join('\n');
+  const others = [back && `${BACK_LABEL} ${withoutLabels(back)}`, original && !isKnown(originalText) && `${original.label} ${withoutLabels(originalText)}`].filter(Boolean);
+  const saidDate = date ? markUnconfirmed(formatPartialDate(date, 'sk'), unsureDate) : description || others.length ? NO_DATE : '';
+  const comment = [withoutLabels(description), saidDate && `${DATE_LABEL} ${saidDate}`, ...others].filter(Boolean).join('\n');
 
   const series = photo.series?.name ?? (photo.notInSeries?.length ? undefined : parts.series), { printSize, originalScan } = file;
   const keywords = [
