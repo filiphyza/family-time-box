@@ -546,6 +546,81 @@ describe('many photos at once, details and Claude\'s own notes', () => {
     expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { back: 'Eva' } } }); // not signed: not written by this call
   });
 
+  describe('an id of a photo that was joined into another', () => {
+    const LINE = 'old was joined into p3', own = 'Poznámka (Claude, 22. 12. 2026):\nDvor';
+    beforeEach(() => {
+      firestore.put('photos/p3', { ...structuredClone(rawPhotos[2]), mergedIds: ['old', 'older'], location: 'Vzorov', people: ['Ján Vzor'] });
+      firestore.put('photoNotes/p3', { notes: own });
+    });
+    const stored = () => firestore.get('photos/p3')!;
+
+    it.each<[string, Record<string, unknown>, () => void]>([
+      ['get_photo', {}, () => {}],
+      ['suggest_photo_details', { date: '1975' }, () => expect(stored().dateOfPhoto).toBe('1975')],
+      ['add_photo_notes', { text: 'Záhrada' }, () => expect(firestore.get('photoNotes/p3')!.notes).toContain('Záhrada')],
+      ['mark_photo_unconfirmed', { location: true }, () => expect(stored().unconfirmed).toEqual({ location: true })],
+      ['edit_photo_note', { paragraph: own, remove: true }, () => expect(firestore.get('photoNotes/p3')!.notes).toBe('')],
+      ['update_file_details', { back: 'Ján Vzor' }, () => expect(firestore.get('photoFiles/p3')!.scans).toEqual({ 'p3-legacy-v1': { back: 'Ján Vzor' } })],
+      ['suggest_face_name', { person: 'Ján Vzor', x: 50, y: 50 }, () => expect(stored().faceTags).toHaveLength(1)],
+    ])('%s takes it for that photo and says so', async (name, args, check) => {
+      const { data, text } = await call(name, { photoId: 'old', ...args });
+      expect(data, text).toMatchObject({ [name === 'get_photo' ? 'id' : 'photoId']: 'p3', joined: [LINE] });
+      check();
+      expect((await call(name, { photoId: 'nope', ...args })).text).toBe('No photo with id "nope".');
+      expect(firestore.get('photos/old')).toBeUndefined();
+      if (name === 'suggest_face_name') { // and back
+        expect((await call('withdraw_suggestion', { photoId: 'older', faceTagId: data.faceTagId })).data).toMatchObject({ withdrawn: true, photoId: 'p3', joined: ['older was joined into p3'] });
+        expect(stored().faceTags).toEqual([]);
+      }
+    });
+
+    it('says it in a refusal, too, and says nothing about an id that is there', async () => {
+      expect((await call('suggest_photo_details', { photoId: 'old', location: 'Nitra' })).text).toMatch(/already has a place.*\(old was joined into p3/s);
+      expect((await call('mark_photo_unconfirmed', { photoId: 'old', date: true })).text).toMatch(/no date to mark.*\(old was joined into p3/s);
+      expect((await call('get_photo', { photoId: 'p3' })).data).not.toHaveProperty('joined');
+      // Joining them was not finished: both are there, and each is itself.
+      firestore.put('photos/old', { ...structuredClone(rawPhotos[2]), id: 'old' });
+      await call('add_photo_notes', { photoId: 'old', text: 'Lúka' });
+      expect(firestore.get('photoNotes/old')!.notes).toContain('Lúka');
+    });
+
+    it('costs reading the archive only when the photo is not there', async () => {
+      const lists = () => firestore.requests.filter(({ url }) => /\/documents\/photos\?/.test(url)).length;
+      await call('add_photo_notes', { photoId: 'p3', text: 'Lúka' });
+      expect(lists()).toBe(0);
+    });
+
+    it('in a list counts once with the photo itself', async () => {
+      const { data } = await call('set_needs_rescan', { photoIds: ['old', 'p1', 'p3', 'older', 'nope'], needsRescan: true });
+      expect(data).toMatchObject({ joined: [LINE, 'older was joined into p3'], results: [{ photoId: 'p3', done: true }, { photoId: 'p1', done: true }, { photoId: 'nope', done: false }] });
+      expect(data.results).toHaveLength(3);
+      const many = await call('suggest_photo_details', { photos: [{ photoId: 'old', date: '1975' }, { photoId: 'p3', date: '1975' }] });
+      expect(many.data).toMatchObject({ joined: [LINE], results: [{ photoId: 'p3', done: true, suggested: ['date'] }] });
+      expect((await call('suggest_photo_details', { photos: [{ photoId: 'old', date: '1975' }, { photoId: 'p3', date: '1976' }] })).text).toMatch(/More than once in this call: p3.*old was joined into p3/s);
+    });
+
+    it('is evidence as the photo that is there, and none for that photo itself', async () => {
+      const evidence = { date: '1975', basedOnPhotoIds: ['old', 'p3'] };
+      firestore.put('photos/p5', { ...structuredClone(rawPhotos[2]), id: 'p5' });
+      firestore.put('photos/p6', { ...structuredClone(rawPhotos[2]), id: 'p6' });
+      expect((await call('suggest_photo_details', { photoId: 'p5', ...evidence })).data.joined).toEqual([LINE]);
+      expect((await call('suggest_photo_details', { photos: [{ photoId: 'p6', ...evidence }] })).data.joined).toEqual([LINE]);
+      for (const id of ['p5', 'p6']) expect((firestore.get(`photos/${id}`) as any).aiMetadata.dateOfPhoto.sourcePhotoIds).toEqual(['p3']);
+      expect((await call('suggest_photo_details', { photoId: 'p3', ...evidence })).text).toContain('must be other photos');
+      expect((await call('suggest_photo_details', { photoId: 'p5', date: '1976', basedOnPhotoIds: ['nope'] })).text).toContain('nope');
+      const { data } = await call('suggest_person_details', { person: 'anna', birthDate: '1935', basedOnPhotoIds: ['old', 'p3'] });
+      expect(data.joined).toEqual([LINE]);
+      expect(firestore.get('archive/treeSuggestions')!.suggestions[0].sourcePhotoIds).toEqual(['p3']);
+      expect((await call('suggest_person_details', { person: 'eva', birthDate: '1935', basedOnPhotoIds: ['old', 'nope'] })).text).toMatch(/Unknown basedOnPhotoIds: nope.*old was joined into p3/s);
+    });
+
+    it('is looked at as the photo that is there, once', async () => {
+      const texts = ((await client.callTool({ name: 'view_photo', arguments: { photoIds: ['old', 'p3', 'older', 'nope'], version: 'thumbnail' } })) as any).content.map(({ text }: any) => text);
+      expect(texts).toEqual([LINE, 'older was joined into p3', expect.stringMatching(/^p3 /), 'nope: no such photo.']);
+      expect(((await client.callTool({ name: 'view_photo', arguments: { photoIds: ['old', 'p3', 'older'], version: 'original' } })) as any).isError).toBeFalsy();
+    });
+  });
+
   it('refuses to change the file\'s own texts, also together with others', async () => {
     const refused = await call('update_file_details', { photoId: 'p1', back: 'x', comment: 'y' }).catch(error => ({ isError: true, text: String(error) }));
     expect(refused.isError).toBe(true);

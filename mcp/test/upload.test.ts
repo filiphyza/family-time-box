@@ -236,7 +236,7 @@ describe('upload_photos tool', () => {
       docs.set('photos/kept', { ...docs.get('photos/old'), id: 'kept', mergedIds: ['gone'] });
       const { data } = await call({ paths: [file], rescanOf: 'gone' });
       expect(docs.get(`photos/${data.results[0].photoId}`)).toMatchObject({ rescanOf: 'kept' });
-      expect(data).toMatchObject({ rescanOf: 'kept', note: expect.stringContaining('"gone" was joined into "kept"') });
+      expect(data).toMatchObject({ rescanOf: 'kept', joined: ['gone was joined into kept'], note: expect.stringContaining('Duplicates') });
     });
 
     it('is refused for an unknown photo, more files or a missing one, before anything is stored', async () => {

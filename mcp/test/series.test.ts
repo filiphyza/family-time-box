@@ -481,6 +481,29 @@ describe('when the time of a call is over', () => {
   });
 });
 
+describe('a photo that was joined into another', () => {
+  const joinInto = (kept: string, ...old: string[]) => { stored.get(kept)!.mergedIds = old; };
+
+  it('is that one for every tool of series, counts once, and is named', async () => {
+    joinInto('x', 'x1', 'x2'); joinInto('a', 'a1'); joinInto('w', 'w1');
+    const made = await call('create_series', { name: 'Vianoce', photoIds: ['x1', 'x', 'y'], coverPhotoId: 'x2' });
+    expect(made).toMatchObject({ series: { photos: 2 }, joined: ['x1 was joined into x', 'x2 was joined into x'], results: [{ photoId: 'x', done: true }, { photoId: 'y', done: true }] });
+    expect(seriesOf('x')!.cover).toBe(true);
+    const changed = await call('update_series', { series: 's1', addPhotoIds: ['w1'], removePhotoIds: ['a1', 'a'], coverPhotoId: 'w1', move: true });
+    expect(changed).toMatchObject({ joined: ['w1 was joined into w', 'a1 was joined into a'], results: expect.arrayContaining([{ photoId: 'w', done: true }, { photoId: 'a', done: true }]) });
+    expect([seriesOf('w'), seriesOf('a')]).toEqual([{ ...TRIP, cover: true }, undefined]);
+    expect((await call('update_series', { series: 's1', addPhotoIds: ['x1'], removePhotoIds: ['x'] })).error).toMatch(/at once: x\..*x1 was joined into x/);
+    expect((await call('update_series', { series: 's1', addPhotoIds: ['x1', 'nope'] })).error).toMatch(/No photo with id "nope"\./);
+  });
+
+  it('while the call runs has its own line, and the same call again goes to the other photo', async () => {
+    before = id => { if (id === 'x' && stored.delete('x')) joinInto('z', 'x'); };
+    const args = { photoIds: ['y', 'x'], needsRescan: true }, first = await call('set_needs_rescan', args);
+    expect(first.results).toEqual([{ photoId: 'y', done: true }, { photoId: 'x', done: false, reason: 'It is not in the archive any more.' }]);
+    expect(await call('set_needs_rescan', args)).toMatchObject({ results: [{ photoId: 'y', done: true }, { photoId: 'z', done: true }], joined: ['x was joined into z'] });
+  });
+});
+
 describe('dissolve_series', () => {
   it('keeps the photos, and after an interruption the same call finishes it', async () => {
     before = (_id, attempt) => { if (attempt > 1) offline(); };

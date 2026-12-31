@@ -2,16 +2,16 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CachedArchive, imageReference, type ImageVariant } from './archive';
+import { CachedArchive, imageReference, PhotoGone, type ArchivePhoto, type FieldPatch, type ImageVariant, type SuggestionWriter } from './archive';
 import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
+import { photoIds, type PhotoIds } from './photoIds';
 import { MAX_PHOTOS, SAVING_TIME, saveEach, type OpenArchive } from './photoSaver';
 import { newPhotoRecord, prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
 import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries } from './series';
 import { ALREADY_SUGGESTED, MAX_DESCRIPTION, MAX_EVIDENCE, MAX_NOTE, MAX_REASON, planAddNotes, planEditNote, planFaceName, planFileDetails, planMarkUnconfirmed, planNeedsRescan, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, slovakToday, suggestedDetails, type PhotoPatch } from './suggestions';
-import { currentPhotoId } from '../../utils/duplicatePairs';
 import { EDITABLE } from '../../utils/fileDetails';
 import { MOST_LETTERS, shownScanId } from '../../utils/fileSource';
 import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
@@ -141,15 +141,15 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_photo', {
     title: 'Get photo details',
-    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family.',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family. Here as in every other tool, the id of a photo that was joined into another one stands for that one, and "joined" says so.',
     inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
     annotations: readOnly,
   }, async ({ photoId }) => {
     try {
       const { photos, tree } = await load();
-      const photo = photos.find(candidate => candidate.id === photoId);
+      const ids = photoIds(photos), id = ids.one(photoId), photo = photos.find(candidate => candidate.id === id);
       if (!photo) throw new Error(`No photo with id "${photoId}".`);
-      return json(photoDetail(photo, tree));
+      return json(ids.inAnswer(photoDetail(photo, tree)));
     } catch (error) { return failure(error); }
   });
 
@@ -161,12 +161,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       version: z.enum(['thumbnail', 'restored', 'original']).optional().describe('Default thumbnail.'),
     },
     annotations: readOnly,
-  }, async ({ photoIds, version = 'thumbnail' }) => {
+  }, async ({ photoIds: given, version = 'thumbnail' }) => {
     try {
-      if (version !== 'thumbnail' && photoIds.length > 2) throw new Error('Ask for at most 2 photos at a time in restored or original size, or use thumbnails.');
       const { source, photos } = await load();
-      const content: ImageContent[] = [];
-      for (const id of photoIds) {
+      const ids = photoIds(photos), wanted = ids.list(given);
+      if (version !== 'thumbnail' && wanted.length > 2) throw new Error('Ask for at most 2 photos at a time in restored or original size, or use thumbnails.');
+      const content: ImageContent[] = ids.lines().map(text => ({ type: 'text', text }));
+      for (const id of wanted) {
         const photo = photos.find(candidate => candidate.id === id);
         if (!photo) { content.push({ type: 'text', text: `${id}: no such photo.` }); continue; }
         const label = `${id} (${photo.dateOfPhoto || 'undated'}${photo.location ? `, ${photo.location}` : ''})`;
@@ -297,14 +298,29 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     source.invalidate(); // Plan against fresh data.
     return { source, writer };
   };
+  /**
+   * Changes one photo, and gives what was written and which photo it was. Only for an id that is not there is the whole
+   * archive read: its photo may have been joined into another one.
+   */
+  const changePhoto = async ({ source, writer }: { source: CachedArchive; writer: SuggestionWriter }, photoId: string, plan: (photo: ArchivePhoto) => FieldPatch | null) => {
+    try { return { patch: (await writer.updatePhoto(photoId, plan)).patch, photo: { photoId } }; }
+    catch (error) {
+      if (!(error instanceof PhotoGone)) throw error;
+      const ids = photoIds(await source.loadPhotos()), id = ids.one(photoId);
+      if (id === photoId) throw error;
+      try { return { patch: (await writer.updatePhoto(id, plan)).patch, photo: ids.inAnswer({ photoId: id }) }; } catch (refusal) { throw ids.inError(refusal); }
+    } finally { source.invalidate(); }
+  };
   /** For changes of several photos: they are read fresh, also for the tools called next. */
-  const savingPhotos = async (change: (archive: OpenArchive) => Promise<object>) => {
+  const savingPhotos = async (change: (archive: OpenArchive, ids: PhotoIds) => Promise<object>) => {
     const start = clock(); // Reading the archive counts, too.
     try {
       const { source, writer } = await writerFor();
       const reread = () => { source.invalidate(); return source.loadPhotos(); };
-      try { return json(await change({ photos: await source.loadPhotos(), writer, reread, timeUp: () => clock() - start >= SAVING_TIME })); }
-      finally { source.invalidate(); }
+      try {
+        const photos = await source.loadPhotos(), ids = photoIds(photos);
+        try { return json(ids.inAnswer(await change({ photos, writer, reread, timeUp: () => clock() - start >= SAVING_TIME }, ids))); } catch (error) { throw ids.inError(error); }
+      } finally { source.invalidate(); }
     } catch (error) { return failure(error); }
   };
   const onlyWhenAsked = 'Saves at once (no review), so only when the user asked for this change; then say what was saved.';
@@ -344,11 +360,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const beside = [photoId, date, location, description, reason, basedOnPhotoIds].some(value => value !== undefined);
       if (photos ? beside : photoId === undefined) throw new Error('Nothing was saved. Give either photoId with its values, or photos with the values of each, not both.');
       if (photos) {
-        const twice = [...new Set(photos.map(item => item.photoId).filter((id, at, ids) => ids.indexOf(id) !== at))];
-        if (twice.length) throw new Error(`Nothing was saved. More than once in this call: ${twice.join(', ')}. Give each photo once, with all its values.`);
-        return await savingPhotos(async archive => {
+        return await savingPhotos(async (archive, ids) => {
+          const current = photos.map(item => ({ ...item, photoId: ids.one(item.photoId), ...(item.basedOnPhotoIds ? { basedOnPhotoIds: ids.list(item.basedOnPhotoIds) } : {}) }));
+          const items = [...new Map(current.map(item => [JSON.stringify(item), item])).values()];
+          const twice = [...new Set(items.map(item => item.photoId).filter((id, at, all) => all.indexOf(id) !== at))];
+          if (twice.length) throw new Error(`Nothing was saved. More than once in this call: ${twice.join(', ')}. Give each photo once, with all its values.`);
           const known = new Set(archive.photos.map(photo => photo.id)), suggested = new Map<string, string[]>();
-          const answer = await saveEach(archive, new Map(photos.map(({ photoId: id, ...input }) => [id, photo => {
+          const answer = await saveEach(archive, new Map(items.map(({ photoId: id, ...input }) => [id, photo => {
             const { patch, changed } = suggestedDetails(photo, input, known);
             if (!changed.length) return null;
             suggested.set(id, changed);
@@ -357,16 +375,15 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
           return { ...answer, results: answer.results.map(line => !line.done ? line : suggested.has(line.photoId) ? { ...line, suggested: suggested.get(line.photoId) } : { ...line, reason: ALREADY_SUGGESTED }) };
         });
       }
-      const { source, writer } = await writerFor();
-      const known = new Set((await source.loadPhotos()).map(photo => photo.id));
+      const open = await writerFor(), all = await open.source.loadPhotos(), known = new Set(all.map(photo => photo.id)), ids = photoIds(all);
+      const id = ids.one(photoId!), sources = basedOnPhotoIds && ids.list(basedOnPhotoIds);
       let changed: string[] = [];
-      await writer.updatePhoto(photoId!, photo => {
-        const plan = planPhotoDetails(photo, { date, location, description, reason, basedOnPhotoIds }, known);
+      const { photo } = await changePhoto(open, id, stored => {
+        const plan = planPhotoDetails(stored, { date, location, description, reason, basedOnPhotoIds: sources }, known);
         changed = plan.changed;
         return plan.patch;
-      });
-      source.invalidate();
-      return json({ saved: true, photoId, suggested: changed, note: pendingNote });
+      }).catch(error => { throw ids.inError(error); });
+      return json(ids.inAnswer({ saved: true, ...photo, suggested: changed, note: pendingNote }));
     } catch (error) { return failure(error); }
   });
 
@@ -380,15 +397,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     annotations: edits,
   }, async ({ photoId, text }) => {
     try {
-      const { source, writer } = await writerFor();
       let notes = '';
-      await writer.updatePhoto(photoId, photo => {
-        const plan = planAddNotes(photo, text, slovakToday());
+      const { photo } = await changePhoto(await writerFor(), photoId, stored => {
+        const plan = planAddNotes(stored, text, slovakToday());
         notes = plan.notes;
         return plan.patch;
       });
-      source.invalidate();
-      return json({ saved: true, photoId, notes });
+      return json({ saved: true, ...photo, notes });
     } catch (error) { return failure(error); }
   });
 
@@ -404,16 +419,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     annotations: edits,
   }, async ({ photoId, date, location, people }) => {
     try {
-      const { source, writer } = await writerFor();
-      const tree = await source.loadFamilyTree();
+      const open = await writerFor(), tree = await open.source.loadFamilyTree();
       let marked: string[] = [], alreadyMarked: string[] = [];
-      await writer.updatePhoto(photoId, photo => {
-        const plan = planMarkUnconfirmed(photo, tree, { date, location, people });
+      const { photo } = await changePhoto(open, photoId, stored => {
+        const plan = planMarkUnconfirmed(stored, tree, { date, location, people });
         ({ marked, alreadyMarked } = plan);
         return plan.patch;
       });
-      source.invalidate();
-      return json({ saved: true, photoId, marked, ...(alreadyMarked.length ? { alreadyMarked } : {}) });
+      return json({ saved: true, ...photo, marked, ...(alreadyMarked.length ? { alreadyMarked } : {}) });
     } catch (error) { return failure(error); }
   });
 
@@ -431,15 +444,13 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     try {
       // Removing has to be said, so that a forgotten replacement removes nothing.
       if (remove === (typeof replacement === 'string')) throw new Error('Nothing was changed. Give either the replacement, or remove: true to remove the paragraph.');
-      const { source, writer } = await writerFor();
       let notes = '';
-      await writer.updatePhoto(photoId, photo => {
-        const plan = planEditNote(photo, { paragraph, replacement: replacement ?? null, today: slovakToday() });
+      const { photo } = await changePhoto(await writerFor(), photoId, stored => {
+        const plan = planEditNote(stored, { paragraph, replacement: replacement ?? null, today: slovakToday() });
         notes = plan.notes;
         return plan.patch;
       });
-      source.invalidate();
-      return json({ saved: true, photoId, notes });
+      return json({ saved: true, ...photo, notes });
     } catch (error) { return failure(error); }
   });
 
@@ -459,9 +470,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ photoId, replace, ...input }) => {
     try {
-      const { source, writer } = await writerFor();
       let sent: PhotoPatch | undefined, before = {}, now = {};
-      const { patch: written } = await writer.updatePhoto(photoId, photo => {
+      const { patch: written, photo: changed } = await changePhoto(await writerFor(), photoId, photo => {
         const patch = planFileDetails(photo, input, replace), scanId = shownScanId(photo), stored = photo.fileDetails?.[scanId], given = EDITABLE.filter(field => input[field] !== undefined);
         now = Object.fromEntries(given.map(field => [field, input[field]!.trim() || null]));
         // The plan runs again when no answer came to a save that went through: then this is what was there before it.
@@ -470,10 +480,9 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
         if (!Object.keys(patch).length) return null;
         return sent = patch;
       });
-      source.invalidate();
       // Planned a change, and then found it made: saved without an answer, or by somebody else in between.
       const saved = written ? true : sent ? 'unknown' : false;
-      return json({ saved, photoId, before, now, note: saved === true ? 'Reload the app to see the change.' : saved ? 'The details are as asked now, but it is not known whether this call saved them or somebody else did at the same moment.' : 'Everything was already as asked, so nothing was written.' });
+      return json({ saved, ...changed, before, now, note: saved === true ? 'Reload the app to see the change.' : saved ? 'The details are as asked now, but it is not known whether this call saved them or somebody else did at the same moment.' : 'Everything was already as asked, so nothing was written.' });
     } catch (error) { return failure(error); }
   });
 
@@ -482,7 +491,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     description: `Sets or clears the mark "Needs rescanning" on up to ${MAX_PHOTOS} photos, for a scan that is damaged or breaks off. ${onlyWhenAsked} ${lineForEach} The marked ones: search_photos with needsRescan.`,
     inputSchema: { photoIds: photoIdList.min(1).describe(`Up to ${MAX_PHOTOS}.`), needsRescan: z.boolean().describe('true sets the mark, false clears it.') },
     annotations: edits,
-  }, ({ photoIds, needsRescan }) => savingPhotos(async archive => ({ needsRescan, ...await saveEach(archive, new Map(photoIds.map(id => [id, photo => planNeedsRescan(photo, needsRescan)])), 'Reload the app to see the change.') })));
+  }, ({ photoIds: given, needsRescan }) => savingPhotos(async (archive, ids) => ({ needsRescan, ...await saveEach(archive, new Map(ids.list(given).map(id => [id, photo => planNeedsRescan(photo, needsRescan)])), 'Reload the app to see the change.') })));
 
   const savesAtOnce = `${onlyWhenAsked} ${lineForEach}`;
   const moveShape = z.boolean().optional().describe('true: also take photos out of another series they are in. Only when the user wants that; otherwise they are refused.');
@@ -497,7 +506,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, input => savingPhotos(archive => createSeries(archive, input)));
+  }, input => savingPhotos((archive, ids) => createSeries(archive, { ...input, photoIds: ids.list(input.photoIds), coverPhotoId: input.coverPhotoId && ids.one(input.coverPhotoId) })));
 
   server.registerTool('update_series', {
     title: 'Change a photo series',
@@ -511,7 +520,9 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, input => savingPhotos(archive => updateSeries(archive, input)));
+  }, input => savingPhotos((archive, ids) => updateSeries(archive, {
+    ...input, addPhotoIds: ids.list(input.addPhotoIds ?? []), removePhotoIds: ids.list(input.removePhotoIds ?? []), coverPhotoId: input.coverPhotoId && ids.one(input.coverPhotoId),
+  })));
 
   server.registerTool('dissolve_series', {
     title: 'Dissolve a photo series',
@@ -533,16 +544,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     annotations: suggests,
   }, async ({ photoId, person, faceId, x, y }) => {
     try {
-      const { source, writer } = await writerFor();
-      const tree = await source.loadFamilyTree();
+      const open = await writerFor(), tree = await open.source.loadFamilyTree();
       let tagId = '', name = '';
-      await writer.updatePhoto(photoId, photo => {
-        const plan = planFaceName(photo, tree, { person, faceId, x, y });
+      const { photo } = await changePhoto(open, photoId, stored => {
+        const plan = planFaceName(stored, tree, { person, faceId, x, y });
         tagId = plan.tag.id; name = plan.tag.name;
         return plan.patch;
       });
-      source.invalidate();
-      return json({ saved: true, photoId, faceTagId: tagId, name, note: pendingNote });
+      return json({ saved: true, ...photo, faceTagId: tagId, name, note: pendingNote });
     } catch (error) { return failure(error); }
   });
 
@@ -551,18 +560,18 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const { source, writer } = await writerFor();
       // Photos are only needed to check the evidence.
       const [tree, photos] = await Promise.all([source.loadFamilyTree(true), input.basedOnPhotoIds?.length ? source.loadPhotos() : []]);
-      const known = new Set(photos.map(photo => photo.id));
+      const known = new Set(photos.map(photo => photo.id)), ids = photoIds(photos), basedOnPhotoIds = ids.list(input.basedOnPhotoIds ?? []);
       let suggestion: any, pending: any[] = [];
       await writer.updateTreeSuggestions(current => {
-        const plan = planTreeSuggestion(tree, current, { ...input, kind }, known);
+        const plan = planTreeSuggestion(tree, current, { ...input, basedOnPhotoIds, kind }, known);
         suggestion = plan.suggestion;
         pending = plan.next.suggestions;
         return plan.next;
-      });
-      return json({
+      }).catch(error => { throw ids.inError(error); });
+      return json(ids.inAnswer({
         saved: true, suggestionId: suggestion.id, personId: suggestion.newPersonId || suggestion.relativeId || suggestion.personId,
         summary: describeTreeSuggestion(tree, suggestion, 'en', projectTree(tree, pending)), note: pendingNote,
-      });
+      }));
     } catch (error) { return failure(error); }
   };
 
@@ -625,7 +634,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     annotations: { ...suggests, destructiveHint: true },
   }, async ({ photoId, field, faceTagId, treeSuggestionId }) => {
     try {
-      const { source, writer } = await writerFor();
+      const open = await writerFor(), { writer } = open;
       if (treeSuggestionId) {
         let alsoWithdrawn: string[] = [];
         await writer.updateTreeSuggestions(current => {
@@ -637,9 +646,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
         return json({ withdrawn: true, treeSuggestionId, ...(alsoWithdrawn.length ? { alsoWithdrawn } : {}) });
       }
       if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
-      await writer.updatePhoto(photoId, photo => planWithdrawFromPhoto(photo, { field, faceTagId }));
-      source.invalidate();
-      return json({ withdrawn: true, photoId, ...(field ? { field } : { faceTagId }) });
+      const { photo } = await changePhoto(open, photoId, stored => planWithdrawFromPhoto(stored, { field, faceTagId }));
+      return json({ withdrawn: true, ...photo, ...(field ? { field } : { faceTagId }) });
     } catch (error) { return failure(error); }
   });
 
@@ -751,7 +759,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       if (!uploader) throw new Error('Photos can only be uploaded to the hosted archive. This server is reading an archive folder (--folder / FTB_ARCHIVE_FOLDER).');
       if (rescanOf !== undefined && paths.length !== 1) throw new Error('rescanOf needs exactly one path: the better scan of that photo.');
       if (rescanOf !== undefined) source.invalidate(); // the photo may have been joined or deleted just now
-      const photos = await source.loadPhotos(), better = rescanOf === undefined ? undefined : currentPhotoId(photos)(rescanOf);
+      const photos = await source.loadPhotos(), ids = photoIds(photos), better = rescanOf === undefined ? undefined : ids.one(rescanOf);
       if (better !== undefined && !photos.some(({ id }) => id === better)) throw new Error(`No photo with id "${rescanOf}".`);
       const existingNames = new Set(photos.map(photo => (photo.fileName || '').toLowerCase()));
       const results: Record<string, unknown>[] = [];
@@ -784,9 +792,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const note = [
         'Reload the app to see the new photos.',
         ...(better === undefined ? [] : ['The new scan stands first under Duplicates, next to the photo it is a better scan of. The owner decides there whether they become one photo.']),
-        ...(better === rescanOf ? [] : [`"${rescanOf}" was joined into "${better}", so the new scan is marked as a better scan of that photo.`]),
       ].join(' ');
-      return json({ uploaded, failed: results.length - uploaded, ...(uploaded && better !== undefined ? { rescanOf: better } : {}), results, note: uploaded ? note : undefined });
+      return json(ids.inAnswer({ uploaded, failed: results.length - uploaded, ...(uploaded && better !== undefined ? { rescanOf: better } : {}), results, note: uploaded ? note : undefined }));
     } catch (error) { return failure(error); }
   });
 

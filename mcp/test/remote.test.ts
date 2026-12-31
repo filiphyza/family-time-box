@@ -319,6 +319,9 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await call(client, 'update_file_details', { photoId: 'p4', path: '', replace: true });
     expect((await record('photoFiles/p4'))!.scans).toEqual({ 'p4-legacy-v1': { back: 'Ján Vzor' } });
     const { notes } = (await call(client, 'add_photo_notes', { photoId: 'p4', text: 'Dvor' })).data;
+    await db.doc('photos/p4').update({ mergedIds: ['old'] });
+    expect((await call(client, 'update_file_details', { photoId: 'old', originalScan: 'img7' })).data).toMatchObject({ saved: true, photoId: 'p4', joined: ['old was joined into p4'] });
+    expect((await call(client, 'update_file_details', { photoId: 'nope', originalScan: 'img7' })).text).toBe('No photo with id "nope".');
     expect((await call(client, 'edit_photo_note', { photoId: 'p4', paragraph: notes, replacement: 'Záhrada' })).data.notes).toMatch(/^Poznámka \(Claude, \d+\. \d+\. \d{4}\):\nZáhrada$/);
     const { data } = await call(client, 'suggest_photo_details', { photos: [{ photoId: 'p4', location: 'Vzorov' }, { photoId: 'p3', location: 'Vzorov' }] });
     expect(data.results).toMatchObject([{ done: false }, { done: true, suggested: ['place'] }]);

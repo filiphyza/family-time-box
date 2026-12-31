@@ -70,6 +70,10 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 | `get_document` | Name, date, place, authors, recipients, description, notes and the list of pages |
 | `view_document` | Pages as thumbnails (up to 8), or original or restored scans (up to 2). The local server shrinks scans over 3.75 MB to 2000 px; the hosted one falls back to the thumbnail |
 
+Two photos of one print can be joined in the app. The id of the one that is gone still works in every tool, for one photo, in lists, as cover or as
+evidence, and means the photo it was joined into (`mcp/src/photoIds.ts`). The answer then has `joined`: "<old id> was joined into <new id>". Two ids
+that lead to the same photo count once.
+
 ### Suggesting
 
 | Tool | What it does | Where the family reviews it |
@@ -129,7 +133,7 @@ It follows the app's upload (`utils/imageUpload.ts`; the shared, browser-free pa
 - Every file has a line in the answer. If the sign-in is refused in the middle, the rest is listed as not uploaded, with the reason.
 - What the file says is read by the app's own functions (`utils/fileMetadata.ts`, `utils/fileDetails.ts`), so the date, the unsure mark and the suggestions are the same. The path is kept as it was given. Without `automaticSuggestions: true` a photo is like one uploaded with suggestions set to manual, as the connector cannot know the app's setting.
 - The file details go to `photoFiles/<id>`, saved together with the photo. Where the archive does not take them, the photo is saved without them, and the answer says so.
-- `rescanOf` with the id of a photo says that the one file is a better scan of it. The new photo then stands first under **Duplicates**, next to the other one ([DUPLICATES.md](../DUPLICATES.md)). An unknown photo or more than one path is refused before anything is stored. If that photo was joined into another one, the mark names the one that is there now.
+- `rescanOf` with the id of a photo says that the one file is a better scan of it. The new photo then stands first under **Duplicates**, next to the other one ([DUPLICATES.md](../DUPLICATES.md)). An unknown photo or more than one path is refused before anything is stored. If that photo was joined into another one, the mark names the one that is there now, and the answer says so.
 - The image goes to `photos/<id>/original` in Storage, then the photo record is created with no people or tags. `automaticSuggestions: true` marks it like an upload in the app's Automatic mode.
 - Faces, scene similarity and the thumbnail are made by the app the next time it is open, as for any upload.
 - Like the app, it does not skip duplicates; a result flags `sameNameInArchive`. It only uploads to the hosted archive (not with `--folder`), with the signed-in family account, so the Storage rules (editors and the owner only, images below 60 MB) apply.
