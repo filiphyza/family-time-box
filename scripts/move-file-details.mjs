@@ -224,10 +224,10 @@ const report = async ({ db, project, folder, target, part, anew, familyTitles, l
 
 // --- Writing
 
-/** Runs `change` in a transaction for each photo. It gets the present records, and gives what to write or why not. */
-const changeEach = async ({ db, log }, items, change) => {
-  const results = [], errors = new Set();
-  let stopping = false, failed = 0, done = 0;
+/** Runs `change` in a transaction for each photo. It gets the present records, and gives what to write or why not. `told`: the results, by photo. */
+const changeEach = async ({ db, log, told }, items, change) => {
+  const errors = new Set();
+  let stopping = false, failed = 0, done = 0, changed = 0;
   const stop = () => { stopping = true; log('Stopping after the photos that are under way.'); };
   process.once('SIGINT', stop);
   try {
@@ -244,16 +244,17 @@ const changeEach = async ({ db, log }, items, change) => {
           if (text !== undefined) transaction.set(notesRef, { ...notes, notes: text, ...SIGNATURE });
           if (scans) transaction.set(filesRef, { ...files, scans, ...SIGNATURE });
         });
-        results.push(result);
+        changed++;
+        told.set(item.id, [...told.get(item.id) ?? [], result]);
       } catch (error) { failed++; errors.add(error.code ?? error.name); } // its message may hold a photo's id
       if (++done % 100 === 0) log(`${done} of ${items.length}`);
     });
   } finally { process.off('SIGINT', stop); }
-  for (const [result, count] of countBy(results)) log(`${result}: ${count}`);
-  const left = items.length - results.length;
+  const left = items.length - changed;
   if (left) log(`not done: ${left}, of them failed: ${failed}${errors.size ? ` (${[...errors].join(', ')})` : ''}. Run the same command again.`);
   return left ? 1 : 0;
 };
+const tell = (log, results) => { for (const [result, count] of countBy(results)) log(`${result}: ${count}`); };
 const holds = (entry, fields) => Object.entries(fields).every(([field, value]) => sameValue(entry?.[field], value));
 
 const checksum = ({ checksum: _own, ...data }) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -267,8 +268,12 @@ const readBackup = file => {
 const isMoved = ({ scanId, after, added }, notes, scans) => notes === after && holds(scans[scanId], added);
 /** The moves of earlier runs, oldest first, and then these: a photo may be moved again after a new report. */
 const withEarlier = (folder, project, moves) => {
-  const names = fs.readdirSync(folder).filter(file => file.startsWith(`file-details-backup-${project}-`) && file.endsWith('.json')).sort();
-  const earlier = names.flatMap(name => readBackup(path.join(folder, name)).moves), own = new Set(moves.map(move => JSON.stringify(move)));
+  // The name of another project can begin with this one's, so the time has to follow.
+  const start = `file-details-backup-${project}-`, names = fs.readdirSync(folder).filter(file => file.startsWith(start) && /^\d{4}-\d\d-\d\dT.*\.json$/.test(file.slice(start.length))).sort();
+  const earlier = names.flatMap(name => {
+    try { const data = readBackup(path.join(folder, name)); return data.project === project ? data.moves : []; }
+    catch (error) { if (error instanceof Refused) throw new Refused(`An earlier backup is damaged: ${name}. Nothing was changed.`); throw error; }
+  }), own = new Set(moves.map(move => JSON.stringify(move)));
   return [...new Map(earlier.map(move => [JSON.stringify(move), move])).entries()].flatMap(([text, move]) => own.has(text) ? [] : [move]).concat(moves);
 };
 
@@ -288,7 +293,7 @@ const apply = async ({ db, project, target, keyFile, first, log }) => {
   readBackup(backup);
   log(`All notes and file details saved to ${backup}`);
   if (first) log(`still to move: ${ready.length - moves.length}`);
-  return changeEach({ db, log }, moves, ({ scanId, before, after, scans: planned, added }, { photo, notes: present, scans }) => {
+  const told = new Map(), failure = await changeEach({ db, log, told }, moves, ({ scanId, before, after, scans: planned, added }, { photo, notes: present, scans }) => {
     if (!photo) return { result: 'left alone, the photo is gone' };
     if (!hasScan(photo, scanId)) return { result: 'left alone, the scan is gone' };
     if (isMoved({ scanId, after, added }, present, scans)) return { result: 'already moved' };
@@ -296,8 +301,18 @@ const apply = async ({ db, project, target, keyFile, first, log }) => {
     if (!sameValue(scans, planned)) return { result: 'left alone, the file details changed since the report' };
     return { result: 'moved', ...(after === before ? {} : { notes: after }), ...(Object.keys(added).length ? { scans: { ...scans, [scanId]: { ...scans[scanId], ...added } } } : {}) };
   });
+  tell(log, [...told.values()].flat());
+  return failure;
 };
 
+/** One result for a photo that was moved more than once; `results`: the newest move first. */
+const outcomeOf = results => {
+  // As before the oldest move is as before all of them.
+  if (results.at(-1) === 'already as before' && !results.includes('put back')) return 'already as before';
+  const [first = 'already as before', ...more] = [...new Set(results.filter(result => result !== 'already as before'))], left = [first, ...more].find(result => result.startsWith('left alone'));
+  if (!more.length) return first;
+  return left ? `put back only in part: ${left}` : [first, ...more].find(result => result !== 'put back');
+};
 const restore = async ({ db, project, backup, log }) => {
   const data = readBackup(backup);
   if (data.project !== project) throw new Refused('The backup is of another archive.');
@@ -307,13 +322,18 @@ const restore = async ({ db, project, backup, log }) => {
     // Without the old notes the details have to stay: they are the only place left for what was moved.
     if (notes !== after) return { result: notes === before && sameValue(entry ?? null, stored) ? 'already as before' : 'left alone, the notes changed since the move' };
     if (before === after && (!own || !filled)) return { result: sameValue(entry ?? null, stored) ? 'already as before' : 'left alone, the file details changed since the move' };
+    // Somebody undid it, or it was never made: the notes are like that for another reason.
+    if (filled && sameValue(entry ?? {}, stored ?? {})) return { result: 'left alone, the move is not in place any more' };
     const { [scanId]: _entry, ...others } = scans;
     return { result: own ? 'put back' : 'notes put back, the file details changed since the move and stay', ...(before === after ? {} : { notes: before }), ...(own && filled ? { scans: stored ? { ...scans, [scanId]: stored } : others } : {}) };
   };
   // The newest move of each photo first, then the one before it.
   const rounds = [...Map.groupBy(data.moves, ({ id }) => id).values()].flatMap(moves => moves.reverse().map((move, round) => ({ move, round })));
-  for (let round = 0, now; (now = rounds.filter(item => item.round === round)).length; round++) if (await changeEach({ db, log }, now.map(({ move }) => move), undo)) return 1;
-  return 0;
+  const told = new Map();
+  let failure = 0;
+  for (let round = 0, now; !failure && (now = rounds.filter(item => item.round === round)).length; round++) failure = await changeEach({ db, log, told }, now.map(({ move }) => move), undo);
+  tell(log, [...told.values()].map(outcomeOf));
+  return failure;
 };
 
 const optionsOf = args => {

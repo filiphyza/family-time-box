@@ -157,12 +157,14 @@ const detailsFrom = (notes: string, blocks: Block[], fromFile: FileDetails, stor
 export const planMove = (notes: string, fromFile: FileDetails, stored: FileDetails = {}, options: MoveOptions = {}): MovePlan => {
   const all = parts(notes), blocks = all.map((text, index) => index % 2 ? undefined : parseBlock(text)), known = blocks.filter(block => block?.kind) as Block[];
   const details = detailsFrom(notes, known, fromFile, stored, options), removed: RemovedLine[] = [], kept: string[] = [];
+  // One of the two lines alone would settle what nobody knows.
+  const { confirmed, quoted } = authorsIn(notes, details), contradiction = confirmed && quoted;
   // An older place alone would be taken for the present one.
   const onePlace = placesIn(notes).every(place => same(place, details.path));
   for (const { items } of known) {
     for (const item of items) if (item.label && (onePlace || item.label !== PLACE && item.label !== MOVED)) {
       const nothing = saysNothing(item) || item.label === COMMENT && plain(item.value) === 'žiadny' && (!details.comment || details.byClaude);
-      item.goes = inDetails(item, details) ? 'in details' : nothing ? 'says nothing' : undefined;
+      item.goes = !(contradiction && item.label === COMMENT) && inDetails(item, details) ? 'in details' : nothing ? 'says nothing' : undefined;
     }
     // Such a line is the heading, too.
     if (items[0]?.label === MOVED && items.some(({ goes }) => !goes)) items[0].goes = undefined;

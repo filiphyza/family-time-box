@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,6 +80,15 @@ test('a comment that the notes have anywhere else is not marked as Claude’s', 
   const own = block([`Komentár zo súboru: žiadny (krátky popis doplnil Claude: „${long}“)`, `Názov: ${long}`]);
   expect([marked(own, long), marked(`${long}\n\n${own}`, long)]).toEqual([true, false]);
   expect(plan(`${long}\n\n${own}`, { ...fromFile, comment: long, title: long, byClaude: true }).notes).toContain('krátky popis doplnil Claude');
+});
+test('notes that quote a comment as the family’s and also say that Claude wrote it keep both lines', () => {
+  const file = { ...fromFile, comment: 'U babky' }, family = 'Komentár zo súboru: „U babky“', claudes = 'Komentár zo súboru: žiadny (krátky popis doplnil Claude: „U babky“)';
+  for (const byClaude of [true, undefined]) for (const [notes, after] of [[block([family, claudes, 'Názov: Na dvore']), block([family, claudes])], [`${block([claudes, 'Miesto: neuvedené'])}\n\n${block([family], CONTEXT)}`, `${block([claudes])}\n\n${block([family], CONTEXT)}`], [`U babky\n\n${block([claudes])}`, `U babky\n\n${block([claudes])}`]]) {
+    const { notes: left, details } = plan(notes, { ...file, byClaude }); // a second run changes nothing
+    expect([left, details.byClaude]).toEqual([after, undefined]);
+  }
+  // A mark that the archive has stays, and so do the lines.
+  expect(plan(block([family, claudes]), file, { comment: 'U babky', byClaude: true })).toMatchObject({ notes: block([family, claudes]), details: { byClaude: true } });
 });
 test('a mark that the archive has already keeps the line that denies it', () => {
   const notes = block(['Komentár zo súboru: „U babky“', 'Miesto: neuvedené']), { title } = fromFile;
@@ -444,6 +454,62 @@ test('a photo that was moved twice goes back to its first notes', async () => {
   await archive.makeReport(); await archive.apply();
   expect(await archive.call('--restore', archive.backups().sort().at(-1))).toBe(0);
   expect(archive.db.get('photoNotes', 'p1').notes).toBe(`${NOTES}\nEva`);
+});
+
+test('earlier backups count only when they are of the same archive', async () => {
+  const other = setUp({}, 'family-test');
+  await other.makeReport(); await other.apply();
+  const archive = setUp({}, 'family'), own = () => archive.backups().filter(name => /backup-family-\d/.test(name)).sort(), moves = () => JSON.parse(fs.readFileSync(own().at(-1), 'utf8')).moves;
+  await archive.makeReport();
+  // Even a damaged one of the other archive is no reason to stop.
+  fs.writeFileSync(archive.backups().find(name => name.includes('family-test')), '{');
+  expect(await archive.apply()).toBe(0);
+  expect(moves()).toHaveLength(1);
+  // Its name may be changed, its content says whose it is.
+  const foreign = JSON.parse(fs.readFileSync(own()[0], 'utf8')), { checksum: _, ...data } = { ...foreign, project: 'family-2' };
+  data.moves = [{ ...data.moves[0], id: 'foreign' }];
+  fs.writeFileSync(own()[0].replace('backup-family-2', 'backup-family-1'), JSON.stringify({ ...data, checksum: createHash('sha256').update(JSON.stringify(data)).digest('hex') }));
+  expect(await archive.apply()).toBe(0);
+  expect(moves().map(({ id }) => id)).toEqual(['p1']);
+});
+
+test('a damaged earlier backup stops apply, and is named', async () => {
+  const archive = setUp();
+  await archive.makeReport(); await archive.apply();
+  const [backup] = archive.backups(), whole = fs.readFileSync(backup, 'utf8'), { writes } = archive.db;
+  archive.db.put('photoNotes', 'p1', { notes: NOTES }); archive.db.put('photoFiles', 'p1', { scans: {} });
+  for (const damaged of ['{', whole.replace('"count": 1', '"count": 2')]) {
+    fs.writeFileSync(backup, damaged);
+    expect(await archive.apply()).toBe(1);
+    expect(archive.printed.join('\n')).toContain(path.basename(backup));
+    expect([archive.db.writes, archive.backups()]).toEqual([writes, [backup]]);
+  }
+});
+
+test('restore leaves a photo alone whose details are as before the move', async () => {
+  const archive = setUp({ p2: [NOTES], p3: [NOTES, { scans: { 'p3-legacy-v1': DETAILS }, ...signedBy('script', 'script') }] });
+  await archive.makeReport(); await archive.apply();
+  // Somebody else took the details of p1 back. The move of p3 had none to add.
+  archive.db.put('photoFiles', 'p1', { scans: {} });
+  expect(await archive.call('--restore', archive.backups()[0])).toBe(0);
+  expect(['p1', 'p2', 'p3'].map(id => archive.db.get('photoNotes', id).notes)).toEqual([AFTER, NOTES, NOTES]);
+  expect(archive.db.get('photoFiles', 'p3').scans).toEqual({ 'p3-legacy-v1': DETAILS });
+  for (const line of ['left alone, the move is not in place any more: 1', 'put back: 2']) expect(archive.printed).toContain(line);
+});
+
+test('restore says once per photo what became of it', async () => {
+  const archive = setUp({ p2: [NOTES], p3: [NOTES] }), away = `${archive.file}.away`;
+  fs.renameSync(archive.file, away);
+  await archive.makeReport(); await archive.apply();
+  fs.renameSync(away, archive.file);
+  await archive.makeReport(); await archive.apply();
+  archive.db.put('photoNotes', 'p2', { notes: `${AFTER}\nEva` });
+  const newest = archive.backups().sort().at(-1), told = () => archive.printed.filter(line => !line.startsWith('Stopping')).sort();
+  expect(JSON.parse(fs.readFileSync(newest, 'utf8')).moves).toHaveLength(6);
+  expect(await archive.call('--restore', newest)).toBe(0);
+  expect(told()).toEqual(['left alone, the notes changed since the move: 1', 'put back: 2']);
+  expect(await archive.call('--restore', newest)).toBe(0);
+  expect(told()).toEqual(['already as before: 2', 'left alone, the notes changed since the move: 1']);
 });
 
 test('a backup that is not whole restores nothing', async () => {
