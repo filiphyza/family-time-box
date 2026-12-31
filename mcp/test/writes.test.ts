@@ -211,6 +211,18 @@ describe('suggestion tools against Firestore', () => {
     expect(results[3].reason).toContain('not in the archive any more');
   });
 
+  it('a commit whose answer is lost is found in the archive', async () => {
+    let lost = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const answer = await firestore.handle(url, init);
+      if (!lost && url.endsWith(':commit')) { lost = true; throw new TypeError('fetch failed'); }
+      return answer;
+    }));
+    const { saved, series, results } = (await call('create_series', { name: 'Vzorov', photoIds: ['p1'] })).data;
+    expect([lost, saved, series.photos, results]).toEqual([true, true, 1, [{ photoId: 'p1', done: true }]]);
+    expect((firestore.get('photos/p1') as any).series.id).toBe(series.id);
+  });
+
   it('a refused sign-in is told once, not for each photo', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => init?.method && url.endsWith(':commit') ? reply(403, {}) : firestore.handle(url, init)));
     const result = await call('create_series', { name: 'Vzorov', photoIds: ['p1', 'p2'] });

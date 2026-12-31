@@ -14,22 +14,29 @@ let stored: Map<string, ArchivePhoto>;
 let writes: string[];
 /** Runs before a photo is read for its change; can change the archive or throw. */
 let before: (id: string, attempt: number) => void;
+/** Runs after a photo was written; throws when the answer gets lost on the way back. */
+let after: (id: string, attempt: number) => void;
+/** The transaction runs again although its first run was saved, as the Admin SDK does when it hears nothing. */
+let twice: boolean;
+let reading: () => void;
 let call: (name: string, args?: Record<string, unknown>) => Promise<any>;
 
 const connect = async (readOnly = false) => {
   let attempt = 0;
   const source: ArchiveSource = {
-    description: 'test', loadPhotos: async () => structuredClone([...stored.values()]), loadDocuments: async () => [], loadFamilyTree: async () => emptyFamilyTree(),
+    description: 'test', loadPhotos: async () => { reading(); return structuredClone([...stored.values()]); }, loadDocuments: async () => [], loadFamilyTree: async () => emptyFamilyTree(),
     loadImage: async () => { throw new Error('no images'); },
     ...(readOnly ? {} : { writer: {
       updatePhoto: async (id, plan) => {
         before(id, ++attempt);
         if (!stored.has(id)) throw new PhotoGone(id);
-        const was = structuredClone(stored.get(id)!), patch = plan(was);
+        const was = structuredClone(stored.get(id)!), patch = plan(was), mine = attempt;
         if (patch) {
           const next: any = { ...was, ...patch };
           for (const key of Object.keys(patch)) if (patch[key] === undefined) delete next[key];
           stored.set(id, next); writes.push(id);
+          after(id, mine);
+          if (twice) return { before: structuredClone(next), patch: plan(structuredClone(next)) };
         }
         return { before: was, patch };
       },
@@ -54,7 +61,7 @@ const asTold = (args: Record<string, any>, note: string) => {
   const next: Record<string, any> = { ...args, series: /series "([^"]+)"/.exec(note)![1], ...(note.includes('move: true') ? { move: true } : {}) };
   const without: string[] = JSON.parse(/without the photos (\[.*?\])/.exec(note)?.[1] ?? '[]');
   for (const list of ['addPhotoIds', 'removePhotoIds']) if (next[list]) next[list] = next[list].filter((id: string) => !without.includes(id));
-  if (note.includes('without coverPhotoId') || without.includes(next.coverPhotoId)) delete next.coverPhotoId;
+  if (note.includes('without coverPhotoId')) delete next.coverPhotoId;
   return next;
 };
 
@@ -64,7 +71,7 @@ beforeEach(async () => {
     photo('a', 1, { series: TRIP, dateOfPhoto: '1988-07' }), photo('b', 2, { series: { ...TRIP, cover: true }, dateOfPhoto: '1990' }), photo('c', 3, { series: TRIP }),
     photo('w', 4, { series: WEDDING }), photo('x', 5), photo('y', 6, { notInSeries: ['s1', 's9'] }), photo('z', 7),
   ].map(item => [item.id, item]));
-  writes = []; before = () => {};
+  writes = []; before = after = reading = () => {}; twice = false;
   call = await connect();
 });
 
@@ -141,6 +148,12 @@ describe('create_series', () => {
     expect(done(answer)).toEqual(['a', 'c']);
     expect(answer.results[1].reason).toContain('not in the archive any more');
     expect(answer.note).toContain('addPhotoIds ["b"]');
+  });
+
+  it('leaves out a deleted cover also as coverPhotoId', async () => {
+    before = id => { stored.delete('x'); if (id === 'y') offline(); };
+    const { note } = await call('create_series', { name: 'Vianoce', photoIds: ['x', 'y'], coverPhotoId: 'x' });
+    expect(note).toMatch(/Send the same call again, without the photos \["x"\].* and without coverPhotoId/);
   });
 
   it('makes no series when no photo can be in it', async () => {
@@ -259,6 +272,15 @@ describe('update_series', () => {
     expect(seriesOf('b')).toEqual({ id: 's1', name: 'Leto', cover: true });
   });
 
+  it.each([['taken out', () => { delete stored.get('x')!.series; }], ['deleted', () => { stored.delete('x'); }]])('the old cover stays when the new one is added and then %s', async (_what, change) => {
+    let seen = 0;
+    before = id => { if (id === 'x' && ++seen === 2) change(); };
+    const answer = await call('update_series', { series: 's1', name: 'Leto', addPhotoIds: ['x'], coverPhotoId: 'x' });
+    expect(answer.results.find((line: any) => line.photoId === 'x').done).toBe(false);
+    expect(seriesOf('b')).toEqual({ id: 's1', name: 'Leto', cover: true });
+    expect(answer.note).not.toContain('move: true');
+  });
+
   it('leaves out what a repeated call would be refused for', async () => {
     let failed = false;
     before = id => { if (id === 'a') delete stored.get('a')!.series; if (id === 'y') stored.delete('y'); if (id === 'x' && !failed) { failed = true; offline(); } };
@@ -283,7 +305,7 @@ describe('update_series', () => {
 
   it('a new cover that cannot be saved leaves the old one', async () => {
     before = id => { if (id === 'a') offline(); };
-    expect(await call('update_series', { series: 's1', coverPhotoId: 'a' })).toMatchObject({ saved: false, results: [{ photoId: 'a', done: false }] });
+    expect(await call('update_series', { series: 's1', coverPhotoId: 'a' })).toMatchObject({ saved: false, results: [{ photoId: 'a', done: false }, { photoId: 'b', done: false, reason: expect.stringContaining('new cover') }] });
     expect(seriesOf('b')!.cover).toBe(true);
   });
 
@@ -312,6 +334,80 @@ describe('update_series', () => {
     stored.set('q', photo('q', 9, { series: { id: 's3', name: 'Svadba' } }));
     expect((await call('update_series', { series: 'Svadba', name: 'Leto' })).error).toMatch(/s2.*Use the id|s3.*Use the id/);
     expect(writes).toEqual([]);
+  });
+});
+
+describe('when the answer about a save is lost', () => {
+  type Call = [name: string, args: Record<string, any>];
+  const cases: [string, Call][] = [
+    ['create with one photo', ['create_series', { name: 'Vianoce', photoIds: ['x'] }]],
+    ['create with a cover and a move', ['create_series', { name: 'Vianoce', photoIds: ['x', 'w', 'y'], coverPhotoId: 'y', move: true }]],
+    ['add', ['update_series', { series: 's1', addPhotoIds: ['x', 'y'] }]],
+    ['remove', ['update_series', { series: 's1', removePhotoIds: ['a', 'b'] }]],
+    ['remove the only photo', ['update_series', { series: 's2', removePhotoIds: ['w'] }]],
+    ['only the cover', ['update_series', { series: 's1', coverPhotoId: 'a' }]],
+    ['add as the cover', ['update_series', { series: 's1', addPhotoIds: ['x'], coverPhotoId: 'x' }]],
+    ['rename', ['update_series', { series: TRIP.name, name: 'Leto' }]],
+    ['rename, add, remove and cover', ['update_series', { series: TRIP.name, name: 'Leto', addPhotoIds: ['x'], removePhotoIds: ['a'], coverPhotoId: 'x' }]],
+    ['replace all', ['update_series', { series: 's2', name: 'Sobáš', addPhotoIds: ['x'], removePhotoIds: ['w'] }]],
+    ['dissolve one', ['dissolve_series', { series: 's2' }]],
+    ['dissolve three', ['dissolve_series', { series: TRIP.name }]],
+  ];
+  const state = () => [...stored.values()].map(({ id, series, notInSeries }) => [id, series?.name, Boolean(series?.cover), notInSeries]);
+  /** Does what the note says, word for word; undefined when it says there is nothing more to do. */
+  const follow = async ([name, args]: Call, { note = '' }: any): Promise<any> => {
+    const same = /[Ss]end the same call again/.test(note), update = note.includes('call update_series'), dissolve = note.includes('call dissolve_series again');
+    if (!same && !update && !dissolve) return undefined;
+    const id = /series "([^"]+)"/.exec(note)?.[1];
+    if (note.includes('list_series')) {
+      const there = (await listed()).some((item: any) => item.id === id);
+      if (!there) return name === 'create_series' ? call(name, args) : undefined;
+    }
+    if (update) return call('update_series', { series: id, addPhotoIds: JSON.parse(/addPhotoIds (\[.*?\])/.exec(note)?.[1] ?? '[]'), coverPhotoId: /coverPhotoId "([^"]+)"/.exec(note)?.[1], move: note.includes('move: true') || undefined });
+    return call(name, name === 'create_series' ? args : asTold(args, note));
+  };
+  const reset = async () => { const fresh = new Map(start); stored = structuredClone(fresh); writes = []; before = after = reading = () => {}; twice = false; call = await connect(); };
+  let start: typeof stored;
+  beforeEach(() => { start = structuredClone(stored); });
+  const kinds: [string, (at: number) => void][] = [
+    ['one answer', at => { after = (_id, attempt) => { if (attempt === at) offline(); }; }],
+    ['one answer, and the archive cannot be read again', at => { let lost = false; after = (_id, attempt) => { if (attempt === at) { lost = true; offline(); } }; reading = () => { if (lost) offline(); }; }],
+    ['one answer, and then the connection', at => {
+      let lost = false;
+      after = (_id, attempt) => { if (attempt === at) { lost = true; offline(); } };
+      before = () => { if (lost) offline(); }; reading = () => { if (lost) offline(); };
+    }],
+    ['one answer, and then the connection for saving only', at => { after = (_id, attempt) => { if (attempt === at) offline(); }; before = (_id, attempt) => { if (attempt > at) offline(); }; }],
+    ['one answer, and the archive cannot be read at first', at => { let left = 0; after = (_id, attempt) => { if (attempt === at) { left = 1; offline(); } }; reading = () => { if (left-- > 0) offline(); }; }],
+    ['the connection before a save, once', at => { before = (_id, attempt) => { if (attempt === at) offline(); }; }],
+    ['no answer, but the plan runs twice', () => { twice = true; }],
+  ];
+  describe.each(kinds)('lost: %s', (_kind, disturb) => {
+    it.each(cases)('%s', async (_case, wanted) => {
+      await call(...wanted);
+      const goal = state(), most = writes.length;
+      expect(most).toBeGreaterThan(0);
+      for (let at = 1; at <= most; at++) {
+        await reset();
+        disturb(at);
+        const answer = await call(...wanted), wrote = writes.length > 0;
+        expect(answer.error).toBeUndefined();
+        if (wrote) expect(answer.saved).not.toBe(false); else expect(answer.saved).toBe(false);
+        if (answer.saved === 'unknown') expect(answer.note).toMatch(/not known.*list_series/);
+        if (answer.saved !== true) expect(answer.note).not.toContain('already as asked');
+        for (const line of answer.results) if (line.done) expect(line.reason).toBeUndefined();
+        before = after = reading = () => {}; twice = false;
+        const next = await follow(wanted, answer);
+        expect(next?.error).toBeUndefined();
+        expect(state()).toEqual(goal);
+      }
+    });
+    it('is not called unknown when the archive could be read', async () => {
+      disturb(1);
+      let failed = false; const was = reading; reading = () => { try { was(); } catch (error) { failed = true; throw error; } };
+      const answer = await call('create_series', { name: 'Vianoce', photoIds: ['x'] });
+      expect(answer.saved).toBe(failed && writes.length ? 'unknown' : writes.length > 0);
+    });
   });
 });
 

@@ -97,7 +97,8 @@ not cleared. The family edits notes and clears marks in the app.
 
 - These save at once too. The rules are the app's own (`utils/photoSeries.ts`), and all of it is in the change history.
 - A photo in another series is refused unless called with `move: true`. A new name that another series has is refused.
-- The answer has a line for every photo, and `saved` says whether this call changed anything. After an interruption `note` says
+- The answer has a line for every photo, and `saved` says whether this call changed anything. When no
+  answer came to a save, the archive is read again to see; only if that fails too is `saved` "unknown". After an interruption `note` says
   how to finish the rest: the same call with the id of the series (its name may be another one by then), and after
   `create_series`, which is refused once the series exists, a call of `update_series`.
 - When photos to be added could not be, the last photos of a series are not taken out in the same call, so it is not lost.

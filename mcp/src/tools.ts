@@ -2,14 +2,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CachedArchive, imageReference, type ArchivePhoto, type ImageVariant, type SuggestionWriter } from './archive';
+import { CachedArchive, imageReference, type ImageVariant } from './archive';
 import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
 import { MAX_PHOTOS } from './photoSaver';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
-import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries, type SeriesAnswer } from './series';
+import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries, type SeriesAnswer, type SeriesArchive } from './series';
 import { MAX_NOTE, planAddNotes, planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
 import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
 
@@ -383,14 +383,15 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     } catch (error) { return failure(error); }
   });
 
-  const seriesTool = async (change: (photos: ArchivePhoto[], writer: SuggestionWriter) => Promise<SeriesAnswer>) => {
+  const seriesTool = async (change: (archive: SeriesArchive) => Promise<SeriesAnswer>) => {
     try {
       const { source, writer } = await writerFor();
-      try { return json(await change(await source.loadPhotos(), writer)); }
+      const reread = () => { source.invalidate(); return source.loadPhotos(); };
+      try { return json(await change({ photos: await source.loadPhotos(), writer, reread })); }
       finally { source.invalidate(); }
     } catch (error) { return failure(error); }
   };
-  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything; "note" says how to finish what is not done.';
+  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why. "saved" says whether this call changed anything, or "unknown" when the connection was lost; "note" says how to finish what is not done.';
   const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
   const moveShape = z.boolean().optional().describe('true: also take photos out of another series they are in. Only when the user wants that; otherwise they are refused.');
 
@@ -404,7 +405,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, input => seriesTool((photos, writer) => createSeries(photos, writer, input)));
+  }, input => seriesTool(archive => createSeries(archive, input)));
 
   server.registerTool('update_series', {
     title: 'Change a photo series',
@@ -418,14 +419,14 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       move: moveShape,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, input => seriesTool((photos, writer) => updateSeries(photos, writer, input)));
+  }, input => seriesTool(archive => updateSeries(archive, input)));
 
   server.registerTool('dissolve_series', {
     title: 'Dissolve a photo series',
     description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption send the call again with the id of the series.`,
     inputSchema: { series: z.string().describe('Id or whole name, from list_series.') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, ({ series }) => seriesTool((photos, writer) => dissolveSeries(photos, writer, series)));
+  }, ({ series }) => seriesTool(archive => dissolveSeries(archive, series)));
 
   server.registerTool('suggest_face_name', {
     title: 'Suggest who a face is',
