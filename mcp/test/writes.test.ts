@@ -522,7 +522,10 @@ describe('many photos at once, details and Claude\'s own notes', () => {
 
   it('writes file details of the scan that is shown when it is saved', async () => {
     firestore.put('photoFiles/p1', { scans: { 'p1-legacy-v1': { comment: 'Vzorov', printSize: '9 × 13 cm', printSizeCalculated: true, back: 'Eva' } } });
-    const { data } = await call('update_file_details', { photoId: 'p1', printSize: '10 × 15 cm', back: '' });
+    const refused = await call('update_file_details', { photoId: 'p1', printSize: '10 × 15 cm', back: '' });
+    expect(refused.text).toMatch(/Nothing was saved.*back \("Eva"\).*replace: true/);
+    expect(commits()).toBe(0);
+    const { data } = await call('update_file_details', { photoId: 'p1', printSize: '10 × 15 cm', back: '', replace: true });
     expect(data).toMatchObject({ saved: true, photoId: 'p1', now: { printSize: '10 × 15 cm', back: null }, before: { printSize: '9 × 13 cm', back: 'Eva' } });
     expect(firestore.get('photoFiles/p1')).toEqual({ scans: { 'p1-legacy-v1': { comment: 'Vzorov', printSize: '10 × 15 cm' } }, ...SIGNED });
     const count = commits();

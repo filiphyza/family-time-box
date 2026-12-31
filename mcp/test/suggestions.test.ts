@@ -230,19 +230,33 @@ describe('file details', () => {
   it('has only what changes, for the scan that is shown', () => {
     expect(planFileDetails(photo('p1'), { path: ' Album\\img1.tif ', back: 'Na rube: Ján Vzor' })).toEqual({ [path('path')]: 'Album\\img1.tif', [path('back')]: 'Na rube: Ján Vzor' });
     expect(planFileDetails({ ...photo('p1'), originalRevision: 'rev.2' }, { originalScan: 'img7' })).toEqual({ [path('originalScan', 'rev.2')]: 'img7' });
-    expect(planFileDetails(withDetails({ back: 'x', path: 'y' }), { back: 'x', path: 'z' })).toEqual({ [path('path')]: 'z' });
+    expect(planFileDetails(withDetails({ back: 'x', path: 'y' }), { back: 'x', path: 'z' }, true)).toEqual({ [path('path')]: 'z' });
     expect(planFileDetails(withDetails({ back: 'x' }), { back: 'x' })).toEqual({});
   });
 
   it('removes a detail with an empty text, and a typed print size is not a calculated one', () => {
     const calculated = withDetails({ printSize: '9 × 13 cm', printSizeCalculated: true, back: 'x' });
-    const cleared = planFileDetails(calculated, { back: '  ' });
+    const cleared = planFileDetails(calculated, { back: '  ' }, true);
     expect(Object.entries(cleared)).toEqual([[path('back'), undefined]]);
     expect(planFileDetails(photo('p1'), { back: '' })).toEqual({});
     for (const [printSize, stored] of [['9 × 13 cm', {}], ['10 × 15 cm', { [path('printSize')]: '10 × 15 cm' }], ['', { [path('printSize')]: undefined }]] as const) {
       const patch = planFileDetails(calculated, { printSize });
       expect(patch).toStrictEqual({ ...stored, [path('printSizeCalculated')]: undefined });
     }
+  });
+
+  it('replaces or removes a value only with replace, and names what is there', () => {
+    const full = withDetails({ path: 'Album\\img1.tif', originalScan: 'img7', printSize: '9 × 13 cm', back: 'Ján Vzor 1950' });
+    for (const [field, value] of [['path', 'Album\\img1.tif'], ['originalScan', 'img7'], ['printSize', '9 × 13 cm'], ['back', 'Ján Vzor 1950']] as const) {
+      for (const next of ['iné', ' ']) {
+        expect(() => planFileDetails(full, { [field]: next })).toThrow(new RegExp(`Nothing was saved.*${field} \\("${value.replace(/\\/g, '\\\\')}"\\).*replace: true`));
+        expect(planFileDetails(full, { [field]: next }, true)).toHaveProperty([path(field)]);
+      }
+      expect(planFileDetails(full, { [field]: ` ${value} ` })).toEqual({});
+    }
+    // One that is empty does not go through beside one that is refused, and each of these is named.
+    expect(() => planFileDetails(withDetails({ back: 'a', path: 'b' }), { back: 'x', path: 'y', printSize: 'z' })).toThrow(/path \("b"\); back \("a"\)/);
+    expect(planFileDetails(withDetails({ printSize: '9 × 13 cm', printSizeCalculated: true }), { printSize: '10 × 15 cm' })).toHaveProperty([path('printSize')], '10 × 15 cm');
   });
 
   it('refuses what is too long, nothing at all, and the texts of the file itself', () => {

@@ -442,7 +442,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
   const detail = z.string().max(MOST_LETTERS).optional();
   server.registerTool('update_file_details', {
     title: 'Edit the file details of a photo',
-    description: `Sets what is known about the file and the print of the scan that is shown: path, original scan, print size and text on the back. ${onlyWhenAsked} File data belongs here, not in notes. Only the given details change; a value that is there is replaced, and an empty text removes it, so look at get_photo first. The file's own texts (title, comment, keywords…) cannot be changed. "before" and "now" have the given details as they were and as they are.`,
+    description: `Sets what is known about the file and the print of the scan that is shown: path, original scan, print size and text on the back. ${onlyWhenAsked} File data belongs here, not in notes. Only the given details change. One that already has a different value is replaced, or removed with an empty text, only with replace: true; otherwise the whole call is refused, nothing is saved, and the answer names the present value. A print size that the app only calculated counts as empty. The file's own texts (title, comment, keywords…) cannot be changed. "before" and "now" have the given details as they were and as they are.`,
     // Strict, so that a text of the file is refused and not silently left out.
     inputSchema: z.strictObject({
       photoId: z.string(),
@@ -450,14 +450,15 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       originalScan: detail.describe('Name of the scan this file was made from, e.g. "img100".'),
       printSize: detail.describe('Size of the paper print, e.g. "9 × 13 cm".'),
       back: detail.describe('Text on the back of the print, word for word.'),
+      replace: z.boolean().optional().describe('true: allow replacing or removing values that are there. Only when the user wants that.'),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  }, async ({ photoId, ...input }) => {
+  }, async ({ photoId, replace, ...input }) => {
     try {
       const { source, writer } = await writerFor();
       let sent: PhotoPatch | undefined, before = {}, now = {};
       const { patch: written } = await writer.updatePhoto(photoId, photo => {
-        const patch = planFileDetails(photo, input), scanId = shownScanId(photo), stored = photo.fileDetails?.[scanId], given = EDITABLE.filter(field => input[field] !== undefined);
+        const patch = planFileDetails(photo, input, replace), scanId = shownScanId(photo), stored = photo.fileDetails?.[scanId], given = EDITABLE.filter(field => input[field] !== undefined);
         now = Object.fromEntries(given.map(field => [field, input[field]!.trim() || null]));
         // The plan runs again when no answer came to a save that went through: then this is what was there before it.
         if (!Object.keys(patch).length && sent) return null;

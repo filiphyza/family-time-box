@@ -92,19 +92,24 @@ export const planPhotoDetails: typeof suggestedDetails = (photo, input, knownPho
 // These save without a review step. Of the notes, only paragraphs that Claude wrote can be changed or removed. The mark
 // of a guess can be set but not cleared, because only the family can say that something is certain.
 
-/** What people can change about the file of the shown scan, by the app's own rule. '' removes a detail; an empty patch: it is all so already. */
-export const planFileDetails = (photo: ArchivePhoto, input: Partial<Record<EditableDetail, string>>): PhotoPatch => {
+/** What people can change about the file of the shown scan, by the app's own rule. '' removes a detail; an empty patch: it is all so already. A value that is there is only replaced or removed with `replace`. */
+export const planFileDetails = (photo: ArchivePhoto, input: Partial<Record<EditableDetail, string>>, replace = false): PhotoPatch => {
   const others = Object.keys(input).filter(field => !EDITABLE.includes(field as EditableDetail));
   if (others.length) throw new Error(`Only ${EDITABLE.join(', ')} can be changed. The file's own texts stay as they are (${others.join(', ')}).`);
   const given = EDITABLE.filter(field => input[field] !== undefined), scanId = shownScanId(photo);
   if (!given.length) throw new Error(`Give at least one of ${EDITABLE.join(', ')}.`);
+  const stored = photo.fileDetails?.[scanId], blocked: string[] = [];
   let after = photo as Photo;
   for (const field of given) {
     const value = input[field]!.trim();
     if (value.length > MOST_LETTERS) throw new Error(`Keep ${field} under ${MOST_LETTERS} characters.`);
+    // A print size that was only calculated from the scan is nothing that anybody entered.
+    const current = field === 'printSize' && stored?.printSizeCalculated ? '' : stored?.[field]?.trim();
+    if (current && current !== value && !replace) blocked.push(`${field} ("${current}")`);
     after = withDetail(after, scanId, field, value);
   }
-  const stored = photo.fileDetails?.[scanId], next = after.fileDetails![scanId]!;
+  if (blocked.length) throw new Error(`Nothing was saved: this would replace or remove what is already there: ${blocked.join('; ')}. If the user wants that, repeat with replace: true.`);
+  const next = after.fileDetails![scanId]!;
   return Object.fromEntries([...EDITABLE, 'printSizeCalculated' as const].filter(field => stored?.[field] !== next[field]).map(field => [`fileDetails.${scanId}.${field}`, next[field]]));
 };
 

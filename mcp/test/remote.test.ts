@@ -315,7 +315,8 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await call(client, 'set_needs_rescan', { photoIds: ['p4'], needsRescan: false });
     expect(await record('photos/p4')).toEqual({ ...before, needsRescan: false, changedBy: MEMBER, changedVia: 'claude' });
     expect((await call(client, 'update_file_details', { photoId: 'p4', back: 'Ján Vzor', path: 'Vzorov\\img4.tif' })).data.saved).toBe(true);
-    await call(client, 'update_file_details', { photoId: 'p4', path: '' });
+    expect((await call(client, 'update_file_details', { photoId: 'p4', path: '' })).text).toContain('replace: true');
+    await call(client, 'update_file_details', { photoId: 'p4', path: '', replace: true });
     expect((await record('photoFiles/p4'))!.scans).toEqual({ 'p4-legacy-v1': { back: 'Ján Vzor' } });
     const { notes } = (await call(client, 'add_photo_notes', { photoId: 'p4', text: 'Dvor' })).data;
     expect((await call(client, 'edit_photo_note', { photoId: 'p4', paragraph: notes, replacement: 'Záhrada' })).data.notes).toMatch(/^Poznámka \(Claude, \d+\. \d+\. \d{4}\):\nZáhrada$/);

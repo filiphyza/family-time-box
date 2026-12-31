@@ -86,7 +86,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 |---|---|
 | `add_photo_notes` | Adds a paragraph to a photo's internal notes, under the heading "Poznámka (Claude, 22. 12. 2026):" |
 | `edit_photo_note` | Replaces one paragraph that Claude wrote, or removes it with `remove: true` |
-| `update_file_details` | Path, original scan, print size and text on the back, for the scan that is shown; an empty text removes a detail |
+| `update_file_details` | Path, original scan, print size and text on the back, for the scan that is shown; an empty text removes a detail. What is there is only replaced or removed with `replace: true` |
 | `set_needs_rescan` | Sets or clears "Needs rescanning" on up to 50 photos |
 | `mark_photo_unconfirmed` | Marks a photo's date, place or people as something the family is not sure about |
 
@@ -97,9 +97,10 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
   empty line ends a paragraph, so Claude's text is stored without empty lines. The date is the day in Slovakia.
 - A replacement keeps a clear heading: the mark at the very start, or words without punctuation before it and ":" after it
   ("… (Claude, 22. 12. 2026) k fotke:" too, as a whole line). Any other first line may be a sentence, so it is replaced too and gets the usual heading. New text with
-  other brackets that name Claude, or with its heading in bold (`**…**`), is refused.
+  other brackets that name Claude is refused, and so is a heading in bold with the colon inside it (`**Poznámka (Claude, …):**`).
+  A whole first line `**Poznámka (Claude, …)**:` is accepted as a heading and kept, with today's date.
 - The file's own texts (title, comment, keywords…) cannot be changed.
-- File data belongs in `update_file_details`, not in notes. It replaces a value that is there; the answer has the old and the new one.
+- File data belongs in `update_file_details`, not in notes. A value that is there is refused, with its text in the message, unless called with `replace: true`; a print size that was only calculated counts as empty. The answer has the old and the new values.
 
 | Tool | What it does |
 |---|---|
