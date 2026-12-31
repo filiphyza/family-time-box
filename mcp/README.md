@@ -92,8 +92,8 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 - These save at once, without a review step. The mark of a guess can be set but not cleared: the family does that in the app.
 - A paragraph of the notes counts as Claude's when its first line names Claude and a date in brackets. All others are refused. An
   empty line ends a paragraph, so Claude's text is stored without empty lines. The date is the day in Slovakia.
-- A replacement keeps a clear heading: the mark at the very start, or a first line with it that ends in ":" and has no other
-  punctuation. Any other first line may be a sentence, so it is replaced too and gets the usual heading. New text with
+- A replacement keeps a clear heading: the mark at the very start, or words without punctuation before it and ":" after it
+  ("… (Claude, 22. 12. 2026) k fotke:" too, as a whole line). Any other first line may be a sentence, so it is replaced too and gets the usual heading. New text with
   other brackets that name Claude is refused.
 - The file's own texts (title, comment, keywords…) cannot be changed.
 - File data belongs in `update_file_details`, not in notes.

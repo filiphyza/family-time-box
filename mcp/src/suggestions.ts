@@ -124,7 +124,7 @@ const CLAUDE = /(?<![\p{L}\p{N}_])Claude(?![\p{L}\p{M}\p{N}_])/u, DAY = /(?<!\d)
 /** The day right after the name, which is when Claude wrote it; brackets can have other dates. */
 const WRITTEN = new RegExp(`(${CLAUDE.source}[\\s,]*)${DAY.source}`, 'u');
 /** Brackets of any kind that name Claude, dated or not; one pair can stand inside. */
-const IN_BRACKETS = new RegExp(`[(\\[](?:[^()\\[\\]\\n]|\\([^()\\n]*\\))*${CLAUDE.source}`, 'u');
+const IN_BRACKETS = new RegExp(`[({\\[](?:[^(){}\\[\\]\\n]|\\([^()\\n]*\\))*${CLAUDE.source}`, 'u');
 const sameLines = (text: string) => text.replace(LINE_END, '\n').trim();
 /** Without empty lines: what comes after one is a paragraph of its own, has no heading, and would count as a person's. */
 const oneParagraph = (text: string) => sameLines(text).replace(EMPTY_LINES, '\n');
@@ -135,16 +135,17 @@ export const isClaudesParagraph = (paragraph: string): boolean => Boolean(claude
 
 const headingOf = (today: string) => `Poznámka (Claude, ${today}):`;
 /**
- * A paragraph as heading, with today's date, the space after it, and text. A heading is the mark at the very start, or a
- * whole first line with the mark that ends in ":" and has no other punctuation. Anything else may be a sentence, which must
- * not stay under a new date, so then there is none.
+ * A paragraph as heading, with today's date, the space after it, and text. A heading is the mark at the very start; words
+ * without punctuation, the mark and ":"; or a whole first line with the mark that ends in ":" and has no other punctuation.
+ * Anything else may be a sentence, which must not stay under a new date, so then there is none.
  */
 const splitHeading = (paragraph: string, today: string): { heading: string; gap: string; text: string } | undefined => {
   const whole = paragraph.trim(), line = whole.split(LINE_END)[0].trimEnd(), [mark] = claudesMark(line) ?? [];
   if (!mark || !WRITTEN.test(mark)) return undefined;
-  const start = line.indexOf(mark), before = line.slice(0, start), after = line.slice(start + mark.length), others = before + after.replace(/:$/, '');
-  if (start && (!after.endsWith(':') || /[.,:;!?]/.test(others) || IN_BRACKETS.test(others))) return undefined;
-  const rest = start ? after : /^(?:\s*:)?/.exec(after)![0], text = whole.slice(start + mark.length + rest.length);
+  const start = line.indexOf(mark), before = line.slice(0, start), after = line.slice(start + mark.length), colon = /^\s*:/.exec(after)?.[0];
+  const rest = colon ?? (start ? after : ''), others = before + rest.replace(/:$/, '');
+  if (start && (!rest.endsWith(':') || /[.,:;!?]/.test(others) || IN_BRACKETS.test(others))) return undefined;
+  const text = whole.slice(start + mark.length + rest.length);
   return { heading: before + mark.replace(WRITTEN, (_, name) => name + today) + rest, gap: /^\s*/.exec(text)![0], text: text.trimStart() };
 };
 
