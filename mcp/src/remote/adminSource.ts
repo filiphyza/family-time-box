@@ -92,7 +92,9 @@ export class AdminSource implements ArchiveSource {
       const [doc, index, notes, files] = await Promise.all([tx.get(ref), tx.get(this.db.collection(PHOTO_INDEX_COLLECTION).doc(id)), tx.get(notesRef), tx.get(filesRef).catch(detailsUnreadable)]);
       if (!doc.exists) throw new Error(`No photo with id "${id}".`);
       const photo = toArchivePhoto(withFiles(withNotes(withIndexes({ id, ...doc.data() }, index.exists ? index.data() : undefined), notes.data()), files.data()));
-      const patch = plan(photo), { photo: own, details } = splitPatch(patch);
+      const patch = plan(photo);
+      if (!patch) return { before: photo, patch };
+      const { photo: own, details } = splitPatch(patch);
       const { detectedFaces, detectedFaceCount, ...before } = photo;
       if (Object.keys(own).length) this.write(tx, ref, notesRef, own);
       if (details.length) this.writeDetails(tx, filesRef, files.exists, details);

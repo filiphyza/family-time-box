@@ -180,6 +180,36 @@ describe('suggestion tools against Firestore', () => {
     expect(firestore.get('photos/p3')!.location).toBe('Skalica');
   });
 
+  it('writes and backs up nothing when there is nothing to do', async () => {
+    await call('create_series', { name: 'Vzorov', photoIds: ['p1'] });
+    const { series } = firestore.get('photos/p1') as any, id = series.id, before = firestore.docs.get('photos/p1');
+    expect(firestore.get('photos/p1')).toMatchObject({ series: { id, name: 'Vzorov' }, ...SIGNED });
+    const backups = async () => (await readFile(nodePath.join(home, 'backups', (await readdir(nodePath.join(home, 'backups')))[0]), 'utf8')).split('\n').length;
+    const count = await backups();
+    expect((await call('update_series', { series: id, addPhotoIds: ['p1'] })).data).toMatchObject({ saved: true, results: [{ photoId: 'p1', done: true }] });
+    expect(firestore.docs.get('photos/p1')).toBe(before);
+    expect(await backups()).toBe(count);
+    await call('update_series', { series: id, removePhotoIds: ['p1'] });
+    expect(firestore.get('photos/p1')).toMatchObject({ notInSeries: [id] });
+    expect(firestore.get('photos/p1')).not.toHaveProperty('series');
+  });
+
+  it('a photo moved to another series between the read and the write is refused', async () => {
+    let raced = false;
+    firestore.beforePatch = path => { if (!raced && path === 'photos/p2') { raced = true; firestore.put(path, { ...firestore.get(path)!, series: { id: 'other', name: 'Svadba vo Vzorove' } }); } };
+    const { results, series } = (await call('create_series', { name: 'Vzorov', photoIds: ['p1', 'p2', 'p3'], move: true })).data;
+    expect(results).toMatchObject([{ done: true }, { photoId: 'p2', done: false, reason: expect.stringContaining('Svadba vo Vzorove') }, { done: true }]);
+    expect(series.photos).toBe(2);
+    expect((firestore.get('photos/p2') as any).series.id).toBe('other');
+  });
+
+  it('a refused sign-in is told once, not for each photo', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => init?.method && url.endsWith(':commit') ? reply(403, {}) : firestore.handle(url, init)));
+    const result = await call('create_series', { name: 'Vzorov', photoIds: ['p1', 'p2'] });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('Firebase refused access');
+  });
+
   it('refuses to overwrite a confirmed value', async () => {
     const result = await call('suggest_photo_details', { photoId: 'p1', location: 'Bratislava' });
     expect(result.isError).toBe(true);

@@ -119,12 +119,16 @@ export const personResolver = (tree: FamilyTreeData): PersonResolver => {
 
 const seriesOf = ({ id, name, cover }: SeriesRef) => ({ id, name, cover: Boolean(cover) });
 
-/** The series with this id or name; undefined when there is none. Of two with the same name none is guessed. */
-export const findSeries = (photos: ArchivePhoto[], reference: string): PhotoSeries | undefined => {
+/** The series called so. After an interrupted rename some photos still have the old name; the series is found by both. */
+export const seriesCalled = (all: PhotoSeries[], name: string) => all.filter(({ photos }) => photos.some(photo => fold(photo.series!.name) === fold(name)));
+
+/** The series with this id or name. Of two with the same name none is guessed. */
+export const findSeries = (photos: ArchivePhoto[], reference: string): PhotoSeries => {
   const all = collectSeries(photos as Photo[]), value = reference.trim();
-  const named = all.filter(({ name }) => fold(name) === fold(value)), found = all.find(({ id }) => id === value);
-  if (!found && named.length > 1) throw new Error(`Several series are called "${reference}": ${named.map(({ id, photos: { length } }) => `${length} ${length === 1 ? 'photo' : 'photos'} [id ${id}]`).join('; ')}. Use the id of the one you mean.`);
-  return found ?? named[0];
+  const named = seriesCalled(all, value), found = all.find(({ id }) => id === value) ?? named[0];
+  if (found?.id !== value && named.length > 1) throw new Error(`Several series are called "${reference}": ${named.map(({ id, photos: { length } }) => `${length} ${length === 1 ? 'photo' : 'photos'} [id ${id}]`).join('; ')}. Use the id of the one you mean.`);
+  if (!found) throw new Error(`There is no series "${reference}". list_series shows all of them.`);
+  return found;
 };
 
 export interface PhotoSummary {
@@ -205,7 +209,7 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
 
   const matches = photos.filter(photo => {
     if (person && !resolver.photoIsOf(photo, person)) return false;
-    if (search.series && (!series || photo.series?.id !== series.id)) return false;
+    if (series && photo.series?.id !== series.id) return false;
     if (search.needsRescan !== undefined && search.needsRescan !== Boolean(photo.needsRescan)) return false;
     if (tag && !photo.tags.some(value => fold(value) === tag)) return false;
     if (location && !fold(confirmedValue(photo, 'location')).includes(location)) return false;
@@ -238,7 +242,6 @@ export const searchPhotos = (photos: ArchivePhoto[], tree: FamilyTreeData, searc
   const page = matches.slice(offset, offset + limit);
   const notes = [
     ...(person && !('id' in person) ? [`"${search.person}" is not in the family tree; matched photo tags by name only.`] : []),
-    ...(search.series && !series ? [`There is no series "${search.series}".`] : []),
   ];
   return {
     total: matches.length,

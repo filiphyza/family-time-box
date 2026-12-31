@@ -289,6 +289,23 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
     await files.delete();
   });
 
+  it('makes, changes and dissolves a series', async () => {
+    const { client } = await authorizeAndConnect(), photo = async (id: string) => (await db.doc(`photos/${id}`).get()).data()!;
+    const before = await photo('p4'), backups = async () => (await db.collection('mcpBackups').get()).size;
+    const { series } = (await call(client, 'create_series', { name: 'Vzorov', photoIds: ['p3', 'p4'], coverPhotoId: 'p4' })).data;
+    expect(series).toMatchObject({ name: 'Vzorov', photos: 2 });
+    expect((await photo('p4')).series).toEqual({ id: series.id, name: 'Vzorov', cover: true });
+    expect((await call(client, 'list_series')).data.series).toMatchObject([{ id: series.id, coverPhotoId: 'p4' }]); // not from the cache
+    const count = await backups();
+    expect((await call(client, 'update_series', { series: series.id, addPhotoIds: ['p3'] })).data.results).toEqual([{ photoId: 'p3', done: true }]);
+    expect(await backups()).toBe(count);
+    await call(client, 'update_series', { series: 'Vzorov', name: 'Výlet', removePhotoIds: ['p3'] });
+    expect([(await photo('p3')).series, (await photo('p3')).notInSeries, (await photo('p4')).series.name]).toEqual([undefined, [series.id], 'Výlet']);
+    expect((await call(client, 'dissolve_series', { series: 'Výlet' })).data).toMatchObject({ saved: true, series: { photos: 0 } });
+    expect(await photo('p4')).toEqual({ ...before, changedBy: MEMBER, changedVia: 'claude' });
+    await client.close();
+  });
+
   it('the local connector writes them under the real rules, and notices a change of any record it read', async () => {
     const home = process.env.FTB_MCP_HOME = await mkdtemp(path.join(os.tmpdir(), 'ftb-remote-'));
     const token = await idTokenFor(MEMBER), real = fetch, scan = '7b.x`y\\-1', files = db.doc('photoFiles/p1');

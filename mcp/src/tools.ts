@@ -2,12 +2,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CachedArchive, imageReference, type ImageVariant } from './archive';
+import { CachedArchive, imageReference, type ArchivePhoto, type ImageVariant, type SuggestionWriter } from './archive';
 import { documentDetail, documentTitle, MAX_DOCUMENT_NAME, MAX_DOCUMENT_TEXT, newDocument, pageImage, planDocumentUpdate, searchDocuments } from './documents';
 import { prepareDocumentPages, readableCopy, storeDocumentPages } from './documentPages';
 import { AuthError } from './firestoreSource';
+import { MAX_PHOTOS } from './photoSaver';
 import { prepareUploadFile } from './upload';
 import { archiveOverview, familyTreeView, listPeople, personDetail, photoDetail, searchPhotos } from './queries';
+import { createSeries, dissolveSeries, listSeries, MAX_SERIES_NAME, updateSeries, type SeriesAnswer } from './series';
 import { MAX_NOTE, planAddNotes, planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion } from './suggestions';
 import { describeTreeSuggestion, projectTree, suggestionNeeds, treeSuggestionsProblem, withNeeds } from '../../utils/treeSuggestions';
 
@@ -33,6 +35,7 @@ Reading is free. Changes to dates, places, descriptions, names and the tree are 
 - Do not suggest in bulk unless the user asked for it. Tell the user what you suggested; they see it after reloading the app.
 - withdraw_suggestion removes your own pending suggestions if you were wrong.
 - Two tools save at once, without review: add_photo_notes adds text to a photo's internal notes, and mark_photo_unconfirmed marks a date, place or person as a guess. Use them only when the user asked for that change, and say what you saved. Neither can remove anything: editing notes and clearing a mark is done by the family in the app.
+- Photo series (one event: a wedding, a trip) are not suggestions either: create_series, update_series and dissolve_series save at once, without review. Use them only when the user asked for that change, and say what you saved, also for which photos it was not ("results" has a line for each). A photo is in one series at most: move: true takes it out of another one, so pass it only when the user wants that.
 - People may share a full name. What must be unique is the combination of full name, maiden name and birth date. So the same name does not mean the same person: compare maiden names and birth dates, use ids when a name is shared, and give the birthDate and maidenName you know for a new person.
 - The app always shows a person's name together with the years of birth and death, "Ján Hyža (1930 - 1999)"; "?" stands for an unknown year, as in "(1960 - ?)" or "(? - ?)", and a single year, "(1960)", means the family confirmed that the person still lives ("living": true). Never conclude from a missing date of death that someone lives. A tagged name without years has no card in the family tree, or is shared by several people and nobody chose which one. Results carry this as "label". Write people that way when you talk to the user, and never type years into a name yourself.
 - To add several generations, do not wait for the family to confirm each layer: suggest_relative returns the new person's personId at once, and that id works as "person" (or "name") in the next suggest_relative or suggest_person_details. The app shows such a branch together and can confirm it in one step.
@@ -121,6 +124,18 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
     try {
       const { photos, tree } = await load();
       return json(searchPhotos(photos, tree, search));
+    } catch (error) { return failure(error); }
+  });
+
+  server.registerTool('list_series', {
+    title: 'List photo series',
+    description: 'Photo series of the archive (photos of one event), by name: id, name, dates, number of photos and cover photo. For the photos of one use search_photos with series.',
+    inputSchema: { text: z.string().optional().describe('Words that must all appear in the name (accents and case are ignored).') },
+    annotations: readOnly,
+  }, async ({ text }) => {
+    try {
+      const source = await archive();
+      return json(listSeries(await source.loadPhotos(), text));
     } catch (error) { return failure(error); }
   });
 
@@ -367,6 +382,50 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       return json({ saved: true, photoId, marked, ...(alreadyMarked.length ? { alreadyMarked } : {}) });
     } catch (error) { return failure(error); }
   });
+
+  const seriesTool = async (change: (photos: ArchivePhoto[], writer: SuggestionWriter) => Promise<SeriesAnswer>) => {
+    try {
+      const { source, writer } = await writerFor();
+      try { return json(await change(await source.loadPhotos(), writer)); }
+      finally { source.invalidate(); }
+    } catch (error) { return failure(error); }
+  };
+  const savesAtOnce = 'Saves at once (no review), so only when the user asked for this change; then say what was saved. "results" has a line for every photo: whether it is done, and if not, why.';
+  const photoIdList = z.array(z.string()).max(MAX_PHOTOS);
+  const moveShape = z.boolean().optional().describe('true: also take photos out of another series they are in. Only when the user wants that; otherwise they are refused.');
+
+  server.registerTool('create_series', {
+    title: 'Create a photo series',
+    description: `Makes a new series of photos of one event, from at least one photo. ${savesAtOnce} A name that another series has is refused. If only some photos could be saved, the series exists: go on with update_series as the note says.`,
+    inputSchema: {
+      name: z.string().max(MAX_SERIES_NAME).describe('Name of the series, in the archive\'s language (usually Slovak).'),
+      photoIds: photoIdList.min(1).describe(`Up to ${MAX_PHOTOS}; add more with update_series.`),
+      coverPhotoId: z.string().optional().describe('One of photoIds that stands for the series in the gallery. Default: the first one the app shows.'),
+      move: moveShape,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, input => seriesTool((photos, writer) => createSeries(photos, writer, input)));
+
+  server.registerTool('update_series', {
+    title: 'Change a photo series',
+    description: `Renames a series, sets its cover, adds photos or takes photos out. ${savesAtOnce} Photos that are taken out stay in the archive, and the app does not suggest this series for them again. A series without photos is gone. After an interruption the same call finishes the rest.`,
+    inputSchema: {
+      series: z.string().describe('Id or whole name, from list_series.'),
+      name: z.string().max(MAX_SERIES_NAME).optional().describe('New name.'),
+      coverPhotoId: z.string().optional().describe('The photo of the series that stands for it in the gallery.'),
+      addPhotoIds: photoIdList.optional().describe(`Up to ${MAX_PHOTOS} together with removePhotoIds.`),
+      removePhotoIds: photoIdList.optional(),
+      move: moveShape,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, input => seriesTool((photos, writer) => updateSeries(photos, writer, input)));
+
+  server.registerTool('dissolve_series', {
+    title: 'Dissolve a photo series',
+    description: `Ends a series: its photos stay in the archive, but no longer belong together. ${savesAtOnce} After an interruption the same call finishes the rest.`,
+    inputSchema: { series: z.string().describe('Id or whole name, from list_series.') },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, ({ series }) => seriesTool((photos, writer) => dissolveSeries(photos, writer, series)));
 
   server.registerTool('suggest_face_name', {
     title: 'Suggest who a face is',

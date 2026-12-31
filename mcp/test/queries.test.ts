@@ -66,9 +66,7 @@ describe('searchPhotos', () => {
   it('filters by series and by scans to be made again', () => {
     expect(ids(searchPhotos(inSeries, tree, { series: 's1' }))).toEqual(['p2', 'p1']);
     expect(ids(searchPhotos(inSeries, tree, { series: 'vylet do VZOROVA' }))).toEqual(['p2', 'p1']);
-    const none = searchPhotos(inSeries, tree, { series: 'Svadba' }); // not the photos without a series
-    expect(ids(none)).toEqual([]);
-    expect(none.note).toContain('no series "Svadba"');
+    expect(() => searchPhotos(inSeries, tree, { series: 'Svadba' })).toThrow('no series "Svadba"'); // not the photos without a series
     expect(ids(searchPhotos(inSeries, tree, { needsRescan: true }))).toEqual(['p1']);
     expect(ids(searchPhotos(inSeries, tree, { needsRescan: false }))).toEqual(['p2', 'p4', 'p3']);
     const twice = inSeries.map(photo => photo.id === 'p4' ? { ...photo, series: { id: 's2', name: 'Výlet do Vzorova' } } : photo);

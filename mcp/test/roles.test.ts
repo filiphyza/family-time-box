@@ -91,7 +91,8 @@ describe('what a relative gets', () => {
   it('is sent to the app for a correction, and changes nothing', async () => {
     const records = archive(), before = structuredClone(records), call = await connect(records, 'relative');
     for (const [name, args] of [['suggest_photo_details', { photoId: 'p3', date: '1975', reason: 'x' }], ['add_photo_notes', { photoId: 'p3', text: 'x' }],
-      ['update_document', { documentId: 'd1', name: 'x' }], ['suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' }], ['withdraw_suggestion', { photoId: 'p3', field: 'date' }]] as const)
+      ['update_document', { documentId: 'd1', name: 'x' }], ['suggest_relative', { person: 'Filip Hyža', relation: 'spouse', name: 'Veronika Hyžová' }], ['withdraw_suggestion', { photoId: 'p3', field: 'date' }],
+      ['create_series', { name: 'Vzorov', photoIds: ['p3'] }], ['update_series', { series: 'Vzorov', name: 'x' }], ['dissolve_series', { series: 'Vzorov' }]] as const)
       expect(await call(name, args)).toContain('“Suggest a correction” in the app');
     expect(await call('list_tree_suggestions')).toContain('“Suggest a correction” in the app');
     expect(records).toEqual(before);
@@ -118,6 +119,15 @@ describe('file details in the hosted form', () => {
     expect(records).toEqual(before);
     warn.mockRestore();
   });
+});
+
+it('series are saved in the hosted form, and nothing is written when there is nothing to do', async () => {
+  const records = archive(), call = await connect(records, 'editor'), made = JSON.parse(await call('create_series', { name: 'Vzorov', photoIds: ['p1', 'p2'], coverPhotoId: 'p2' }));
+  expect(records['photos/p2']).toMatchObject({ series: { id: made.series.id, name: 'Vzorov', cover: true }, changedBy: 'eva@example.com', changedVia: 'claude' });
+  const before = structuredClone(records);
+  expect(JSON.parse(await call('update_series', { series: 'Vzorov', addPhotoIds: ['p1', 'p2'], coverPhotoId: 'p2' })).results).toEqual([{ photoId: 'p1', done: true }, { photoId: 'p2', done: true }]);
+  expect(records).toEqual(before); // no backup either
+  expect(JSON.parse(await (await connect(records, 'relative'))('list_series')).series).toMatchObject([{ name: 'Vzorov', photos: 2, coverPhotoId: 'p2' }]);
 });
 
 it('relationships are seen from the place of whoever is signed in, whatever the stored starting person', async () => {

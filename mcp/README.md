@@ -58,6 +58,7 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 |---|---|
 | `archive_overview` | Totals, photos per decade, gaps (undated, no people, unnamed faces), top people, places and tags |
 | `search_photos` | Words (accents ignored; also in what the files say), person, tag, series, place, date range, gaps, photos to be scanned again; paged |
+| `list_series` | Photo series: name, dates, number of photos, cover |
 | `get_photo` | Metadata and notes, confirmed vs unconfirmed AI suggestions, detected vs named faces, series, needs rescanning, other scans, and the [file details](../FILE_DETAILS.md) of each scan |
 | `view_photo` | Thumbnails (up to 8), or the restored or original scan (up to 2; over 3.75 MB falls back to the thumbnail) |
 | `list_people` | Family tree people with relationships to the person who is signed in and photo counts, plus names tagged but not in the tree |
@@ -87,6 +88,17 @@ After pulling changes, run `npm run mcp:build` to rebuild `mcp/dist/server.mjs`.
 
 These save at once, without a review step, so they can only add: notes are never rewritten or shortened, and a mark can be set but
 not cleared. The family edits notes and clears marks in the app.
+
+| Tool | What it does |
+|---|---|
+| `create_series` | Makes a photo series from 1 to 50 photos, optionally with a cover |
+| `update_series` | Renames a series, sets its cover, adds and takes out photos (up to 50 in one call) |
+| `dissolve_series` | Ends a series; its photos stay |
+
+- These save at once too. The rules are the app's own (`utils/photoSeries.ts`), and all of it is in the change history.
+- A photo in another series is refused unless called with `move: true`. A new name that another series has is refused.
+- The answer has a line for every photo. After an interruption the same call finishes the rest; only `create_series` is
+  refused then, because the series exists, and says how to go on with `update_series`.
 
 ### Uploading
 

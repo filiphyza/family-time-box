@@ -196,7 +196,7 @@ export class FirestoreSource implements ArchiveSource {
   }
 
   /** A photo with its notes, file details and faces. The plan is made from all four records, so none of them may have changed, whichever is written. */
-  private updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch) {
+  private updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch | null) {
     return this.retried(async () => {
       const at = (collection: string) => `${collection}/${encodeURIComponent(id)}`;
       const [record, index, notes, files] = await Promise.all([
@@ -206,7 +206,9 @@ export class FirestoreSource implements ArchiveSource {
       const fields = decodeFirestoreFields(record.fields);
       fields.id ||= id;
       const photo = toArchivePhoto(withFiles(withNotes(withIndexes(fields, index && decodeFirestoreFields(index.fields)), notes && decodeFirestoreFields(notes.fields)), files && decodeFirestoreFields(files.fields)));
-      const patch = plan(photo), { photo: own, details } = splitPatch(patch), withNew = 'notes' in own;
+      const patch = plan(photo);
+      if (!patch) return { before: photo, patch };
+      const { photo: own, details } = splitPatch(patch), withNew = 'notes' in own;
       const { detectedFaces, detectedFaceCount, ...before } = photo;
       await appendBackup({ target: `photos/${id}`, fields: Object.keys(patch), before, after: patch });
       await this.commit([

@@ -61,10 +61,11 @@ export const withoutDetails = (error: unknown): undefined => { console.warn('The
 
 /**
  * Writes suggestions and document details. Each update reads the current record, lets `plan` decide the change, and
- * writes only those fields, and only if nobody changed the record in between (else it retries).
+ * writes only those fields, and only if nobody changed the record in between (else it retries). A photo's plan can also
+ * be null: nothing to do, so nothing is written or backed up.
  */
 export interface SuggestionWriter {
-  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch): Promise<{ before: ArchivePhoto; patch: FieldPatch }>;
+  updatePhoto(id: string, plan: (photo: ArchivePhoto) => FieldPatch | null): Promise<{ before: ArchivePhoto; patch: FieldPatch | null }>;
   updateDocument(id: string, plan: (document: ArchiveDocument) => FieldPatch): Promise<void>;
   loadTreeSuggestions(): Promise<FamilyTreeSuggestions>;
   updateTreeSuggestions(plan: (current: FamilyTreeSuggestions) => FamilyTreeSuggestions): Promise<FamilyTreeSuggestions>;
