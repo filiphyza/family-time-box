@@ -8,8 +8,8 @@ The file of a scan says more than its date: a title, a comment, a place, names, 
 |---|---|
 | File name | the name at upload |
 | Path on disk | typed by hand, or filled by the move below. A browser does not tell it |
-| Earlier scan number | the keyword "pôvodný sken: …", or typed |
-| Print size | the keyword "Formát: …", otherwise pixels and resolution from 150 dpi ("about 9 × 13 cm"), or typed |
+| Earlier scan number | the keyword "pôvodný sken: …" or "original scan: …", or typed |
+| Print size | the keyword "Formát: …" or "Print size: …", otherwise pixels and resolution from 150 dpi ("about 9 × 13 cm"), or typed |
 | Title, comment, subject, keywords, author | the Windows tags, XMP, IPTC and EXIF of the file |
 | Taken, camera, GPS position | EXIF, only when it names a camera maker: a scanner's date is not the photo's |
 | Title and comment added by Claude | the file's software tag says "metadata by Claude" |
@@ -23,7 +23,7 @@ TIFF, JPEG, PNG and WebP are read (`utils/fileMetadata.ts`), a TIFF before it is
 
 **The section** is below the internal notes and closed at first. It is about the scan that is shown. Empty texts from the file are left out, and so is a comment that only repeats the title; the four fields that can be changed are always there. While the shown scan has no text on the back but another scan of the photo has one, that is shown, too, as **Text on the back (another scan)**; it can be changed while its scan is shown. Names in the file that are not on the photo are listed with **Add to photo**. A name with a "?" is added without it and marked unconfirmed.
 
-**At upload** the file fills in the photo, with suggestions set to manual or automatic:
+**At upload** the file fills in the photo, with suggestions set to manual or automatic. The keywords may be Slovak, as here, or English (the table is under Downloads):
 
 | In the file | On the photo |
 |---|---|
@@ -51,19 +51,37 @@ Texts that scanners and cameras write on their own are not used. A comment from 
 | In the saved file | From |
 |---|---|
 | Title | the first sentence of the description, otherwise the file's title |
-| Comment | the description, and below it "Dátum: …" ("Dátum: neznámy" when no date is confirmed), "Na rube: …" (text on the back) and the file's own comment when it says something else: "Pôvodný komentár: …", or "Komentár (doplnil Claude): …" |
-| Keywords | "Miesto: …", "Osoba: …" for each person, "Séria: …", tags, "Formát: …", "pôvodný sken: …", "dátum odhadnutý", "Family Time Box foto: …" and the file's other keywords |
+| Comment | the description, and below it the date ("unknown" when none is confirmed), the text on the back and the file's own comment when it says something else, each after its label |
+| Keywords | place, each person, series, tags, print size, earlier scan, whether the date is a guess, the app's number of the photo, and the file's other keywords |
 | Date taken | only a complete date, with the camera's time when the day is the same. "1989" or "1989-03" is in the comment and the XMP date |
 | Author, subject | File details, otherwise the stored picture |
 | Camera, GPS position | the stored picture, otherwise File details |
 | People and face areas | the names on the photo, placed for the version that is saved; a face outside a cropped version is left out |
 | Title, comment and keywords as imported | unchanged, in a part of the XMP that only this app uses |
 
-An unsure place or person has a "?" after it. An enhanced picture is marked as edited with AI. The words are the ones the scans use, so an upload understands a downloaded photo as it does a scan: it takes the date, suggests the place and lists the people. As the description it suggests only the first sentence; the whole text stays under File details. It does not put the photo into its series. "Dátum: neznámy" means no date, so a year in the other texts is not taken for one.
+**The labels** are in the language selected in the app when Download is pressed, and so is the date after "Date:". What the family wrote is never translated.
+
+| | Slovak | English |
+|---|---|---|
+| Keywords | `Miesto: …` | `Place: …` |
+| | `Osoba: …` | `Person: …` |
+| | `Séria: …` | `Series: …` |
+| | `Formát: 9x13 cm`, calculated: `Formát: 9x13 cm (podľa skenu)` | `Print size: 9x13 cm`, calculated: `Print size: 9x13 cm (from the scan)` |
+| | `pôvodný sken: …` | `original scan: …` |
+| | `dátum odhadnutý` | `date estimated` |
+| | `Family Time Box foto: …` | `Family Time Box photo: …` |
+| Comment | `Dátum: 15. júla 1989`, `Dátum: neznámy` | `Date: July 15, 1989`, `Date: unknown` |
+| | `Na rube: …` | `On the back: …` |
+| | `Pôvodný komentár: …` | `Original comment: …` |
+| | `Komentár (doplnil Claude): …` | `Comment (added by Claude): …` |
+
+An upload understands both languages, whatever the app's language is, also mixed in one file. A photo downloaded in one language, uploaded and downloaded in the other has only the labels of the second. The table in the code is `LABELS` in `utils/fileDetails.ts`.
+
+An unsure place or person has a "?" after it. An enhanced picture is marked as edited with AI. The Slovak words are the ones the scans use, and an upload understands a downloaded photo as it does a scan: it takes the date, suggests the place and lists the people. As the description it suggests only the first sentence; the whole text stays under File details. It does not put the photo into its series. "Dátum: neznámy" or "Date: unknown" means no date, so a year in the other texts is not taken for one.
 
 **Left out:** the internal notes, suggestions nobody confirmed and the path on disk. A place that was corrected or a person who was removed is not in the keywords any more, only in the part with the imported texts.
 
-**A relative's download** has nothing from File details, which relatives cannot see: no text on the back, for example. Where the photo has no texts of its own, the title and comment in the stored picture stay, and so do its plain keywords.
+**A relative's download** has nothing from File details, which relatives cannot see: no text on the back, for example. Where the photo has no texts of its own, the title and comment in the stored picture stay as they are, with labels in the language they were written in, and so do its plain keywords.
 
 **Formats:** JPEG, PNG and WebP. Only the details are added, the picture data stays the same byte for byte. In a JPEG they have to fit into 64 kB: very long texts are cut there and end with "…".
 
@@ -132,6 +150,7 @@ In this order:
    ```powershell
    npx firebase-tools deploy --project <projectId> --only "functions:analysis:analyzeNewPhoto,functions:analysis:analyzeArchive,functions:analysis:checkHistory,functions:analysis:historyOfPhotos,functions:analysis:historyOfDocuments,functions:analysis:historyOfPhotoNotes,functions:analysis:historyOfDocumentNotes,functions:analysis:historyOfPhotoFiles,functions:analysis:historyOfArchive,functions:analysis:historyOfMembers,functions:analysis:historyOfSuggestions"
    ```
+   After a change of the labels, `analyzeNewPhoto` and `analyzeArchive` have to be published before the app: they read the same keywords, and would not know the name in a file whose labels are new to them.
 3. **App.** Merging to `main` publishes it. Then the app has to be reloaded on every device, the phones and tablets of the editors as well as your own: a page from before does not take the details along when it turns or joins a scan, and leaves the text on the back behind when it deletes one. Rebuild a local connector with `npm run mcp:build`.
 4. **The move**, last: only the new app shows what leaves the notes. The connector does not see the lines that were moved before its own release, so the move is best made after that one. It adds about two entries per photo to the change history, one for the notes and one for the file details.
 

@@ -423,7 +423,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     const current = getCurrentPhoto(photo.id);
     const same = current && (showsOriginal ? current.originalUrl : current.restoredUrl) === activeImage; // not replaced a moment ago
     const { downloadDetails } = await loadDownloadDetails();
-    return downloadDetails(same ? current : photo, directory, shownVersion);
+    return downloadDetails(same ? current : photo, directory, shownVersion, language);
   };
   const shownFrame = showsOriginal ? undefined : photo.restoredFrame;
   const shownTags = shownFaceTags(photo, showsOriginal);

@@ -1,4 +1,4 @@
-import type { FileDetails, Photo } from '../types';
+import type { FileDetails, Language, Photo } from '../types';
 import type { FileMetadata } from './fileMetadata';
 import { FROM_FILE, shownScanId } from './fileSource';
 import { normalizePersonName, personNameKey } from './people';
@@ -45,25 +45,43 @@ const writtenName = (value: string) => {
   return whole && mark ? `${whole}?` : whole;
 };
 
-/** What the keywords of the scans mean. A place and a name keep the "?" of an unsure one; with two different places there is none. */
+/**
+ * The app's own words in a picture file: keywords, how the lines start that a download adds to the comment (downloadDetails.ts), and
+ * what stands there instead of a date, so that nobody takes a year in the other texts for it. Downloads write one language, uploads read all.
+ */
+export const LABELS = {
+  sk: {
+    place: 'Miesto', person: 'Osoba', series: 'Séria', printSize: 'Formát', originalScan: 'pôvodný sken', estimated: 'dátum odhadnutý', photoId: 'Family Time Box foto',
+    date: 'Dátum', back: 'Na rube', original: 'Pôvodný komentár', claudes: 'Komentár (doplnil Claude)', noDate: 'neznámy',
+  },
+  en: {
+    place: 'Place', person: 'Person', series: 'Series', printSize: 'Print size', originalScan: 'original scan', estimated: 'date estimated', photoId: 'Family Time Box photo',
+    date: 'Date', back: 'On the back', original: 'Original comment', claudes: 'Comment (added by Claude)', noDate: 'unknown',
+  },
+} satisfies Record<Language, object>;
+type Labels = Record<keyof typeof LABELS.sk, string>;
+const everyLanguage: Labels[] = Object.values(LABELS);
+const meanings = new Map(everyLanguage.flatMap(labels => Object.entries(labels).map(([meaning, label]) => [foldText(label), meaning])));
+
+/** What the keywords of the scans mean, in any language. A place and a name keep the "?" of an unsure one; with two different places there is none. */
 export const keywordParts = (keywords: string[] = []): { place?: string; people: string[]; series?: string; printSize?: string; originalScan?: string; estimated: boolean; photoId?: string; other: string[] } => {
   const places = new Map<string, string>(), people = new Map<string, string>(), found: { series?: string; printSize?: string; originalScan?: string; photoId?: string } = {}, other: string[] = [];
   let estimated = false;
   for (const keyword of keywords) {
-    const colon = keyword.indexOf(':'), label = foldText(colon < 0 ? keyword : keyword.slice(0, colon)), value = colon < 0 ? '' : keyword.slice(colon + 1).trim();
-    if (colon < 0 && label === 'datum odhadnuty') estimated = true;
+    const colon = keyword.indexOf(':'), label = foldText(colon < 0 ? keyword : keyword.slice(0, colon)), meaning = meanings.get(label), value = colon < 0 ? '' : keyword.slice(colon + 1).trim();
+    if (colon < 0 && meaning === 'estimated') estimated = true;
     else if (colon < 0) other.push(keyword);
-    else if (label === 'miesto') {
+    else if (meaning === 'place') {
       const key = foldText(withoutMark(value));
       if (key && (!places.has(key) || isUnsure(value))) places.set(key, value);
-    } else if (label === 'osoba') {
+    } else if (meaning === 'person') {
       const name = writtenName(value), key = personNameKey(withoutMark(name)), before = people.get(key);
       if (key && !before) people.set(key, name); else if (before && isUnsure(name) && !isUnsure(before)) people.set(key, `${before}?`);
-    } else if (label === 'seria') found.series ??= value || undefined;
-    else if (label === 'povodny sken') found.originalScan ??= value || undefined;
-    else if (label === 'family time box foto') found.photoId ??= value || undefined;
+    } else if (meaning === 'series') found.series ??= value || undefined;
+    else if (meaning === 'originalScan') found.originalScan ??= value || undefined;
+    else if (meaning === 'photoId') found.photoId ??= value || undefined;
     else {
-      const size = label === 'format' ? writtenPrintSize(value) : undefined;
+      const size = meaning === 'printSize' ? writtenPrintSize(value) : undefined;
       if (size) found.printSize ??= size;
       else other.push(keyword);
     }
@@ -87,21 +105,24 @@ export const toFileDetails = (metadata: FileMetadata, fileName: string): FileDet
 /** What cameras and scanners write where people would describe the photo. */
 export const isDeviceText = (text: string) => /^(?:(?:epson|hp scanjet|canoscan)\b.*|creator: ?gd-jpeg.*|sony dsc|(?:[a-z]+ ){0,2}digital (?:still )?camera|samsung camera pictures|exif[ _]jpeg.*)$/.test(foldText(text));
 
-/** How the lines start that a download adds to the comment (downloadDetails.ts). */
-export const DATE_LABEL = 'Dátum:', BACK_LABEL = 'Na rube:', ORIGINAL_LABEL = 'Pôvodný komentár:', CLAUDES_LABEL = 'Komentár (doplnil Claude):';
-/** Instead of a date, so that nobody takes a year in the other texts for it. */
-export const NO_DATE = 'neznámy';
-const labelled = /^(?:Dátum|Na rube|Pôvodný komentár|Komentár \(doplnil Claude\)):/m;
+const startsLine = (languages: Labels[]) => new RegExp(`^(?:${languages.flatMap(({ date, back, original, claudes }) => [date, back, original, claudes]).join('|').replace(/[()]/g, '\\$&')}):`, 'm');
+const labelled = startsLine(everyLanguage);
 /** A text for such a comment: a space goes before its further lines that look like the app's own, so that they are not taken for them. */
 export const withoutLabels = (text: string) => text.split('\n').map((line, at) => at && labelled.test(line) ? ` ${line}` : line).join('\n');
 /** The scan agent wrote the keyword into many scans, too, so a label is needed as well. A file with Claude's mark was not written by the app. */
 export const composedByApp = ({ comment = '', keywords, byClaude }: FileDetails) => !byClaude && labelled.test(comment) && Boolean(keywordParts(keywords).photoId);
+/** The labels to look for in a comment of the app: those of the language it was written in, so that a line of the description like one of another language stays there. */
+export const labelsIn = ({ comment, keywords = [] }: FileDetails): Labels[] => {
+  const own = everyLanguage.find(({ date, photoId }) => `\n${comment}`.includes(`\n${date}:`) && keywords.some(keyword => foldText(keyword).startsWith(foldText(photoId))));
+  return own ? [own] : everyLanguage;
+};
 /** What a comment of the app says: the description before the first label, and the date, if the photo had one. Years in the other lines are about something else. */
 const downloadedTexts = (details: FileDetails): { description: string; date?: ReturnType<typeof parseCommentDate> } | undefined => {
   if (!composedByApp(details)) return undefined;
-  const lines = details.comment!.split(/\r?\n/), isDate = (line: string) => line.startsWith(DATE_LABEL), first = lines.findIndex(line => labelled.test(line)), other = lines.findIndex(line => labelled.test(line) && !isDate(line));
-  const line = lines.slice(0, other < 0 ? undefined : other).filter(isDate).at(-1) ?? lines.find(isDate), said = line?.slice(DATE_LABEL.length).trim(), date = said && said !== NO_DATE && parseCommentDate(said) || undefined;
-  if (line && said !== NO_DATE && date?.rest !== '') return undefined; // the app writes nothing else there
+  const labels = labelsIn(details), label = startsLine(labels), isDate = (line: string) => labels.some(({ date }) => line.startsWith(`${date}:`));
+  const lines = details.comment!.split(/\r?\n/), first = lines.findIndex(line => label.test(line)), other = lines.findIndex(line => label.test(line) && !isDate(line));
+  const line = lines.slice(0, other < 0 ? undefined : other).filter(isDate).at(-1) ?? lines.find(isDate), said = line?.slice(line.indexOf(':') + 1).trim(), undated = labels.some(({ noDate }) => said === noDate), date = said && !undated && parseCommentDate(said) || undefined;
+  if (line && !undated && date?.rest !== '') return undefined; // the app writes nothing else there
   return { description: lines.slice(0, first).join('\n').trim(), date };
 };
 
