@@ -1,4 +1,5 @@
 import { tiffCommentDate } from './photoCommentDates';
+import { toWebColours } from './scanColours';
 
 // The other half of imageUploadCore.ts. Apart from it, as the app loads this only for a TIFF.
 
@@ -44,6 +45,7 @@ const decodeTiffPage = (UTIF: TiffDecoder, buffer: ArrayBuffer, firstPage: Recor
   }
   const rgba = UTIF.toRGBA8(firstPage);
   if (rgba.length !== width * height * 4) throw new Error('Could not decode this TIFF image.');
+  toWebColours(rgba, firstPage.t34675);
   const orientationTag = Array.isArray(firstPage.t274) ? Number(firstPage.t274[0]) : 1;
   const orientation = orientationTag >= 1 && orientationTag <= 8 ? orientationTag : 1;
   return { width, height, rgba, orientation, dateOfPhoto: tiffCommentDate(firstPage) };
