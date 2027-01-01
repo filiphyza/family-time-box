@@ -55,13 +55,14 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  * `role` and `personId`: the member record of whoever signs in, unless `data` has one; without a `role` there is none.
  * `deniedLists`: collections nobody may list. `deniedRecords`: collections of which nobody may read a single record; `cutRecords`: the same, but as if the server could not be reached. `online`: false cuts the connection. `denied`: the rules refuse transactions and queued writes.
  * `listed`: gets the name of a collection and the ids a list of it returns, and says whether the connection is cut instead of answering.
+ * `late`: gets the collection of a single record that is read, and may return a promise; what was stored when it was asked for is sent after that.
  * `refuse`: gets the body of a commit and says whether it is refused for good. `loseCommit`: 'before' or 'after' it is
  * done, the next commit loses the connection. `delay`: how long every request takes, in ms. `blocked`: pages without a connection. `commits`: who made each one. `written`: every write that was done, as { path, fields } or { path, deleted }. `sent`: the body of
  * every request. `links`: the sign-in links that were sent, as { email, returnTo }, and `openLink(link)` the address it opens; each works once. `files`: the names of the stored images, and `contents` what is in them, as { type, body } by name; without one it is a pixel. Any custom token signs in as the user it names.
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], cutRecords: [], listed: null, links: [], checksums: true, copies: null, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
+  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], cutRecords: [], listed: null, late: null, links: [], checksums: true, copies: null, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
   server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
@@ -190,7 +191,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       channels.set(id, channel);
       for (const [key, value] of new URLSearchParams(request.postData() || '')) {
         const message = key.endsWith('___data__') ? JSON.parse(value) : {};
-        const put = change => channel.queue.push([channel.next++, [change]]);
+        let put = change => channel.queue.push([channel.next++, [change]]);
         if (writing && (message.database || message.writes)) {
           const error = message.writes && (server.denied ? { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } : server.refuse?.(JSON.stringify(message.writes)) ? { code: 400, status: 'INVALID_ARGUMENT', message: 'Refused' } : commit(message.writes));
           const commitTime = stamp(archive.count);
@@ -214,6 +215,12 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
         // A client that asks again keeps what it had, unless it hears that it is gone.
         if (collection) names.push(...[...archive.deleted].filter(name => name.startsWith(`${database}/documents/${collection}/`) && !records[collection]?.[name.split('/').at(-1)]));
         const readTime = stamp(names.some(name => { const { records, id } = place(name); return !records[id]; }) ? ++archive.count : archive.count + 1);
+        const wait = single && server.late?.(single);
+        if (wait) {
+          const held = [], send = put;
+          put = change => held.push(structuredClone(change));
+          void wait.then(() => { const now = stamp(archive.count + 1); held.forEach(({ targetChange, ...rest }) => send(targetChange ? { targetChange: { ...targetChange, ...(targetChange.readTime ? { readTime: now } : {}) } } : rest)); channel.wake(); }); // the client ignores times that go back
+        }
         put({ targetChange: { targetChangeType: 'ADD', targetIds: [target] } });
         for (const name of names) {
           addMember(name);
