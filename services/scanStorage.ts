@@ -1,4 +1,5 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
+import { readPictureSize } from './readPictureSize';
 import { hasScan, shownScanId } from '../utils/fileSource';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, withoutJoin, withoutOwnRescan, type JoinChoices } from '../utils/joinPhotos';
 import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, keepPrint, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
@@ -6,7 +7,7 @@ import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChange
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
 import { turnPositions } from '../utils/restoredFrame';
 import { createThumbnail } from '../utils/thumbnails';
-import { PhotoChangedElsewhere, PictureLost, readPicture, readPictureSize, rotatePicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
+import { PhotoChangedElsewhere, PictureLost, readPicture, rotatePicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
 
 // Several scans in one photo. The pictures are copied first, then a record names them, and only then something is
 // removed: whatever fails, or if the page closes, a scan is in two places for a while, but never in none.

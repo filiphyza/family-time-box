@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Photo } from '../types';
-import { readPictureSize } from '../services/storageService';
+import { readPictureSize } from '../services/readPictureSize';
 
 interface State { size: { width: number; height: number } | null; loaded: boolean; failed: boolean }
 const START: State = { size: null, loaded: false, failed: false };
