@@ -100,7 +100,8 @@ async function stored(page) {
     if (storageService.getSettings().storageType === 'filesystem') {
       const root = await navigator.storage.getDirectory();
       const archive = await root.getDirectoryHandle('background-recognition-test');
-      return JSON.parse(await (await (await archive.getFileHandle('ancestry_db.json')).getFile()).text());
+      const { readArchiveFile } = await import('/tests/archive-file.mjs');
+      return readArchiveFile({ getFile: async () => (await archive.getFileHandle('ancestry_db.json')).getFile() });
     }
     return new Promise((resolve, reject) => {
       const request = indexedDB.open('ancestry-lens-archive', 1);
