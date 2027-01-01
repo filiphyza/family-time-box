@@ -22,10 +22,15 @@ async function seed(page, { date = '1976-08-14', folder = false, language = 'en'
   return page.getByRole('dialog', { name: language === 'en' ? 'Photo Details' : 'Detaily fotky', exact: true });
 }
 
+/** Reads the file of a folder itself: loading its photos again gives them new addresses, and the open page then ignores what is typed about the old ones. */
 async function savedDate(page) {
   return page.evaluate(async () => {
     const { storageService } = await import('/services/storageService.ts');
-    if (storageService.getSettings().storageType === 'filesystem') await storageService.restoreFileSystem();
+    if (storageService.getSettings().storageType === 'filesystem') {
+      const { readArchiveFile } = await import('/tests/archive-file.mjs');
+      const archive = await (await navigator.storage.getDirectory()).getDirectoryHandle('photo-partial-date-archive');
+      return (await readArchiveFile({ getFile: async () => (await archive.getFileHandle('ancestry_db.json')).getFile() }))[0].dateOfPhoto;
+    }
     return (await storageService.loadPhotos())[0].dateOfPhoto;
   });
 }
