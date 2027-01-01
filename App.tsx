@@ -56,7 +56,7 @@ import { turn } from './utils/restoredFrame';
 import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
 import type { JoinChoices } from './utils/joinPhotos';
 import type { ScanChanges } from './hooks/useScanChange';
-import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
+import { applyStoredChanges, putScanIndex, withIndexes, withoutIndexes, type ScanIndex } from './utils/photoIndexes';
 import { familyMarks, loadReviewTypes, needsReview, withoutMark, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
@@ -200,7 +200,7 @@ const App: React.FC = () => {
   /** Set while the review adds photos to a series; `untouched` are those that somebody else had put in one. */
   const [seriesChoice, setSeriesChoice] = useState<{ leftOut: string[]; start: 'new' | 'existing'; say: SayOutcome; untouched: Set<string> } | null>(null);
   /** `note`: what the review did, or could not save all of; otherwise the message says how many photos changed. */
-  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone'; note?: string; problem?: boolean; step?: string } | null>(null);
+  const [bulkResult, setBulkResult] = useState<{ total: number; changes: BulkChange[]; state: 'done' | 'undoing' | 'failed' | 'undone'; note?: string; problem?: boolean; step?: string; /** Where the review did it. */ photoId?: string } | null>(null);
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
   const currentId = useMemo(() => currentPhotoId(photos), [photos]);
@@ -707,7 +707,7 @@ const App: React.FC = () => {
     const changes = bulkChanges.current;
     if (seriesChoice) {
       const note = seriesChoice.say({ saved: changes.map(({ id }) => id), untouched: [...seriesChoice.untouched], failed: 0, series: changes.find(({ after }) => after.series)?.after.series?.name });
-      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note, photoId: selectedPhoto?.id });
     } else if (changes.length) setBulkResult({ total: changes.length, changes, state: 'done' });
   };
   const movePhotos = async (ids: string[], total: number, series: PhotoSeries | null) => {
@@ -730,6 +730,7 @@ const App: React.FC = () => {
   const seriesAnswers: SeriesAnswers = {
     undoing: bulkResult?.state === 'undoing',
     save: async (step, ids, change, say) => {
+      const photoId = selectedPhoto?.id;
       saveTyped();
       // What an earlier try of the same saved can still be undone.
       const earlier = bulkResult?.problem && bulkResult.step === step && bulkResult.state !== 'undone' ? bulkResult : null;
@@ -738,12 +739,16 @@ const App: React.FC = () => {
       const untouched = ids.filter(id => !left.includes(id) && !saved.some(item => item.id === id)), all = new Map<string, BulkChange>(earlier?.changes.map(item => [item.id, item]));
       for (const item of saved) all.set(item.id, { ...item, before: all.get(item.id)?.before ?? item.before });
       const changes = [...all.values()], note = say({ saved: [...all.keys()], untouched: untouched.filter(id => !all.has(id)), failed: left.length });
-      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note, problem: left.length > 0, step });
+      if (note) setBulkResult({ total: changes.length, changes, state: 'done', note, problem: left.length > 0, step, photoId });
       // Somebody else was faster: show what they did.
       await Promise.all(untouched.map(refreshPhoto));
     },
     choose: (ids, leftOut, start, say) => { saveTyped(); bulkChanges.current = []; setNewSeries(ids); setSeriesChoice({ leftOut, start, say, untouched: new Set() }); setSeriesDialog('add'); },
   };
+  /** On another photo it would seem to be about that one, unless it is a failure, which has to be seen. */
+  const showReviewNotice = bulkResult && (bulkResult.photoId === selectedPhoto?.id || bulkResult.state === 'failed' || bulkResult.state === 'done' && bulkResult.problem);
+  /** Something else was answered on the photo. */
+  const endReviewNotice = () => setBulkResult(current => current && (current.state === 'undone' || current.state === 'done' && !current.problem) ? null : current);
   const undoBulk = async () => {
     if (!bulkResult) return;
     setBulkResult({ ...bulkResult, state: 'undoing' });
@@ -881,8 +886,14 @@ const App: React.FC = () => {
   /** `pair` as the owner saw it: if one of them is not that any more, nothing is joined. */
   const handleJoin = ({ first, second, match }: DuplicatePair, keptId: string, choices: JoinChoices) => trackWork(async () => {
     const archive = loadedArchive.current, version = loadVersion.current, keepsFirst = keptId === first.id;
-    const [kept, removed] = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst || !match ? match : flipMatch(match);
+    const seen = keepsFirst ? [first, second] : [second, first], keptMatch = keepsFirst || !match ? match : flipMatch(match);
     if (!archive || !treeRef.current.shown) throw new Error('The archive is not loaded.');
+    // It may have waited for other pairs. What was computed about a photo since then does not matter, and file details are joined as they are stored.
+    const computed = ['thumbnailUrl', 'thumbnailSource', 'serverAnalysis', 'fileDetails'];
+    const [kept, removed] = seen.map(photo => {
+      const now = getCurrentPhoto(photo.id);
+      return now && photoChanges(withoutIndexes(photo) as Photo, withoutIndexes(now) as Photo).every(({ path }) => computed.includes(path[0])) ? now : photo;
+    });
     const known = [kept, removed].map(({ id }) => committedPhotos.current.get(id));
     try {
       if ([kept, removed].some(photo => getCurrentPhoto(photo.id) !== photo)) throw new PhotoChangedElsewhere(); // read again, but not on screen yet
@@ -1788,7 +1799,8 @@ const App: React.FC = () => {
                     recognized={recognized}
                     seriesFor={seriesFor}
                     seriesAnswers={seriesAnswers}
-                    reviewNotice={reviewOpen ? bulkMessage : undefined}
+                    reviewNotice={reviewOpen && showReviewNotice ? bulkMessage : undefined}
+                    onReviewAnswer={endReviewNotice}
                 />
             ) : (
                 <Slideshow

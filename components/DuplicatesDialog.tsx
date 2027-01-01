@@ -8,11 +8,12 @@ import { faceSpots, placePoint, type FaceBox } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
 import type { JoinChoices } from '../utils/joinPhotos';
 import type { PeopleDirectory } from '../utils/personDirectory';
+import { holdUnsent, trackWork } from '../utils/unsavedWork';
 import { useLinedUp } from '../hooks/useLinedUp';
 import { useScan, type Scan } from '../hooks/useScan';
 import { PHONE_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { FaceCutout } from './FaceCutout';
-import { JoinPhotos } from './JoinPhotos';
+import { JoinPhotos, type JoinDraft } from './JoinPhotos';
 import { ModalDialog } from './ModalDialog';
 import { PhotoStage, type MoveStage } from './PhotoStage';
 
@@ -76,60 +77,86 @@ const Comparison: React.FC<{ pair: DuplicatePair; scans: Scan[]; match: ScanMatc
   </div>;
 };
 
-/** Shows the photos that may be the same print, one pair at a time. */
+/** A decision that is being saved, or waits for the ones before it. */
+interface Job { pair: DuplicatePair; joins: boolean }
+/** One that could not be saved. `draft`: what was chosen for joining. */
+interface Returned { error: unknown; draft?: JoinDraft }
+const without = <T,>(map: ReadonlyMap<string, T>, key: string) => new Map([...map].filter(([item]) => item !== key));
+const withOne = <T,>(map: ReadonlyMap<string, T>, key: string, value: T) => new Map([...map]).set(key, value);
+
+/** Shows the photos that may be the same print, one pair at a time. Each decision is saved in the background, one after the other. */
 export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only, canJoin, owner = false, state, language, directory, onShow, onSeparate, onJoin, onClose }) => {
   const d = duplicateTranslations[language];
   const noteId = useId();
   const [passed, setPassed] = useState<ReadonlySet<string>>(new Set()); // left for later
-  const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [joiningKey, setJoiningKey] = useState<string>(); // the pair that is in its last step
+  const [jobs, setJobs] = useState<ReadonlyMap<string, Job>>(new Map()); // by pairKey, like the others
+  const [returned, setReturned] = useState<ReadonlyMap<string, Returned>>(new Map());
+  const started = useRef(new Set<string>()), queue = useRef(Promise.resolve());
+  const [lastStep, setLastStep] = useState<ReadonlySet<string>>(new Set()); // the pairs that are about to be joined
+  const save = useRef({ onJoin, onSeparate });
+  save.current = { onJoin, onSeparate }; // a decision can wait for a while, and is then saved by what the page has by that time
   const same = useRef<HTMLButtonElement>(null);
-  const all = only ? pairs.filter(({ first, second }) => only.has(first.id) || only.has(second.id)) : pairs;
+  const wanted = only ? pairs.filter(({ first, second }) => only.has(first.id) || only.has(second.id)) : pairs;
+  const all = wanted.filter(pair => !jobs.has(pairKey(pair)));
   const waiting = all.filter(pair => !passed.has(pairKey(pair)));
+  // A photo that is being joined may soon be another one, or have other details.
+  const busyIds = new Set([...jobs.values()].flatMap(({ pair: { first, second } }) => [first.id, second.id]));
+  const ready = waiting.filter(({ first, second }) => !busyIds.has(first.id) && !busyIds.has(second.id));
   // The background check may find a better match meanwhile: the pair on screen stays until it is decided.
   const shown = useRef<string>();
-  const pair = waiting.find(item => pairKey(item) === shown.current) ?? waiting[0];
+  const pair = ready.find(item => pairKey(item) === shown.current) ?? ready.find(item => returned.has(pairKey(item))) ?? ready[0];
   const key = pair && pairKey(pair);
   shown.current = key;
   const linedUp = useLinedUp(pair), match = linedUp.match ?? null;
-  useEffect(() => { setFailed(false); if (pair) onShow?.(pair); }, [key]);
+  useEffect(() => { if (pair) onShow?.(pair); }, [key]);
 
-  const joining = Boolean(pair) && joiningKey === key, wasJoining = useRef(false);
-  useEffect(() => { if (wasJoining.current && !joining) same.current?.focus(); wasJoining.current = joining; }, [joining]);
-  const join = async (keptId: string, choices: JoinChoices) => {
-    setSaving(true);
-    try { await onJoin({ ...pair, match }, keptId, choices); }
-    catch (error) { console.error('Could not join two photos.', error); throw error; }
-    finally { setSaving(false); }
-  };
+  const joining = key !== undefined && lastStep.has(key), away = useRef(false);
+  // The button that had the focus is gone.
+  useEffect(() => { if (away.current && pair && !joining) same.current?.focus(); away.current = joining || !pair; }, [key, joining]);
 
-  const left = all.length - waiting.length;
-  const separate = async () => {
-    if (saving) return;
-    setSaving(true); setFailed(false);
-    try { await onSeparate(pair); }
-    catch (error) { console.error('Could not save that two photos are separate shots.', error); setFailed(true); }
-    finally { setSaving(false); }
+  const decide = (joins: boolean, work: () => Promise<void>, draft?: JoinDraft) => {
+    if (!pair || key === undefined || started.current.has(key)) return;
+    started.current.add(key);
+    setJobs(current => withOne(current, key, { pair, joins }));
+    setReturned(current => without(current, key));
+    const release = holdUnsent(); // leaving the page would lose what waits here
+    void trackWork(() => queue.current = queue.current.then(async () => {
+      try { await work(); }
+      catch (error) {
+        console.error(joins ? 'Could not join two photos.' : 'Could not save that two photos are separate shots.', error);
+        setReturned(current => withOne(current, key, { error, draft }));
+      }
+      release();
+      started.current.delete(key);
+      setJobs(current => without(current, key));
+    }));
   };
-  const later = () => { if (!saving) setPassed(current => new Set([...current, key])); };
+  const join = (keptId: string, choices: JoinChoices, draft: JoinDraft) => { const decided = { ...pair, match }; decide(true, () => save.current.onJoin(decided, keptId, choices), draft); };
+  const separate = () => decide(false, () => save.current.onSeparate(pair));
+  const later = () => setPassed(current => new Set([...current, key]));
+  const back = () => setLastStep(current => new Set([...current].filter(item => item !== key)));
+
+  const left = all.length - waiting.length, joins = [...jobs.values()].filter(job => job.joins).length;
+  const failure = key === undefined ? undefined : returned.get(key), othersFailed = ready.filter(item => pairKey(item) !== key && returned.has(pairKey(item))).length;
+  const alert = failure ? d.saveFailed : othersFailed ? d.pairsFailed(othersFailed) : null;
   // The second click of a double click would be about the next pair, which nobody has seen yet.
   const once = (act: () => void) => (event: React.MouseEvent) => { if (event.detail < 2) act(); };
 
-  return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
-    {pair ? <Scans key={key} pair={pair}>{scans => joining ? <JoinPhotos pair={pair} scans={scans} linedUp={linedUp} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : <>
+  return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <>
+    <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span><span role="status">{joins > 0 && ` · ${d.joiningPairs(joins)}`}</span>
+  </>} language={language} busy={jobs.size > 0} wide={Boolean(pair)} onClose={onClose}>
+    {pair ? <Scans key={key} pair={pair}>{scans => joining ? <JoinPhotos pair={pair} scans={scans} linedUp={linedUp} language={language} directory={directory} returned={failure?.draft && { error: failure.error, draft: failure.draft }} onBack={back} onJoin={join} /> : <>
       <Comparison pair={pair} scans={scans} match={match} language={language} />
       <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
-        {failed && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{d.saveFailed}</p>}
+        {alert && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{alert}</p>}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {/* Not `disabled` while saving, which would lose the focus. */}
-          <button ref={same} type="button" disabled={!canJoin} aria-disabled={saving || undefined} aria-describedby={owner ? undefined : noteId} onClick={once(() => { if (!saving) setJoiningKey(key); })} className={strong}>{d.same}</button>
-          <button type="button" aria-disabled={saving || undefined} onClick={once(separate)} className={quiet}>{d.separate}</button>
-          <button type="button" aria-disabled={saving || undefined} onClick={once(later)} className={quiet}>{d.later}</button>
+          <button ref={same} type="button" disabled={!canJoin} aria-describedby={owner ? undefined : noteId} onClick={once(() => setLastStep(current => new Set([...current, key])))} className={strong}>{d.same}</button>
+          <button type="button" onClick={once(separate)} className={quiet}>{d.separate}</button>
+          <button type="button" onClick={once(later)} className={quiet}>{d.later}</button>
           {!canJoin && !owner && <p id={noteId} className="text-sm text-ink-soft">{d.ownerJoins}</p>}
         </div>
       </div>
-    </>}</Scans> : <>
+    </>}</Scans> : jobs.size ? <p role="status">{joins ? `${d.joiningPairs(joins)} ${d.joiningHelp}` : d.saving}</p> : <>
       <p role="status">{state === 'loading' ? d.loading : state === 'unread' ? d.unread : left ? d.leftForLater(left) : d.none}</p>
       <button type="button" autoFocus onClick={onClose} className={quiet}>{translations[language].close}</button>
     </>}

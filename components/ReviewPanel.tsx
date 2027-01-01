@@ -27,7 +27,7 @@ interface ReviewPanelProps {
   language: Language;
   othersLeft: number; // photos still waiting, besides this one
   onConfirm: (item: ReviewItem, certain: boolean) => void;
-  onReject: (item: ReviewItem & { field: 'face' }) => void; // this face is someone else
+  onReject: (item: ReviewItem) => void; // the value goes, or this face is someone else
   onNext: () => void;
   onDone: () => void;
 }
@@ -58,16 +58,17 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
       <ul className="divide-y divide-hairline">
         {items.map(item => {
           const { label, value } = describe(item), face = reviewFace(photo, item, directory.index), unsure = isUnsure(item);
-          return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' || unsure ? 'flex-wrap' : ''}`}>
+          const suggested = item.source === 'ai', rejectLabel = item.field === 'face' || item.field === 'person' ? t.notThisPerson : t.reviewReject;
+          return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${suggested ? 'flex-wrap' : ''}`}>
             {face && <FaceCutout src={photo.originalUrl} {...face} side={72} />}
             <div className={`min-w-0 space-y-1 ${face ? 'flex-1' : ''}`}>
               <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge by={suggestedBy(item)} language={language} compact /> : <UnconfirmedBadge language={language} />}
                 {unsure && <UnconfirmedBadge language={language} compact />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>
-            <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : unsure ? 'flex w-full flex-wrap gap-2 [&>button]:flex-1 [&>button]:justify-center [&>button]:whitespace-nowrap' : 'contents'}>
-            {item.field === 'face' && <button type="button" aria-label={`${t.notThisPerson}: ${value}`} onClick={() => onReject(item)} className={button}>
-              <X size={16} aria-hidden="true" />{t.notThisPerson}
+            <div className={suggested ? 'flex w-full flex-wrap gap-2 [&>button]:flex-1 [&>button]:justify-center [&>button]:whitespace-nowrap' : 'contents'}>
+            {suggested && <button type="button" aria-label={`${rejectLabel}: ${rejectLabel === t.reviewReject ? `${label}, ` : ''}${value}`} onClick={() => onReject(item)} className={button}>
+              <X size={16} aria-hidden="true" />{rejectLabel}
             </button>}
             <ConfirmSuggestion label={t.reviewConfirm} name={`${t.reviewConfirm}: ${label}, ${value}`} unsure={unsure} what={`${label}, ${value}`} language={language}
               className={button} icon={unsure ? undefined : <Check size={16} aria-hidden="true" />} onConfirm={certain => onConfirm(item, certain)} />
