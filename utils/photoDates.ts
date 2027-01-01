@@ -3,8 +3,13 @@ import { isPartialDate } from './partialDates';
 
 // Sorting uses the first possible day solely as a consistent ordering key;
 // the stored date and the displayed precision are left untouched.
-export const photoDateSortValue = (photo: Pick<Photo, 'dateOfPhoto' | 'uploadDate'>): number => {
-  const value = photo.dateOfPhoto;
+const sortValues = new Map<string, number>(); // sorting asks for the same dates over and over
+export const photoDateSortValue = ({ dateOfPhoto }: Pick<Photo, 'dateOfPhoto' | 'uploadDate'>): number => {
+  let known = sortValues.get(dateOfPhoto);
+  if (known === undefined) { known = sortValue(dateOfPhoto); sortValues.set(dateOfPhoto, known); }
+  return known;
+};
+const sortValue = (value: string): number => {
   if (!isPartialDate(value) || value.startsWith('--')) return Number.POSITIVE_INFINITY;
   const [year, month = 1, day = 1] = value.split('-').map(Number);
   const date = new Date(0);

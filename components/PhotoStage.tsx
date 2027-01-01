@@ -17,6 +17,7 @@ export type MoveStage = (zoom: number, middle: { x: number; y: number } | null, 
 
 interface PhotoStageProps {
   src: string;
+  standIn?: string; // a small copy of the same picture, shown in its place until `src` has arrived
   alt: string;
   language: Language;
   imageRef?: React.RefObject<HTMLImageElement | null>;
@@ -44,19 +45,23 @@ interface PhotoStageProps {
  * The photo, as large as its place allows. Two fingers, the wheel, a double tap or the buttons zoom only
  * the photo; a zoomed photo is dragged around, and one at its normal size is swiped to the next.
  */
-export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imageRef, imageClassName = '', frame = 0, className = '', contentClassName = '', onContentClick, holdsPage = false, tapToZoom = true, fill = false, onReady, onZoomedChange, onPrevious, onNext, onMoved, moveRef, tools, children }) => {
+export const PhotoStage: React.FC<PhotoStageProps> = ({ src, standIn, alt, language, imageRef, imageClassName = '', frame = 0, className = '', contentClassName = '', onContentClick, holdsPage = false, tapToZoom = true, fill = false, onReady, onZoomedChange, onPrevious, onNext, onMoved, moveRef, tools, children }) => {
   const t = translations[language];
   const phone = useMediaQuery(PHONE_QUERY);
   const stage = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
-  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
+  const [loaded, setLoaded] = useState<{ src: string; width: number; height: number } | null>(null);
+  const [small, setSmall] = useState<{ src: string; width: number; height: number } | null>(null);
+  const waiting = Boolean(standIn) && loaded?.src !== src;
+  // Without a stand-in the picture before stays until the new one has arrived, as the browser does it.
+  const natural = !waiting ? loaded : small?.src === standIn ? small : null;
   const [failed, setFailed] = useState(false);
   const [percent, setPercent] = useState(100);
 
   // Never larger than the picture itself until someone zooms in.
   const room = { width: Math.max(0, box.width - 2 * frame), height: Math.max(0, box.height - 2 * frame) };
-  const fit = natural ? Math.min(fill ? Infinity : 1, room.width / natural.width, room.height / natural.height) : 0;
+  const fit = natural ? Math.min(fill || waiting ? Infinity : 1, room.width / natural.width, room.height / natural.height) : 0;
   const size = natural ? { width: natural.width * fit + 2 * frame, height: natural.height * fit + 2 * frame } : box;
 
   // Follows the fingers without rendering React on every move.
@@ -208,10 +213,12 @@ export const PhotoStage: React.FC<PhotoStageProps> = ({ src, alt, language, imag
       <div ref={content} className={`relative shrink-0 ${contentClassName}`} style={{ width: size.width, height: size.height }} onClick={onContentClick}>
         <img
           ref={imageRef} src={src} alt={alt} draggable={false}
-          onLoad={event => { setFailed(false); setNatural({ width: event.currentTarget.naturalWidth || 1, height: event.currentTarget.naturalHeight || 1 }); onReady?.(); }}
+          onLoad={event => { setFailed(false); setLoaded({ src, width: event.currentTarget.naturalWidth || 1, height: event.currentTarget.naturalHeight || 1 }); onReady?.(); }}
           onError={() => { setFailed(true); onReady?.(); }}
-          className={`h-full w-full object-contain [-webkit-touch-callout:none] ${natural ? imageClassName : failed ? '' : 'opacity-0'}`}
+          className={`h-full w-full object-contain [-webkit-touch-callout:none] ${natural && !waiting ? imageClassName : failed && !waiting ? '' : 'opacity-0'}`}
         />
+        {waiting && <img src={standIn} alt="" draggable={false} data-testid="photo-stand-in" className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+          onLoad={event => setSmall({ src: standIn!, width: event.currentTarget.naturalWidth || 1, height: event.currentTarget.naturalHeight || 1 })} />}
         {natural && children}
       </div>
     </div>

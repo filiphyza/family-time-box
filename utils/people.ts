@@ -1,7 +1,12 @@
 import type { Photo, FamilyTreeData, FamilyTreePerson, PhotoDescriptionPerson } from '../types';
 
 export const normalizePersonName = (name: string): string => name.normalize('NFC').trim().replace(/\s+/g, ' ');
-export const personNameKey = (name: string): string => normalizePersonName(name).toLowerCase();
+const nameKeys = new Map<string, string>(); // the few names of the archive are asked for over and over
+export const personNameKey = (name: string): string => {
+  let key = nameKeys.get(name);
+  if (key === undefined) { key = normalizePersonName(name).toLowerCase(); nameKeys.set(name, key); }
+  return key;
+};
 
 export const collectArchivePeople = (photos: Pick<Photo, 'people' | 'faceTags'>[]): string[] => {
   const names = new Map<string, string>();

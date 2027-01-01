@@ -48,7 +48,8 @@ export function useAutomaticPhotoSuggestions(options: Options) {
     };
     const next = () => {
       for (const snapshot of live.current.photos) {
-        if (failures.current.has(snapshot.id)) continue;
+        // Finding the current photo goes through the archive, so only for those that wait for something.
+        if (!snapshot.autoSuggestions || failures.current.has(snapshot.id)) continue;
         const photo = live.current.getCurrentPhoto(snapshot.id);
         if (!photo) continue;
         const domains = ready(photo);

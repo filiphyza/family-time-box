@@ -16,11 +16,16 @@ export interface FaceReference {
 export interface FaceSuggestion { name: string; personId?: string; similarity: number }
 type IndexedFace = FaceRecognitionIndex['faces'][number];
 
+// Signatures are never changed in place, and every change on the page asks about all of them: each is looked through once.
+const checkedEmbeddings = new WeakSet<object>(), checkedIndexes = new WeakSet<object>();
 const validEmbedding = (value: unknown): value is number[] => {
+  if (Array.isArray(value) && checkedEmbeddings.has(value)) return true;
   if (!Array.isArray(value) || value.length !== 128 || !value.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
   const squaredNorm = value.reduce((sum, v) => sum + v * v, 0);
   // Inference emits unit vectors; allow rounding in JSON exports.
-  return squaredNorm >= 0.9 && squaredNorm <= 1.1;
+  const valid = squaredNorm >= 0.9 && squaredNorm <= 1.1;
+  if (valid) checkedEmbeddings.add(value);
+  return valid;
 };
 const validFace = (value: unknown): value is IndexedFace => {
   if (!value || typeof value !== 'object') return false;
@@ -35,8 +40,12 @@ const validFace = (value: unknown): value is IndexedFace => {
 export const validFaceIndex = (value: unknown, modelId: string): value is FaceRecognitionIndex => {
   if (!value || typeof value !== 'object') return false;
   const index = value as FaceRecognitionIndex;
-  return index.modelId === modelId && Array.isArray(index.faces) && index.faces.every(validFace) &&
+  if (index.modelId !== modelId) return false;
+  if (checkedIndexes.has(index)) return true;
+  const valid = Array.isArray(index.faces) && index.faces.every(validFace) &&
     new Set(index.faces.map(face => face.id)).size === index.faces.length;
+  if (valid) checkedIndexes.add(index);
+  return valid;
 };
 
 // Only a user-confirmed spatial tag can enroll a face. Photo-level names do not

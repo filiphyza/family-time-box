@@ -7,7 +7,15 @@ export const SCENE_EMBEDDING_MODEL_ID = 'mobilenet-v3-small-2023-float32-bbbb4c5
 export const SCENE_PREPROCESSING_VERSION = 1;
 export type { SceneDescriptor } from '../types';
 
-export const validSceneDescriptor = (value: SceneDescriptor | null | undefined): value is SceneDescriptor => Boolean(value && Array.isArray(value.embedding) && value.embedding.length === 1024 &&
+// Fingerprints are never changed in place, and every change on the page asks about all of them: each is looked through once.
+const checkedDescriptors = new WeakSet<SceneDescriptor>();
+export const validSceneDescriptor = (value: SceneDescriptor | null | undefined): value is SceneDescriptor => {
+  if (!value || checkedDescriptors.has(value)) return Boolean(value);
+  const valid = completeDescriptor(value);
+  if (valid) checkedDescriptors.add(value);
+  return valid;
+};
+const completeDescriptor = (value: SceneDescriptor) => Boolean(Array.isArray(value.embedding) && value.embedding.length === 1024 &&
   Array.from(value.embedding).every(Number.isFinite) && Array.isArray(value.gray) && value.gray.length === 256 && Array.from(value.gray).every(Number.isFinite) &&
   [value.mean, value.deviation, value.saturation, value.aspect].every(Number.isFinite) && value.aspect > 0 && value.deviation >= 0);
 export const similaritySourceRevision = (photo: Photo) => photo.originalRevision || 'legacy-v1';

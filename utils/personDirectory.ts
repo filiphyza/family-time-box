@@ -39,8 +39,17 @@ export const resolveFaceTag = (tag: FaceTag, photo: Pick<Photo, 'personIds'>, in
   return person ? { key: idKey(person.id), name: person.name, personId: person.id } : { key: nameKey(name), name };
 };
 
+// Photos and indexes are replaced, never changed, so the answer for a photo holds as long as both are the same.
+const resolved = new WeakMap<PeopleIndex, WeakMap<TaggedPhoto, PhotoPerson[]>>();
 /** Everyone on a photo, each person once, in the order they were added. */
 export const resolvePhotoPeople = (photo: TaggedPhoto, index: PeopleIndex): PhotoPerson[] => {
+  let known = resolved.get(index);
+  if (!known) { known = new WeakMap(); resolved.set(index, known); }
+  let people = known.get(photo);
+  if (!people) { people = findPhotoPeople(photo, index); known.set(photo, people); }
+  return people;
+};
+const findPhotoPeople = (photo: TaggedPhoto, index: PeopleIndex): PhotoPerson[] => {
   const result = new Map<string, PhotoPerson>();
   const tags = photo.faceTags || [];
   const seen = new Set<string>();
@@ -196,14 +205,17 @@ export interface PeopleDirectory {
   tagLabel: (tag: FaceTag, photo: Pick<Photo, 'personIds'>) => string;
 }
 
+const treeIndexes = new WeakMap<FamilyTreePerson[], PeopleIndex>();
+/** The same index as long as the people in the tree are the same. */
+const treeIndex = (people: FamilyTreePerson[]): PeopleIndex => {
+  let index = treeIndexes.get(people);
+  if (!index) { index = indexPeople(people); treeIndexes.set(people, index); }
+  return index;
+};
+
 export const createPeopleDirectory = (tree: FamilyTreeData | null, photos: Photo[], language: Language, others: PhotoPerson[] = []): PeopleDirectory => {
-  const index = indexPeople(tree?.people || []);
-  const cache = new WeakMap<object, PhotoPerson[]>();
-  const onPhoto = (photo: TaggedPhoto) => {
-    let result = cache.get(photo);
-    if (!result) { result = resolvePhotoPeople(photo, index); cache.set(photo, result); }
-    return result;
-  };
+  const index = treeIndex(tree?.people || []);
+  const onPhoto = (photo: TaggedPhoto) => resolvePhotoPeople(photo, index);
   const everyone = new Map<string, PhotoPerson>();
   for (const person of index.byId.values()) everyone.set(idKey(person.id), { key: idKey(person.id), name: person.name, personId: person.id });
   // People known only from documents can be chosen everywhere too.
