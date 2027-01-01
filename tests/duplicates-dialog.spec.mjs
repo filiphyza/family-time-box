@@ -213,7 +213,7 @@ test('a scan that cannot be loaded is said, and the pair can still be decided', 
   await expect(position(page)).toHaveText('1 of 1');
 });
 
-test('a decision that could not be saved is said and the pair stays', async ({ page }) => {
+test('a decision that could not be saved is said, and the pair comes next', async ({ page }) => {
   await start(page);
   await open(page).click();
   await page.evaluate(async () => { const { storageService } = await import('/services/storageService.ts'); const save = storageService.changePhoto; storageService.changePhoto = async () => { throw new Error('offline'); }; window.repair = () => { storageService.changePhoto = save; }; });
@@ -223,6 +223,9 @@ test('a decision that could not be saved is said and the pair stays', async ({ p
   await page.evaluate(() => window.repair());
   await action(page, 'Separate shots').click();
   await expect(position(page)).toHaveText('1 of 1');
+  await expect(dialog(page).getByRole('alert')).toContainText('Check the connection');
+  await action(page, 'Separate shots').click();
+  await expect(dialog(page)).toContainText('No photos are waiting');
   await expect(dialog(page).getByRole('alert')).toHaveCount(0);
 });
 

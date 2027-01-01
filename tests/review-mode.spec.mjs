@@ -84,6 +84,36 @@ test('confirming family marks and AI suggestions saves them and empties the queu
   await expect(editor(page)).toHaveCount(0);
 });
 
+test('every AI suggestion can be rejected: its value goes, and it does not come back', async ({ page }) => {
+  await seed(page, [{ ...PHOTOS[3], unconfirmed: { date: true }, autoSuggestions: { faces: false, metadata: true } }, PHOTOS[0]]);
+  await start(page).click();
+  while (await description(page).inputValue() !== 'By the lake') await panel(page).getByRole('button', { name: 'Skip for now', exact: true }).click();
+  await panel(page).getByRole('button', { name: 'Reject: Description, By the lake', exact: true }).click();
+  await expect(description(page)).toHaveValue('');
+  await panel(page).getByRole('button', { name: 'Reject: Date Taken, 1963', exact: true }).click();
+  await panel(page).getByRole('button', { name: 'Reject: Location, Skalica', exact: true }).click();
+  await panel(page).getByRole('button', { name: 'Not this person: Eva', exact: true }).click();
+  await expect(panel(page)).toContainText('Everything on this photo is confirmed.');
+  await expect.poll(async () => { const photo = await stored(page, 'suggested'); return [photo.aiMetadata, photo.faceTags, photo.people, photo.dateOfPhoto, photo.location, photo.description, photo.unconfirmed?.date, photo.autoSuggestions?.metadata, photo.rejectedFaces?.map(({ name }) => name)]; })
+    .toEqual([{}, [], [], '', '', '', false, false, ['Eva']]);
+  // What the family wrote itself is only confirmed here, or changed below.
+  await panel(page).getByRole('button', { name: 'Next photo to review', exact: true }).click();
+  await expect(description(page)).toHaveValue('marked');
+  await expect(panel(page).getByRole('button', { name: /^(Reject|Not this person)/ })).toHaveCount(0);
+});
+
+test('on a phone all answers to a suggestion fit', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await seed(page, [{ ...PHOTOS[3], unconfirmed: { date: true } }]);
+  await start(page).click();
+  for (const name of ['Reject: Description, By the lake', 'Reject: Date Taken, 1963', 'Not this person: Eva']) {
+    const answer = panel(page).getByRole('button', { name, exact: true });
+    await answer.scrollIntoViewIfNeeded();
+    await expect(answer).toBeInViewport({ ratio: 1 });
+  }
+  expect(await panel(page).evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
 test('review follows the filters and opens the editor even when edit mode is off', async ({ page }) => {
   await seed(page, PHOTOS);
   await page.getByRole('switch', { name: 'Edit mode', exact: true }).click();

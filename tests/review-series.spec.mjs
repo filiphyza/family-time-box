@@ -11,6 +11,8 @@ const VALUE = [
   { id: 'a', ...TRIP, location: 'Senica', dateOfPhoto: '1989-03-11' }, { id: 'b', ...TRIP, location: 'Senica', dateOfPhoto: '1989-03-11' },
   { id: 'c', ...TRIP, location: 'Senica', dateOfPhoto: '1989', unconfirmed: { date: true } }, { id: 'd', ...TRIP, dateOfPhoto: '1989-03-11' }, { id: 'e', ...TRIP, dateOfPhoto: '1989-03-11' },
 ];
+/** Like `JOIN`, but the photo has something else to review, so the review can come back to it. */
+const JOIN_PLACED = JOIN.map(photo => photo.id === 'like' ? { ...photo, location: 'Senica', unconfirmed: { location: true } } : photo);
 const NEW = [{ id: 'n1', look: [1] }, { id: 'n2', look: [1, 0.2] }, { id: 'n3', look: [1, 0.4] }, { id: 'other', look: [0, 0, 0, 1] }];
 
 const seed = async (page, photos, { language = 'en', ...settings } = {}) => {
@@ -41,6 +43,8 @@ const editor = page => page.getByRole('dialog', { name: 'Photo Details', exact: 
 const panel = page => editor(page).getByRole('region', { name: 'Review', exact: true });
 /** Opens the review once everything is found; what is found later comes with the next review. */
 const open = async (page, count) => { await expect(start(page)).toHaveText(`Review(${count})`); await start(page).click(); };
+/** For when something else waits on the photo: then the number does not say that its series was found. */
+const openLater = async (page, count) => { await page.waitForTimeout(1500); await open(page, count); };
 const offer = (page, name) => panel(page).getByRole('region', { name, exact: true });
 const button = (page, name) => panel(page).getByRole('button', { name, exact: true });
 const description = page => editor(page).getByRole('textbox', { name: 'Description', exact: true });
@@ -174,18 +178,66 @@ test('"Not a series" settles all of its photos at once, also after a reload', as
   await nothingLeft(page);
 });
 
-test('undo stays when the review moves to another photo, and ends with the review', async ({ page }) => {
-  await seed(page, [...JOIN, { id: 'dated', dateOfPhoto: '1970', unconfirmed: { date: true } }]);
-  await open(page, 2);
+test('what was done on a photo is said and undone on that photo only, and ends with the review', async ({ page }) => {
+  await seed(page, [...JOIN_PLACED, { id: 'dated', dateOfPhoto: '1970', unconfirmed: { date: true } }]);
+  await openLater(page, 2);
   while (await description(page).inputValue() !== 'like') await button(page, 'Skip for now').click();
   await button(page, "Doesn't belong").click();
-  await button(page, 'Next photo to review').click();
+  await expect(panel(page)).toContainText('Not in “Trip”.');
+  await button(page, 'Skip for now').click();
   await expect(description(page)).toHaveValue('dated');
+  await expect(panel(page)).not.toContainText('Not in “Trip”.');
+  await expect(button(page, 'Undo')).toHaveCount(0);
+  await page.keyboard.press('ArrowLeft');
+  await expect(description(page)).toHaveValue('like');
+  await expect(panel(page)).toContainText('Not in “Trip”.');
   await button(page, 'Undo').click();
   await expect(panel(page)).toContainText('The change was undone.');
-  expect(await stored(page, 'like')).toEqual({});
+  expect((await stored(page, 'like')).notInSeries ?? []).toEqual([]);
   await page.keyboard.press('Escape');
   await expect(page.getByText('The change was undone.')).toHaveCount(0);
+});
+
+test('what was done is not said above the next suggestion once that is answered', async ({ page }) => {
+  await seed(page, JOIN_PLACED);
+  await openLater(page, 1);
+  await button(page, "Doesn't belong").click();
+  await expect(panel(page)).toContainText('Not in “Trip”.');
+  await panel(page).getByRole('button', { name: /^Confirm: Location/ }).click();
+  await expect(panel(page)).toContainText('All done.');
+  await expect(panel(page)).not.toContainText('Not in “Trip”.');
+});
+
+test('an answer that is saved after the review moved on is not said on the next photo, but a failure is', async ({ page }) => {
+  await seed(page, [...JOIN_PLACED, { id: 'dated', dateOfPhoto: '1970', unconfirmed: { date: true } }]);
+  await openLater(page, 2);
+  while (await description(page).inputValue() !== 'like') await button(page, 'Skip for now').click();
+  await page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), { changePhoto } = storageService;
+    storageService.changePhoto = async (...args) => { const fails = await new Promise(resolve => { window.answer = resolve; }); window.answered = true; if (fails) throw new Error('offline'); return changePhoto.apply(storageService, args); };
+  });
+  for (const fails of [true, false]) {
+    await button(page, "Doesn't belong").click();
+    await page.waitForFunction(() => Boolean(window.answer));
+    await page.keyboard.press('ArrowRight');
+    await expect(description(page)).toHaveValue('dated');
+    await page.evaluate(fails => { const { answer } = window; window.answer = undefined; answer(fails); }, fails);
+    if (fails) await expect(panel(page).getByRole('alert')).toBeVisible();
+    else { await expect.poll(async () => (await stored(page, 'like')).notInSeries).toEqual(['trip']); await page.waitForTimeout(500); await expect(panel(page)).not.toContainText('Not in “Trip”.'); }
+    await page.keyboard.press('ArrowLeft');
+    await expect(description(page)).toHaveValue('like');
+  }
+  await expect(panel(page)).toContainText('Not in “Trip”.');
+});
+
+test('a rejected AI date does not come back from the series', async ({ page }) => {
+  await seed(page, [...VALUE.filter(({ id }) => 'ab'.includes(id)), { id: 'guess', ...TRIP, location: 'Senica', dateOfPhoto: '1989-03-11', aiMetadata: { dateOfPhoto: { value: '1989-03-11', sourcePhotoIds: [] } } }]);
+  await open(page, 1);
+  await panel(page).getByRole('button', { name: /^Reject: Date Taken/ }).click();
+  await expect.poll(() => stored(page, 'guess')).toEqual({ series: 'Trip', notFromSeries: { date: '1989-03-11' }, location: 'Senica' });
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await nothingLeft(page);
 });
 
 test('a save that fails for some photos says so, keeps what was saved, and can be repeated', async ({ page }) => {
@@ -291,10 +343,9 @@ test('a new series says how many photos it got, and leaves out the one that some
 });
 
 test('opening and cancelling the window keeps the undo of the step before', async ({ page }) => {
-  await seed(page, [{ id: 'q', look: [0, 1], series: { id: 'party', name: 'Party' } }, { id: 'near', look: [0, 1, 0.05] }, ...JOIN]);
-  await open(page, 2);
-  await button(page, "Doesn't belong").click();
-  await button(page, 'Next photo to review').click();
+  await seed(page, [{ id: 'q', look: [1, 0.5], series: { id: 'party', name: 'Party' } }, ...JOIN]);
+  await open(page, 1);
+  await button(page, "Doesn't belong").click(); // now the other series is offered
   await button(page, 'Another series').click();
   await page.getByRole('dialog', { name: 'Add to series', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
   await button(page, 'Undo').click();

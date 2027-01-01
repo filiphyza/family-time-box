@@ -33,6 +33,8 @@ const start = async (page, { prints = [['a', 'b']], changes = {}, stained = [], 
 };
 const startJoining = async page => { await button(dialog(page), 'Same picture').click(); await expect(joining(page)).toContainText(/900 × 620/); await expect(joining(page)).toContainText(/700 × \d+/); };
 const join = async page => { await startJoining(page); await button(joining(page), 'Join photos').click(); };
+/** The next pair is there before the joining has ended. */
+const allSaved = page => expect(dialog(page)).not.toContainText('Joining');
 /** Makes one method of the open archive fail once. */
 const failOnce = (page, step) => page.evaluate(async step => {
   const { storageService: { adapter } } = await import('/services/storageService.ts'), original = adapter[step];
@@ -100,6 +102,7 @@ test.describe('joining', () => {
     await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
     await expect(dialog(page)).toBeVisible();
     await expect(button(dialog(page), 'Same picture')).toBeFocused();
+    await allSaved(page);
     await expect(tile(page, 'a')).toHaveCount(1);
     await expect(tile(page, 'b')).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -114,6 +117,7 @@ test.describe('joining', () => {
     await expect(card).toHaveAccessibleName(/^Trip, .*3$/);
     await join(page);
     await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+    await allSaved(page);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toHaveCount(0);
     await expect(card).toHaveAccessibleName(/^Trip, .*2$/);
@@ -550,6 +554,160 @@ test.describe('joining', () => {
   });
 });
 
+test.describe('while photos are joined, the next pair can be decided', () => {
+  /** Every deletion waits for `goOn()`, and with it everything else that is to be saved. Counts the joins that run at once. */
+  const hold = page => page.evaluate(async () => {
+    const { storageService } = await import('/services/storageService.ts'), { adapter, joinPhotos } = storageService, { deletePhoto } = adapter;
+    let open, running = 0;
+    const gate = new Promise(resolve => { open = resolve; });
+    Object.assign(window, { goOn: open, atOnce: 0, held: 0 });
+    adapter.deletePhoto = async (...args) => { window.held++; await gate; return deletePhoto.apply(adapter, args); };
+    storageService.joinPhotos = async (...args) => { window.atOnce = Math.max(window.atOnce, ++running); try { return await joinPhotos.apply(storageService, args); } finally { running--; } };
+  });
+  const goOn = page => page.evaluate(() => window.goOn());
+  const isHeld = page => page.waitForFunction(() => window.held > 0);
+  const position = page => dialog(page).getByRole('status').first();
+
+  test('it comes at once, and the joins are done one after the other', async ({ page }) => {
+    await start(page, { prints: [['a', 'b'], ['c', 'd'], ['e', 'f']] });
+    await hold(page);
+    await join(page);
+    await expect(position(page)).toHaveText('1 of 2');
+    await expect(dialog(page)).toContainText('Joining 1 pair…');
+    await expect(button(dialog(page), 'Same picture')).toBeFocused();
+    await isHeld(page);
+    await join(page);
+    await expect(position(page)).toHaveText('1 of 1');
+    await expect(dialog(page)).toContainText('Joining 2 pairs…');
+    // A photo that is being joined must not be edited.
+    await expect(button(dialog(page), 'Close')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeVisible();
+    await goOn(page);
+    await expect(dialog(page)).not.toContainText('Joining');
+    await expect(button(dialog(page), 'Close')).toBeEnabled();
+    await expect(position(page)).toHaveText('1 of 1');
+    expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'c', 'e', 'f']);
+    expect(await page.evaluate(() => window.atOnce)).toBe(1);
+  });
+
+  test('after the last pair the window says what is still going on', async ({ page }) => {
+    await start(page);
+    await hold(page);
+    await join(page);
+    await expect(dialog(page)).toContainText('Joining 1 pair…');
+    await expect(dialog(page)).not.toContainText('No photos are waiting');
+    await goOn(page);
+    await expect(dialog(page)).toContainText('No photos are waiting');
+    await expect(button(dialog(page), 'Close').last()).toBeFocused();
+  });
+
+  test('Back closes the window only when everything is saved', async ({ page }) => {
+    await start(page, { prints: [['a', 'b'], ['c', 'd']], address: '?page=photos&edit' });
+    await page.getByRole('button', { name: 'Duplicates (2)', exact: true }).click();
+    await hold(page);
+    await join(page);
+    await isHeld(page);
+    await page.goBack();
+    await page.waitForTimeout(300); // it must stay
+    await expect(dialog(page)).toContainText('Joining 1 pair…');
+    await goOn(page);
+    await allSaved(page);
+    await page.goBack();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'c', 'd']);
+  });
+
+  test('a pair with one of the same photos waits', async ({ page }) => {
+    await start(page, { prints: [['a', 'b', 'c'], ['d', 'e']] });
+    await hold(page);
+    await join(page);
+    await startJoining(page);
+    await expect(joining(page)).toContainText('d.png');
+    await button(joining(page), 'Join photos').click();
+    await expect(dialog(page)).toContainText('Joining 2 pairs…');
+    await expect(button(dialog(page), 'Same picture')).toHaveCount(0);
+    await goOn(page);
+    await startJoining(page);
+    await expect(joining(page)).toContainText('c.png');
+  });
+
+  test('one that fails comes back next, with the answers', async ({ page }) => {
+    await start(page, { prints: [['a', 'b'], ['c', 'd'], ['e', 'f']], changes: { a: { location: 'Nitra' }, b: { location: 'Trnava' } } });
+    await page.evaluate(async () => {
+      const { storageService: { adapter } } = await import('/services/storageService.ts'), { deletePhoto } = adapter;
+      adapter.deletePhoto = async () => { await new Promise(resolve => { window.goOn = resolve; }); adapter.deletePhoto = deletePhoto; throw new Error('Test failure'); };
+    });
+    await startJoining(page);
+    await joining(page).getByRole('radio', { name: /b\.png/ }).check();
+    await joining(page).getByRole('radio', { name: /Nitra/ }).check();
+    await button(joining(page), 'Join photos').click();
+    await page.waitForFunction(() => Boolean(window.goOn));
+    await startJoining(page);
+    await goOn(page);
+    // The pair on screen stays until it is decided.
+    await expect(joining(page)).toContainText('c.png');
+    await button(joining(page), 'Back').click();
+    await expect(dialog(page).getByRole('alert')).toContainText('could not be saved');
+    await button(dialog(page), 'Later').click();
+    await expect(joining(page).getByRole('alert')).toContainText('Nothing was lost');
+    await expect(joining(page).getByRole('radio', { name: /b\.png/ })).toBeChecked();
+    await button(joining(page), 'Try again').click();
+    await expect.poll(async () => Object.keys(await stored(page)).sort()).toEqual(['b', 'c', 'd', 'e', 'f']);
+    expect((await stored(page)).b.location).toBe('Nitra');
+    await expect(dialog(page).getByRole('alert')).toHaveCount(0);
+  });
+
+  test('one that waits is joined though the one before it changed what is known about its photo', async ({ page }) => {
+    // What was found similar to b is kept with c when b goes.
+    await start(page, { prints: [['a', 'b'], ['c', 'd']], matches: { a: { b: 0.95 }, b: { c: 0.3 }, c: { d: 0.9 } } });
+    await hold(page);
+    await page.evaluate(async () => {
+      const { storageService } = await import('/services/storageService.ts'), { saveDuplicateCheck } = storageService, gate = new Promise(resolve => { window.saveChecks = resolve; });
+      storageService.saveDuplicateCheck = async (...args) => { window.checks = (window.checks ?? 0) + 1; await gate; return saveDuplicateCheck.apply(storageService, args); };
+    });
+    await join(page);
+    await page.waitForFunction(() => window.checks);
+    await join(page);
+    await page.evaluate(() => window.saveChecks());
+    await goOn(page);
+    await expect(dialog(page)).toContainText('No photos are waiting');
+    expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'c']);
+  });
+
+  test('one that waits is not joined when its photo was changed elsewhere meanwhile, and leaving the page asks', async ({ page }) => {
+    await start(page, { prints: [['a', 'b'], ['c', 'd']] });
+    const asks = () => page.evaluate(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; });
+    expect(await asks()).toBe(false);
+    await hold(page);
+    await join(page);
+    await isHeld(page);
+    await join(page);
+    expect(await asks()).toBe(true);
+    await elsewhere(page, 'd', { location: 'Trnava' });
+    await goOn(page);
+    await expect(joining(page).getByRole('alert')).toContainText('changed elsewhere');
+    expect(Object.keys(await stored(page)).sort()).toEqual(['a', 'c', 'd']);
+    expect(await asks()).toBe(false);
+  });
+
+  test('separate shots need not wait for it either, and come back when that fails', async ({ page }) => {
+    await start(page, { prints: [['a', 'b'], ['c', 'd'], ['e', 'f']] });
+    await hold(page);
+    await join(page);
+    await isHeld(page);
+    await button(dialog(page), 'Separate shots').click();
+    await expect(position(page)).toHaveText('1 of 1');
+    expect((await page.evaluate(async () => (await import('/services/storageService.ts')).storageService.adapter.loadPhotos())).some(photo => photo.separateFrom)).toBe(false);
+    await page.evaluate(async () => { const { storageService: { adapter } } = await import('/services/storageService.ts'); adapter.saveResult = async () => { throw new Error('Test failure'); }; adapter.savePhoto = adapter.saveResult; });
+    await goOn(page);
+    await expect(dialog(page).getByRole('alert')).toContainText('could not be saved');
+    await button(dialog(page), 'Later').click();
+    await expect(position(page)).toHaveText('2 of 2');
+    await expect(dialog(page).getByRole('alert')).toContainText('Check the connection');
+  });
+});
+
 test('a text whose save had failed is saved before two photos are joined, or they are not', async ({ page }) => {
   await start(page, { address: '?page=photos&edit' });
   const [shown, other] = ['b', 'a'];
@@ -677,6 +835,7 @@ test.describe('scans in the editor', () => {
     const faces = await start(page, { prints: [['a', 'b'], ['c', 'd']], changes, ...more });
     await join(page);
     await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+    await allSaved(page);
     await page.goto('/?photo=a&edit');
     await expect(scans(page)).toBeVisible();
     return faces;
@@ -938,6 +1097,8 @@ test('the texts fit the number in both languages', async ({ page }) => {
     const { duplicateTranslations } = await import('/utils/duplicateTranslations.ts');
     return ['en', 'sk'].map(language => [1, 2, 5].map(count => duplicateTranslations[language].rejectionsLost(count).split(' ').slice(0, 2).join(' ')));
   });
+  const pairs = await page.evaluate(async () => { const { duplicateTranslations } = await import('/utils/duplicateTranslations.ts'); return [1, 2, 5].map(count => duplicateTranslations.sk.joiningPairs(count)); });
+  expect(pairs).toEqual(['Spája sa 1 dvojica…', 'Spájajú sa 2 dvojice…', 'Spája sa 5 dvojíc…']);
   expect(said).toEqual([['1 note', '2 notes', '5 notes'], ['1 poznámka', '2 poznámky', '5 poznámok']]);
 });
 

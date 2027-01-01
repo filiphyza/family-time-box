@@ -94,6 +94,7 @@ interface PhotoEditorProps {
   seriesFor: SeriesSuggester;
   seriesAnswers: SeriesAnswers;
   reviewNotice?: React.ReactNode; // what the review just did, with its undo
+  onReviewAnswer?: () => void; // that is not the latest any more
   reviewTypes: readonly ReviewType[]; // Review mode: the kinds of details it goes through.
 }
 
@@ -123,7 +124,7 @@ export const AiFailure: React.FC<{ target: string; language: Language }> = ({ ta
 const AI_PANEL_KEY = 'ancestry-lens-ai-panel';
 const loadDownloadDetails = loadOnDemand(() => import('../utils/downloadDetails'));
 
-export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, scanChanges, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewMarks, reviewTypes, recognized, seriesFor, seriesAnswers, reviewNotice }) => {
+export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, family, suggested, onClose, onUpdate, onAiResult, onDelete, scanChanges, onRemoveRestored, onRotate, onCompareAgain, directory, saveError, navigation, onView, getCurrentPhoto, archivePhotos, familyPeople, recognition, onShowJobs, jobsOpen, onSimilarityJobChange, showFaceTags, tool, onToolChange, onShowFaceTagsChange, reviewOthersLeft, reviewMarks, reviewTypes, recognized, seriesFor, seriesAnswers, reviewNotice, onReviewAnswer }) => {
   const { isRunning } = useAiRequests();
   const describeTarget = aiTarget('describe', photo.id), restoreTarget = aiTarget('restore', photo.id);
   const isAnalyzing = isRunning(describeTarget), isRestoring = isRunning(restoreTarget);
@@ -306,6 +307,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const saveFaceTag = (choice: PersonChoice, point: { x: number; y: number }) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
+    onReviewAnswer?.();
     const person = knownPerson(directory, choice);
     if (!person.name) return;
     const tag: FaceTag = { id: crypto.randomUUID(), name: person.name, x: point.x, y: point.y, ...(person.personId ? { personId: person.personId } : {}) };
@@ -324,6 +326,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
   /** This face is someone else: the name is not offered for it again. */
   const rejectRecognized = (face: { x: number; y: number; width: number; height: number }, person: PersonChoice) => {
+    onReviewAnswer?.();
     const current = getCurrentPhoto(photo.id);
     if (current && current.originalUrl === photo.originalUrl) onUpdate(rejectFace(current, faceCenter(face), person));
   };
@@ -332,6 +335,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
     const named = addPhotoPerson(current, person);
+    onReviewAnswer?.();
     onUpdate({ ...(certain ? setUnconfirmedPerson(named, person, false) : named),
       faceTags: current.faceTags.map(tag => {
         if (resolveFaceTag(tag, current, directory.index).key !== person.key) return tag;
@@ -343,11 +347,34 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const confirmAiMetadata = (field: 'dateOfPhoto' | 'location' | 'description', certain = true) => {
     const current = getCurrentPhoto(photo.id);
     if (!current || current.originalUrl !== photo.originalUrl) return;
+    onReviewAnswer?.();
     const aiMetadata = { ...current.aiMetadata }; delete aiMetadata[field];
     const mark = field === 'dateOfPhoto' ? 'date' : field === 'location' ? field : undefined;
     onUpdate({ ...current, aiMetadata,
       ...(certain && mark && current.unconfirmed?.[mark] ? { unconfirmed: { ...current.unconfirmed, [mark]: false } } : {}),
       ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, metadata: false } } : {}) });
+  };
+
+  /** Takes the suggested value away. It is not suggested again by itself. */
+  const rejectAiMetadata = (field: 'dateOfPhoto' | 'location' | 'description') => {
+    const current = getCurrentPhoto(photo.id);
+    if (!current || current.originalUrl !== photo.originalUrl || !isAiMetadata(current, field)) return;
+    const aiMetadata = { ...current.aiMetadata }; delete aiMetadata[field];
+    const mark = field === 'dateOfPhoto' ? 'date' : field === 'location' ? field : undefined;
+    onReviewAnswer?.();
+    onUpdate({ ...current, [field]: '', aiMetadata,
+      // Its series may offer the same value.
+      ...(mark && current.series ? { notFromSeries: { ...current.notFromSeries, [mark]: current[field] } } : {}),
+      ...(mark && current.unconfirmed?.[mark] ? { unconfirmed: { ...current.unconfirmed, [mark]: false } } : {}),
+      ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, metadata: false } } : {}) });
+  };
+  const rejectAiName = (person: PhotoPerson) => {
+    const current = getCurrentPhoto(photo.id);
+    if (!current || current.originalUrl !== photo.originalUrl) return;
+    onReviewAnswer?.();
+    const suggested = current.faceTags.filter(tag => tag.aiSuggested && resolveFaceTag(tag, current, directory.index).key === person.key);
+    onUpdate(rejectRemovedSuggestions(current, { ...suggested.reduce((rest, { id }) => removePhotoFaceTag(rest, id, directory.index), current),
+      ...(current.autoSuggestions ? { autoSuggestions: { ...current.autoSuggestions, faces: false } } : {}) }));
   };
 
   // --- Sidebar Logic ---
@@ -398,18 +425,27 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   };
 
   const setUnconfirmed = (field: 'date' | 'location', value: boolean) => {
+    onReviewAnswer?.();
     const current = getCurrentPhoto(photo.id);
     if (current && current.originalUrl === photo.originalUrl) onUpdate({ ...current, unconfirmed: { ...current.unconfirmed, [field]: value } });
   };
   const togglePersonUnconfirmed = (person: PhotoPerson) => {
+    onReviewAnswer?.();
     const current = getCurrentPhoto(photo.id);
     if (current && current.originalUrl === photo.originalUrl) onUpdate(setUnconfirmedPerson(current, person, !isUnconfirmedPerson(current, person)));
   };
 
   const confirmLink = 'text-xs text-violet-200 underline hover:text-white';
+  const rejectLink = (field: Parameters<typeof rejectAiMetadata>[0], label: string) => <button type="button" aria-label={`${t.reviewReject}: ${label}`} onClick={() => rejectAiMetadata(field)} className={confirmLink}>{t.reviewReject}</button>;
   const describedBy = photo.aiMetadata?.description?.suggestedBy;
   const waitingItems = withoutNewMarks(photo, reviewItems(photo, directory.index, recognized, suggested, seriesFor), reviewMarks);
   const chosenItems = waitingItems.filter(item => reviewTypes.includes(reviewType(item)));
+  const rejectReviewItem = (item: ReviewItem) => {
+    if (item.field === 'face') rejectRecognized(item.face, item.person);
+    else if (item.source !== 'ai') return;
+    else if (item.field === 'person') rejectAiName(item.person);
+    else if (item.field !== 'suggestion' && item.field !== 'series') rejectAiMetadata(item.field);
+  };
   const confirmReviewItem = (item: ReviewItem, certain: boolean) => {
     if (item.source === 'ai') {
       if (item.field === 'person') confirmAiName(item.person, certain); else if (item.field === 'face') saveFaceTag(item.person, faceCenter(item.face)); else if (item.field !== 'suggestion' && item.field !== 'series') confirmAiMetadata(item.field, certain);
@@ -652,8 +688,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
 
             {removeResult === 'done' && !photo.restoredUrl && <p role="status" className="rounded-lg border border-sepia-700 bg-sepia-900/30 p-3 text-sm text-sepia-100">{t.removeEnhancedSuccess}</p>}
 
-            {reviewOthersLeft !== undefined && <ReviewPanel seriesAnswers={seriesAnswers} notice={reviewNotice} photo={photo} items={chosenItems} family={family} scope={reviewScope(reviewTypes, language, Boolean(suggested))} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
-              othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={item => rejectRecognized(item.face, item.person)} onNext={navigation.onNext} onDone={onClose} />}
+            {reviewOthersLeft !== undefined && <ReviewPanel seriesAnswers={seriesAnswers} notice={reviewNotice} photo={photo} items={chosenItems} family={family && { ...family, decide: (...answer) => { onReviewAnswer?.(); return family.decide(...answer); } }} scope={reviewScope(reviewTypes, language, Boolean(suggested))} otherItems={waitingItems.length - chosenItems.length} directory={directory} language={language}
+              othersLeft={reviewOthersLeft} onConfirm={confirmReviewItem} onReject={rejectReviewItem} onNext={navigation.onNext} onDone={onClose} />}
 
             {reviewOthersLeft === undefined && hasAiSuggestions(photo) && <p className="rounded-lg border border-dashed border-violet-500/70 bg-violet-950/30 p-3 text-xs leading-relaxed text-violet-200">{suggestedOnlyBy(photo) ? ai.fromFileHelp : ai.reviewHelp}</p>}
 
@@ -663,7 +699,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
               <PhotoDateField key={photo.id} value={photo.dateOfPhoto} language={language} onChange={date => updateField('dateOfPhoto', date, true)} />
               {photo.dateOfPhoto && !isAiMetadata(photo, 'dateOfPhoto') && <UnconfirmedCheckbox language={language} field={t.dateTaken} checked={Boolean(photo.unconfirmed?.date)} onChange={value => setUnconfirmed('date', value)} />}
               {isAiMetadata(photo, 'dateOfPhoto') && <div className="flex flex-wrap items-center justify-between gap-2"><span className="flex items-center gap-2"><AiSuggestionBadge by={photo.aiMetadata?.dateOfPhoto?.suggestedBy} language={language} />{photo.unconfirmed?.date && <UnconfirmedBadge language={language} compact />}</span>
-                <ConfirmSuggestion label={ai.confirmDate} name={ai.confirmDate} unsure={Boolean(photo.unconfirmed?.date)} what={t.dateTaken} language={language} className={confirmLink} onConfirm={certain => confirmAiMetadata('dateOfPhoto', certain)} /></div>}
+                <span className="flex items-center gap-4">{rejectLink('dateOfPhoto', t.dateTaken)}<ConfirmSuggestion label={ai.confirmDate} name={ai.confirmDate} unsure={Boolean(photo.unconfirmed?.date)} what={t.dateTaken} language={language} className={confirmLink} onConfirm={certain => confirmAiMetadata('dateOfPhoto', certain)} /></span></div>}
             </div>
 
             {/* Location */}
@@ -686,7 +722,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                 <datalist id={locationListId}>{knownLocations.map(place => <option key={place} value={place} />)}</datalist>
                 {photo.location?.trim() && !isAiMetadata(photo, 'location') && <UnconfirmedCheckbox language={language} field={t.location} checked={Boolean(photo.unconfirmed?.location)} onChange={value => setUnconfirmed('location', value)} />}
                 {isAiMetadata(photo, 'location') && <div className="flex flex-wrap items-center justify-between gap-2"><span className="flex items-center gap-2"><AiSuggestionBadge by={photo.aiMetadata?.location?.suggestedBy} language={language} />{photo.unconfirmed?.location && <UnconfirmedBadge language={language} compact />}</span>
-                <ConfirmSuggestion label={ai.confirmPlace} name={ai.confirmPlace} unsure={Boolean(photo.unconfirmed?.location)} what={t.location} language={language} className={confirmLink} onConfirm={certain => confirmAiMetadata('location', certain)} /></div>}
+                <span className="flex items-center gap-4">{rejectLink('location', t.location)}<ConfirmSuggestion label={ai.confirmPlace} name={ai.confirmPlace} unsure={Boolean(photo.unconfirmed?.location)} what={t.location} language={language} className={confirmLink} onConfirm={certain => confirmAiMetadata('location', certain)} /></span></div>}
             </div>
             </EditorSection>
 
@@ -732,7 +768,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
                     {describedBy && describedBy !== FROM_FILE && <>{ai.suggestedBy}: {describedBy}. </>}
                     {photo.aiMetadata?.description?.reason && <>{ai.why}: {photo.aiMetadata.description.reason}</>}
                   </p>}
-                  <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge by={describedBy} language={language} /><button type="button" aria-label={ai.confirmDescription} onClick={() => confirmAiMetadata('description')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDescription}</button></div>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><AiSuggestionBadge by={describedBy} language={language} /><span className="flex items-center gap-4">{rejectLink('description', t.description)}<button type="button" aria-label={ai.confirmDescription} onClick={() => confirmAiMetadata('description')} className="text-xs text-violet-200 underline hover:text-white">{ai.confirmDescription}</button></span></div>
                 </div>}
             </div>
 

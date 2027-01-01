@@ -12,11 +12,14 @@ import { flipMatch, holds } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
 import { FaceCutout } from './FaceCutout';
 
-interface JoinPhotosProps { pair: DuplicatePair; scans: Scan[]; linedUp: LinedUp; language: Language; directory: PeopleDirectory; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices) => Promise<void> }
+interface JoinPhotosProps { pair: DuplicatePair; scans: Scan[]; linedUp: LinedUp; language: Language; directory: PeopleDirectory; returned?: ReturnedJoin; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices, draft: JoinDraft) => void }
 
 /** Answers by photo, not by "kept": they stay right when the other scan is chosen. */
 interface Answers { fields: Partial<Record<JoinField, string>>; faces: Record<string, string> }
 const NO_ANSWERS: Answers = { fields: {}, faces: {} };
+/** What was chosen here, for when joining fails and the pair comes back. */
+export interface JoinDraft { keptId: string; answers: Answers; choices: JoinChoices }
+export interface ReturnedJoin { error: unknown; draft: JoinDraft }
 const faceKey = ({ keptTagId, removedTagId }: FaceConflict) => JSON.stringify([keptTagId, removedTagId].sort());
 const BOTH = 'both';
 
@@ -26,14 +29,13 @@ const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-4 text-sm fon
 const strong = 'min-h-[44px] rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-45 sm:min-h-[36px]';
 
 /** The last step before two photos become one: which scan is shown, and what the two disagree about. */
-export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, rescan }, scans, linedUp: { match, failed: notCompared, again }, language, directory, onBack, onJoin }) => {
+export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, rescan }, scans, linedUp: { match, failed: notCompared, again }, language, directory, returned, onBack, onJoin }) => {
   const d = duplicateTranslations[language], t = translations[language];
   const group = useId(), start = useRef<HTMLDivElement>(null);
-  const [chosenId, setChosenId] = useState<string | null>(null);
-  const [answers, setAnswers] = useState(NO_ANSWERS);
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<'elsewhere' | 'unavailable' | 'other' | null>(null);
-  const sent = useRef<{ keptId: string; choices: JoinChoices } | null>(null);
+  const failure = !returned ? null : returned.error instanceof PhotoChangedElsewhere ? 'elsewhere' : returned.error instanceof PictureUnavailable ? 'unavailable' : 'other';
+  const sent = failure === 'elsewhere' ? undefined : returned?.draft; // the photos are not what the answers were about
+  const [chosenId, setChosenId] = useState<string | null>(returned?.draft.keptId ?? null);
+  const [answers, setAnswers] = useState(sent?.answers ?? NO_ANSWERS);
   useEffect(() => { // the button that led here is gone, and it was at the end
     start.current?.focus({ preventScroll: true });
     start.current?.closest('dialog')?.scrollTo(0, 0);
@@ -58,21 +60,15 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
   const fieldAnswer = (field: JoinField) => answers.fields[field] ?? idOf(preset[field]);
   const faceAnswer = (face: FaceConflict) => answers.faces[faceKey(face)] ?? (oldPhoto(kept, removed) ?? kept).id;
 
-  const join = async () => {
-    if (saving || !ready) return;
+  const join = () => {
+    if (!ready) return;
     // What was answered before a failure still counts, though it may not be asked any more.
-    const before = sent.current?.keptId === kept.id ? sent.current.choices : null;
+    const before = sent?.keptId === kept.id ? sent.choices : null;
     const choices: JoinChoices = {
       fields: { ...before?.fields, ...Object.fromEntries(questions.fields.map(field => { const answer = fieldAnswer(field); return [field, answer === BOTH ? 'both' : sideOf(answer)]; })) },
       faces: { ...before?.faces, ...Object.fromEntries(questions.faces.map(face => [face.removedTagId, sideOf(faceAnswer(face))])) },
     };
-    sent.current = { keptId: kept.id, choices };
-    setChosenId(kept.id); setSaving(true); setFailure(null);
-    try { await onJoin(kept.id, choices); }
-    catch (error) {
-      if (error instanceof PhotoChangedElsewhere) { sent.current = null; setAnswers(NO_ANSWERS); setFailure('elsewhere'); }
-      else setFailure(error instanceof PictureUnavailable ? 'unavailable' : 'other');
-    } finally { setSaving(false); }
+    onJoin(kept.id, choices, { keptId: kept.id, answers, choices });
   };
 
   const labels: Record<JoinField, string> = { dateOfPhoto: t.dateTaken, location: t.location, description: t.description, notes: t.internalNotes, series: d.series };
@@ -84,7 +80,7 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
   const keptScan = scans[kept === first ? 0 : 1];
 
   return <div ref={start} tabIndex={-1} className="space-y-5 outline-none">
-    <fieldset role="presentation" disabled={saving} className="min-w-0 space-y-5">
+    <div className="space-y-5">
       <fieldset className="min-w-0">
         <legend className="mb-2 font-semibold">{d.whichScan}</legend>
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
@@ -143,14 +139,14 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
         {names.length > 0 && <p>{d.joinLosesTags(names)}</p>}
         {questions.unplacedRejections > 0 && <p>{d.rejectionsLost(questions.unplacedRejections)}</p>}
       </div>}
-    </fieldset>
+    </div>
 
     <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
       {failure && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{failure === 'elsewhere' ? d.joinElsewhere : failure === 'unavailable' ? d.joinUnavailable : d.joinFailed}</p>}
-      <p role="status" className="text-sm font-semibold">{saving ? d.joining : comparing ? d.comparing : d.bothKept}</p>
+      <p role="status" className="text-sm font-semibold">{comparing ? d.comparing : d.bothKept}</p>
       <div className="flex flex-wrap gap-2 sm:gap-3">
-        <button type="button" aria-disabled={saving || !ready || undefined} onClick={() => void join()} className={strong}>{failure === 'other' ? t.treeRetry : d.join}</button>
-        <button type="button" aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={quiet}>{d.back}</button>
+        <button type="button" aria-disabled={!ready || undefined} onClick={event => { if (event.detail < 2) join(); }} className={strong}>{failure === 'other' ? t.treeRetry : d.join}</button>
+        <button type="button" onClick={onBack} className={quiet}>{d.back}</button>
       </div>
     </div>
   </div>;
