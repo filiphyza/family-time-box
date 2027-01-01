@@ -85,6 +85,68 @@ describe('photo detail suggestions', () => {
   });
 });
 
+describe('unsure suggestions', () => {
+  const detail = (item: ArchivePhoto) => photoDetail(item, tree);
+  const unsure = (id = 'p3') => applyPatch(photo(id), planPhotoDetails(photo(id), { date: '1975', dateUnconfirmed: true, location: 'Senica' }, known).patch);
+
+  it('marks only what is unsure, and says so as part of the suggestion, not as the family\'s doubt', () => {
+    const { patch, changed } = planPhotoDetails(photo('p3'), { date: '1975', dateUnconfirmed: true, location: 'Senica' }, known);
+    expect(changed).toEqual(['date', 'place']);
+    expect(patch).toMatchObject({ dateOfPhoto: '1975', 'unconfirmed.date': true, location: 'Senica' });
+    expect(patch).not.toHaveProperty(['unconfirmed.location']);
+    expect(detail(unsure()).unconfirmedAiSuggestions).toMatchObject({ date: { value: '1975', unsure: true }, location: { value: 'Senica' } });
+    expect(detail(unsure()).unconfirmedAiSuggestions!.location).not.toHaveProperty('unsure');
+    expect(detail(unsure())).not.toHaveProperty('familyUnsureAbout');
+  });
+
+  it('changes the mark of Claude\'s own waiting suggestion, and keeps it when nothing is said about it', () => {
+    const sure = applyPatch(photo('p3'), planPhotoDetails(photo('p3'), { date: '1975', reason: 'Title' }, known).patch);
+    expect(planPhotoDetails(sure, { date: '1975', dateUnconfirmed: true }, known)).toEqual({ patch: { 'unconfirmed.date': true }, changed: ['date'] });
+    expect(planPhotoDetails(unsure(), { date: '1975', dateUnconfirmed: false }, known)).toEqual({ patch: { 'unconfirmed.date': false }, changed: ['date'] });
+    expect(() => planPhotoDetails(unsure(), { date: '1975' }, known)).toThrow(/already suggested/);
+    expect(() => planPhotoDetails(unsure(), { date: '1975', dateUnconfirmed: true }, known)).toThrow(/already suggested/);
+  });
+
+  it('another value, or an old mark on an empty field, brings no doubt along', () => {
+    expect(planPhotoDetails(unsure(), { date: '1976' }, known).patch).toMatchObject({ dateOfPhoto: '1976', 'unconfirmed.date': false });
+    const old = { ...photo('p3'), unconfirmed: { date: true, people: [{ name: 'Pavol Hyža' }] } };
+    expect(planPhotoDetails(old, { date: '1975' }, known).patch['unconfirmed.date']).toBe(false);
+    expect(planFaceName(old, tree, { person: 'palo', faceId: 'd' }).patch['unconfirmed.people']).toEqual([]);
+  });
+
+  it('needs the value beside the mark, and leaves the marks of others alone', () => {
+    expect(() => planPhotoDetails(photo('p3'), { dateUnconfirmed: true, location: 'Senica' }, known)).toThrow(/dateUnconfirmed.*date/);
+    expect(() => planPhotoDetails(photo('p3'), { locationUnconfirmed: true }, known)).toThrow(/locationUnconfirmed.*location/);
+    for (const suggestedBy of ['file', undefined]) {
+      const other = { ...photo('p3'), location: 'Vzorovo', aiMetadata: { location: { value: 'Vzorovo', sourcePhotoIds: [], suggestedBy } } };
+      expect(() => planPhotoDetails(other, { location: 'Vzorovo', locationUnconfirmed: true }, known)).toThrow(/not suggested by Claude/);
+    }
+  });
+
+  it('a person can be suggested as unsure, and the mark changed on the same face', () => {
+    const { patch, tag } = planFaceName(photo('p3'), tree, { person: 'palo', faceId: 'd', unconfirmed: true });
+    expect(patch['unconfirmed.people']).toEqual([{ name: 'Pavol Hyža', personId: 'palo' }]);
+    const after = applyPatch(photo('p3'), patch);
+    expect(detail(after)).toMatchObject({ people: [], unconfirmedAiSuggestions: { faces: [{ name: 'Pavol Hyža', unsure: true }] } });
+    expect(detail(after)).not.toHaveProperty('familyUnsureAbout');
+    const again = planFaceName(after, tree, { person: 'palo', faceId: 'd', unconfirmed: false });
+    expect(again).toEqual({ patch: { 'unconfirmed.people': [] }, tag });
+    expect(() => planFaceName(after, tree, { person: 'palo', faceId: 'd' })).toThrow(/already has a suggested face tag/);
+    expect(() => planFaceName(after, tree, { person: 'palo', faceId: 'd', unconfirmed: true })).toThrow(/already has a suggested face tag/);
+    expect(() => planFaceName(after, tree, { person: 'palo', x: 90, y: 90, unconfirmed: false })).toThrow(/already has a suggested face tag/);
+  });
+
+  it('does not make somebody unsure whom the family named', () => {
+    expect(() => planFaceName(photo('p4'), tree, { person: 'Teta Mária', x: 70, y: 20, unconfirmed: true })).toThrow(/already named/);
+  });
+
+  it('withdrawing takes the mark along', () => {
+    expect(planWithdrawFromPhoto(unsure(), { field: 'date' })).toMatchObject({ dateOfPhoto: '', 'unconfirmed.date': false });
+    const { patch, tag } = planFaceName(photo('p3'), tree, { person: 'palo', faceId: 'd', unconfirmed: true });
+    expect(planWithdrawFromPhoto(applyPatch(photo('p3'), patch), { faceTagId: tag.id })).toEqual({ faceTags: [], people: [], 'unconfirmed.people': [] });
+  });
+});
+
 describe('face name suggestions', () => {
   it('tags a detected face, links the tree person and adds the name as tentative', () => {
     const { patch, tag } = planFaceName(photo('p3'), tree, { person: 'palo', faceId: 'd' });

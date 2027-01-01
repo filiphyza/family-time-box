@@ -1,6 +1,6 @@
 import type { FaceTag, FamilyTreeData, FamilyTreePerson, Photo, SeriesRef } from '../../types';
 import { getFamilyRelationshipLabels } from '../../utils/familyRelationships';
-import { getFamilyMaidenNames, personLabel, personNameKey } from '../../utils/people';
+import { getFamilyMaidenNames, isUnconfirmedPerson, personLabel, personNameKey } from '../../utils/people';
 import { indexPeople, nameKey, idKey, resolveFaceTag, resolvePhotoPeople, type PhotoPerson } from '../../utils/personDirectory';
 import { getPersonLocations } from '../../utils/familyTree';
 import { isPartialDate } from '../../utils/partialDates';
@@ -149,11 +149,11 @@ export interface PhotoSummary {
   hasRestoredVersion: boolean;
 }
 
-/** What the family marked as a guess: "date", "location" and people's names. */
+/** What the family marked as a guess: "date", "location" and people's names. What is only suggested is not the family's. */
 const familyUnsureAbout = (photo: ArchivePhoto): string[] => [
-  ...(photo.unconfirmed?.date && photo.dateOfPhoto ? ['date'] : []),
-  ...(photo.unconfirmed?.location && photo.location ? ['location'] : []),
-  ...(photo.unconfirmed?.people || []).filter(({ name }) => photo.people.some(person => personNameKey(person) === personNameKey(name))).map(({ name }) => `person: ${name}`),
+  ...(photo.unconfirmed?.date && confirmedValue(photo, 'dateOfPhoto') ? ['date'] : []),
+  ...(photo.unconfirmed?.location && confirmedValue(photo, 'location') ? ['location'] : []),
+  ...(photo.unconfirmed?.people || []).filter(({ name }) => confirmedPeople(photo).some(person => personNameKey(person) === personNameKey(name))).map(({ name }) => `person: ${name}`),
 ];
 
 export const summarizePhoto = (photo: ArchivePhoto, resolver: PersonResolver): PhotoSummary => {
@@ -268,11 +268,12 @@ export const photoDetail = (photo: ArchivePhoto, tree: FamilyTreeData, photos: A
   const suggestedField = (field: SuggestableField) => {
     if (!isSuggestedValue(photo, field)) return undefined;
     const value = photo.aiMetadata![field]!;
-    return { value: value.value, basedOnPhotoIds: value.sourcePhotoIds, ...(value.suggestedBy ? { suggestedBy: value.suggestedBy } : {}), ...(value.reason ? { reason: value.reason } : {}) };
+    const unsure = field === 'dateOfPhoto' ? photo.unconfirmed?.date : field === 'location' && photo.unconfirmed?.location;
+    return { value: value.value, ...(unsure ? { unsure: true } : {}), basedOnPhotoIds: value.sourcePhotoIds, ...(value.suggestedBy ? { suggestedBy: value.suggestedBy } : {}), ...(value.reason ? { reason: value.reason } : {}) };
   };
   const date = suggestedField('dateOfPhoto'), location = suggestedField('location'), description = suggestedField('description');
   const suggestions = {
-    ...(photo.faceTags.some(suggestedFaceTag) ? { faces: photo.faceTags.filter(suggestedFaceTag).map(tag => ({ faceTagId: tag.id, ...faceTag(tag), ...(tag.suggestedBy ? { suggestedBy: tag.suggestedBy } : {}) })) } : {}),
+    ...(photo.faceTags.some(suggestedFaceTag) ? { faces: photo.faceTags.filter(suggestedFaceTag).map(tag => ({ faceTagId: tag.id, ...faceTag(tag), ...(tag.aiAddedPerson && isUnconfirmedPerson(photo, tag) ? { unsure: true } : {}), ...(tag.suggestedBy ? { suggestedBy: tag.suggestedBy } : {}) })) } : {}),
     ...(date ? { date } : {}),
     ...(location ? { location } : {}),
     ...(description ? { description } : {}),
