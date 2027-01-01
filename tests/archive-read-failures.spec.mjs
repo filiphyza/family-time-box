@@ -47,6 +47,11 @@ const connect = async page => {
     if (!await storageService.connectFileSystem()) throw new Error('Could not open the test folder');
   });
 };
+/** What a file holds, read in turn with the app's own writes: while the app replaces a file, it cannot be read. */
+const settled = (page, name) => page.evaluate(async name => {
+  const { readArchiveFile } = await import('/tests/archive-file.mjs');
+  return readArchiveFile({ getFile: async () => (await (await window.archive.folder()).getFileHandle(name)).getFile() });
+}, name);
 /** A folder with three photos, open and loaded. */
 const seed = async page => {
   await connect(page);
@@ -182,7 +187,7 @@ test('an edit that cannot be saved says so and stays on the page until it is', a
   await page.evaluate(name => { window.archive.locked[name] = 0; }, PHOTOS);
   await description.fill('Typed again');
   await description.blur();
-  await expect.poll(() => page.evaluate(async name => JSON.parse(await window.archive.text(name)).find(photo => photo.id === 'two').description, PHOTOS)).toBe('Typed again');
+  await expect.poll(async () => (await settled(page, PHOTOS)).find(photo => photo.id === 'two').description).toBe('Typed again');
   await expect(page.getByRole('alert').filter({ hasText: 'Changes could not be saved.' })).toHaveCount(0);
   expect(await stored(page)).toHaveLength(3);
 });
