@@ -67,7 +67,13 @@ export class ArchiveFaceMatcher {
   private inSeries = new Map<string, FaceReference[]>(); // the same, by the series of their photo
   private near = new WeakMap<number[], Map<number[], number>>(); // by the untagged face: how similar those of its series are, however little
 
+  private people: FamilyTreePerson[] = [];
   private tree = peopleById([]);
+  private seriesOf = new Map<string, string | undefined>(); // by the photo of a tagged face
+  private grew = false; // faces were compared since the last finished update
+  private answers = new WeakMap<Photo, RecognizedFace[]>();
+  /** Another number whenever `suggest` may give another answer for a photo that did not change itself. */
+  version = 0;
 
   constructor(modelId: string) { this.modelId = modelId; }
 
@@ -86,6 +92,7 @@ export class ArchiveFaceMatcher {
       for (const { embedding } of this.untagged(photo)) {
         const row = this.compared.get(embedding) || { upTo: 0, similar: new Map<number[], number>() };
         if (row.upTo < this.known.length) {
+          this.grew = true;
           const vector = unit(embedding);
           for (; row.upTo < this.known.length; row.upTo++) {
             const other = this.known[row.upTo];
@@ -109,6 +116,7 @@ export class ArchiveFaceMatcher {
       if (others) for (const { embedding } of this.untagged(photo)) {
         const near = this.near.get(embedding) ?? new Map<number[], number>(), missing = others.filter(other => !near.has(other.embedding));
         const vector = missing.length ? unit(embedding) : null;
+        if (vector) this.grew = true;
         if (vector) for (const other of missing) near.set(other.embedding, Math.min(1, vectors.get(other.embedding)!.reduce((sum, value, index) => sum + value * vector[index], 0)));
         this.near.set(embedding, near);
       }
@@ -118,18 +126,42 @@ export class ArchiveFaceMatcher {
         sliceEnd = performance.now() + 8;
       }
     }
+    const same = !this.grew && this.people === people && this.references.size === references.size && [...references].every(([embedding, { name, personId, photoId }]) => {
+      const before = this.references.get(embedding);
+      return before && before.name === name && before.personId === personId && before.photoId === photoId && this.seriesOf.get(photoId) === seriesOf.get(photoId);
+    });
+    // Mostly a caption was edited: then every answer still holds, and the archive is not gone through again.
+    if (same) return true;
+    this.grew = false;
     this.references = references;
     this.inSeries = inSeries;
+    this.seriesOf = seriesOf;
+    this.people = people;
     this.tree = peopleById(people);
+    this.answers = new WeakMap();
+    this.version++;
     return true;
   }
 
   /** The recognized faces of a photo as it is now. A person is offered for one face, and not when already tagged. */
   suggest: FaceSuggester = photo => {
+    let answer = this.answers.get(photo);
+    if (!answer) { answer = this.match(photo); this.answers.set(photo, answer); }
+    return answer;
+  };
+
+  private match(photo: Photo): RecognizedFace[] {
     const found: RecognizedFace[] = [];
     if (!this.references.size) return found;
     for (const face of this.untagged(photo)) {
-      const may = (reference: FaceReference) => reference.photoId !== photo.id && mayBePerson(photo, face, reference, this.tree);
+      const allowed = new Map<string, boolean>(); // someone may be tagged on hundreds of photos
+      const may = (reference: FaceReference) => {
+        if (reference.photoId === photo.id) return false;
+        const key = reference.personId ? `id:${reference.personId}` : `name:${reference.name}`;
+        let answer = allowed.get(key);
+        if (answer === undefined) { answer = mayBePerson(photo, face, reference, this.tree); allowed.set(key, answer); }
+        return answer;
+      };
       const candidates: Candidate[] = [];
       for (const [embedding, similarity] of this.compared.get(face.embedding)?.similar || []) {
         const reference = this.references.get(embedding);
@@ -145,5 +177,5 @@ export class ArchiveFaceMatcher {
     }
     return found.filter(item => !found.some(other => other !== item && isSamePerson(other.person, item.person) &&
       (other.person.similarity > item.person.similarity || (other.person.similarity === item.person.similarity && found.indexOf(other) < found.indexOf(item)))));
-  };
+  }
 }

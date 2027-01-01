@@ -429,7 +429,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
   const shownTags = shownFaceTags(photo, showsOriginal);
   const visibleFaces = recognitionResult && activeImage === photo.originalUrl ? recognitionResult.faces : detectedFaces;
   const unassignedFaces = visibleFaces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, shownTags));
-  const faceReferences = buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id);
+  const faceReferences = useMemo(() => buildFaceReferences(archivePhotos, familyPeople, SFACE_MODEL_ID, photo.id), [archivePhotos, familyPeople, photo.id]);
   const tree = useMemo(() => peopleById(familyPeople), [familyPeople]);
   const faceSuggestions = recognitionResult?.faces.filter(face => !dismissedFaces.includes(face.id) && !hasFaceTag(face, photo.faceTags || [])).map(face => ({ face, match: suggestFace(face, faceReferences.filter(reference => mayBePerson(photo, face, reference, tree))) })) || [];
   const suggestionCount = similarCount + faceSuggestions.filter(item => item.match).length;
@@ -494,7 +494,7 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({ photo, language, can, 
             )}
 
             <PhotoStage
-                src={activeImage} alt="Main view" imageRef={imageRef} language={language}
+                src={activeImage} standIn={photo.thumbnailSource === shownVersion ? photo.thumbnailUrl : undefined} alt="Main view" imageRef={imageRef} language={language}
                 className={large || !phone ? 'min-h-0 w-full flex-1' : 'h-[42dvh] w-full landscape:h-[60dvh] md:h-auto md:min-h-0 md:flex-1'}
                 contentClassName={isTaggingMode ? 'cursor-crosshair' : ''} onContentClick={handleImageClick}
                 holdsPage={large} tapToZoom={!isTaggingMode} {...swipeTargets(navigation, isDeleting || changingImages)}
