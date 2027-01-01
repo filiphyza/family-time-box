@@ -38,6 +38,8 @@ const markOf = (photo: Photo, item: ReviewItem) => `${photo.id}:${item.field ===
 /** What the family is unsure about when a review starts. */
 export const familyMarks = (photos: Photo[], index: PeopleIndex): ReadonlySet<string> =>
   new Set(photos.flatMap(photo => reviewItems(photo, index, () => [], undefined, () => []).filter(item => item.source === 'family').map(item => markOf(photo, item))));
+/** After a relative's unsure value replaced one: its mark is a new one. */
+export const withoutMark = (marks: ReadonlySet<string> | undefined, photoId: string, field: 'dateOfPhoto' | 'location') => marks && new Set([...marks].filter(mark => mark !== `${photoId}:${field}`));
 /** Without what was only marked during this review, such as a suggestion confirmed as unsure: that waits for the next one. */
 export const withoutNewMarks = (photo: Photo, items: ReviewItem[], marks?: ReadonlySet<string>) =>
   marks ? items.filter(item => item.source !== 'family' || marks.has(markOf(photo, item))) : items;

@@ -140,6 +140,18 @@ describe('unsure suggestions', () => {
     expect(() => planFaceName(photo('p4'), tree, { person: 'Teta Mária', x: 70, y: 20, unconfirmed: true })).toThrow(/already named/);
   });
 
+  it('somebody else with the same name can be unsure, and leaves no mark behind', () => {
+    const namesakes = { ...tree, people: [...tree.people, { ...tree.people[0], id: 'a1', name: 'Anna Nová' }, { ...tree.people[0], id: 'a2', name: 'Anna Nová' }] };
+    const before = { ...photo('p3'), people: ['Anna Nová'], personIds: ['a1'] };
+    const { patch, tag } = planFaceName(before, namesakes, { person: 'a2', faceId: 'd', unconfirmed: true });
+    expect(patch['unconfirmed.people']).toEqual([{ name: 'Anna Nová', personId: 'a2' }]);
+    const after = applyPatch(before, patch), read = photoDetail(after, namesakes);
+    expect(read.unconfirmedAiSuggestions).toMatchObject({ faces: [{ personId: 'a2', unsure: true }] });
+    expect(read).not.toHaveProperty('familyUnsureAbout');
+    expect(planWithdrawFromPhoto(after, { faceTagId: tag.id }, namesakes)).toEqual({ faceTags: [], 'unconfirmed.people': [] });
+    expect(() => planFaceName(before, namesakes, { person: 'a1', faceId: 'd', unconfirmed: true })).toThrow(/already named/);
+  });
+
   it('withdrawing takes the mark along', () => {
     expect(planWithdrawFromPhoto(unsure(), { field: 'date' })).toMatchObject({ dateOfPhoto: '', 'unconfirmed.date': false });
     const { patch, tag } = planFaceName(photo('p3'), tree, { person: 'palo', faceId: 'd', unconfirmed: true });

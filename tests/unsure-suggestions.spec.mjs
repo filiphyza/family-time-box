@@ -53,6 +53,21 @@ test('a person can be confirmed as certain, and what is typed over a suggestion 
   expect(await stored(page, 'one')).toMatchObject({ location: 'Skalica', faceTags: [{ id: 'f', name: 'Eva', x: 30, y: 30 }] });
 });
 
+test('a letter typed by mistake and deleted again changes nothing', async ({ page }) => {
+  await seed(page, [unsure('one')]);
+  await openEditor(page);
+  const place = editor(page).getByRole('combobox', { name: 'Location', exact: true });
+  await place.press('End');
+  await place.pressSequentially('x');
+  await expect(button(editor(page), 'It’s certain: Location')).toHaveCount(0);
+  await place.press('Backspace');
+  await expect(button(editor(page), 'It’s certain: Location')).toBeVisible();
+  await place.blur();
+  await button(editor(page), 'It’s certain: Date Taken').click(); // saved after the typing
+  await expect.poll(async () => (await stored(page, 'one')).unconfirmed.date).toBe(false);
+  expect(await stored(page, 'one')).toMatchObject({ location: 'Senica', aiMetadata: { location: { value: 'Senica' } }, unconfirmed: { location: true } });
+});
+
 test('a suggestion without doubt has one button', async ({ page }) => {
   await seed(page, [{ ...unsure('one'), unconfirmed: undefined }]);
   await start(page).click();

@@ -59,6 +59,10 @@ export function photoChanges(before: Photo, after: Photo): PhotoChange[] {
       changes.push({ path: ['aiMetadata', field], value: undefined });
     }
   }
+  // Nor does it get the mark of such a suggestion.
+  for (const [field, mark] of [['dateOfPhoto', 'date'], ['location', 'location']] as const) {
+    if (!sameValue(before[field], after[field]) && !after.unconfirmed?.[mark] && !changes.some(({ path }) => path[0] === 'unconfirmed' && path[1] === mark)) changes.push({ path: ['unconfirmed', mark], value: undefined });
+  }
   return changes;
 }
 

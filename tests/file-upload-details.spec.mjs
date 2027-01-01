@@ -179,6 +179,10 @@ test('an unsure name is shown with its mark in the suggestion and in the review,
   await upload(page, scan({ [KEYWORDS]: 'Osoba: Eva Vzorová?' }));
   const photo = await settled(page);
   expect(photo).toMatchObject({ people: ['Eva Vzorová'], faceTags: [{ name: 'Eva Vzorová', suggestedBy: 'file' }], unconfirmed: { people: [{ name: 'Eva Vzorová', personId: 'eva' }] } });
+  // Known at once, not only after the page was loaded again.
+  await expect.poll(() => page.evaluate(() => document.querySelectorAll('a[href*="photo="]').length)).toBeGreaterThan(0);
+  await page.locator(`a[href*="photo=${photo.id}"]`).first().click();
+  await expect(editor(page).getByRole('button', { name: /^Confirm as unsure: Eva Vzorová/ })).toBeVisible();
   await page.goto(`/?photo=${photo.id}&edit`);
   const confirm = editor(page).getByRole('button', { name: /^Confirm as unsure: Eva Vzorová/ });
   await expect(confirm.locator('xpath=..').getByRole('note', { name: 'Unconfirmed', exact: true })).toBeVisible();

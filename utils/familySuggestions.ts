@@ -2,7 +2,8 @@
 import type { ArchiveDocument, FamilyTreeData, FamilyTreePerson, Photo } from '../types';
 import { updateFamilyMember } from './familyTree';
 import { isPartialDate } from './partialDates';
-import { addPhotoPerson, choiceKey, nameKey, resolvePhotoPeople, setUnconfirmedPerson, type PeopleIndex } from './personDirectory';
+import { isAiMetadata } from './aiMetadata';
+import { addPhotoPerson, choiceKey, nameKey, resolveFaceTag, resolvePhotoPeople, setUnconfirmedPerson, type PeopleIndex } from './personDirectory';
 import { withPhotoDetail } from './photoDetails';
 
 export type SuggestionField = 'date' | 'location' | 'description' | 'person' | 'name' | 'birthDate' | 'deathDate' | 'other';
@@ -45,8 +46,9 @@ export const applyToPhoto = (photo: Photo, { field, value, personId, unsure }: F
   if (field === 'person') {
     const person = { name: value, ...(personId ? { personId } : {}) };
     const next = personId && photo.personIds?.includes(personId) ? photo : addPhotoPerson(photo, person);
-    // Whom the family named on the photo already is not made unsure.
-    const named = resolvePhotoPeople(photo, index).some(({ key, name }) => personId && index.byId.has(personId) ? key === choiceKey(person) : nameKey(name) === nameKey(value));
+    // Whom the family named on the photo already is not made unsure. Someone who is there only as the AI's suggestion is.
+    const onlySuggested = (key: string) => (photo.faceTags || []).some(tag => tag.aiSuggested && tag.aiAddedPerson && resolveFaceTag(tag, photo, index).key === key);
+    const named = resolvePhotoPeople(photo, index).some(({ key, name }) => !onlySuggested(key) && (personId && index.byId.has(personId) ? key === choiceKey(person) : nameKey(name) === nameKey(value)));
     return unconfirmed && named ? next : setUnconfirmedPerson(next, person, unconfirmed);
   }
   if (field === 'description') {
@@ -54,7 +56,9 @@ export const applyToPhoto = (photo: Photo, { field, value, personId, unsure }: F
     return { ...photo, description: value, ...(photo.aiMetadata ? { aiMetadata } : {}) };
   }
   if (field !== 'date' && field !== 'location') return photo;
-  const next = withPhotoDetail(photo, field === 'date' ? 'dateOfPhoto' : 'location', value);
+  const detail = field === 'date' ? 'dateOfPhoto' : 'location';
+  if (unconfirmed && photo[detail] === value && !isAiMetadata(photo, detail)) return photo; // the family has entered the same, as sure as it is
+  const next = withPhotoDetail(photo, detail, value);
   return Boolean(next.unconfirmed?.[field]) === unconfirmed ? next : { ...next, unconfirmed: { ...next.unconfirmed, [field]: unconfirmed } };
 };
 
@@ -62,6 +66,7 @@ export const applyToDocument = (document: ArchiveDocument, { field, value, unsur
   if (field === 'description') return { ...document, description: value };
   if (field !== 'date' && field !== 'location') return document;
   const unconfirmed = Boolean(unsure && !certain);
+  if (unconfirmed && document[field] === value) return document;
   return { ...document, [field]: value, ...(Boolean(document.unconfirmed?.[field]) === unconfirmed ? {} : { unconfirmed: { ...document.unconfirmed, [field]: unconfirmed } }) };
 };
 

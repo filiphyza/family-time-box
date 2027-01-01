@@ -292,8 +292,10 @@ export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: F
   const face = photo.detectedFaces?.find(candidate => insideBox(point, candidate));
   const choice = { name, ...(treePerson ? { personId: treePerson.id } : {}) };
   const marks = (unconfirmed: boolean): PhotoPatch => isUnconfirmedPerson(photo, choice) === unconfirmed ? {} : { 'unconfirmed.people': setUnconfirmedPerson(photo, choice, unconfirmed).unconfirmed!.people };
+  // A namesake may be there instead; this is about the person.
+  const named = treePerson ? resolver.peopleOn(photo).some(person => person.key === idKey(treePerson.id)) : photo.people.some(person => personNameKey(person) === key) && !existing?.aiAddedPerson;
   // The same suggestion again: only how sure it is can change.
-  if (existing?.aiSuggested && existing.aiAddedPerson && existing.suggestedBy === SUGGESTED_BY && input.unconfirmed !== undefined
+  if (existing?.aiSuggested && !named && existing.suggestedBy === SUGGESTED_BY && input.unconfirmed !== undefined
     && (face ? insideBox(existing, face) : Math.hypot(existing.x - point.x, existing.y - point.y) < 3)) {
     const patch = marks(input.unconfirmed);
     if (Object.keys(patch).length) return { patch, tag: existing };
@@ -303,19 +305,19 @@ export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: F
   if (!face && photo.faceTags.some(tag => Math.hypot(tag.x - point.x, tag.y - point.y) < 3)) throw new Error('Another tag is already at that spot.');
 
   const addedPerson = !photo.people.some(person => personNameKey(person) === key);
-  if (input.unconfirmed && !addedPerson) throw new Error(`${name} is already named on this photo, and a suggestion for the face does not make that unsure. Suggest the face without "unconfirmed" only if you are sure of it; otherwise tell the user.`);
+  if (input.unconfirmed && named) throw new Error(`${name} is already named on this photo, and a suggestion for the face does not make that unsure. Suggest the face without "unconfirmed" only if you are sure of it; otherwise tell the user.`);
   const tag: FaceTag = {
     id: randomUUID(), name, ...(treePerson ? { personId: treePerson.id } : {}),
     x: point.x, y: point.y, aiSuggested: true, ...(addedPerson ? { aiAddedPerson: true } : {}), suggestedBy: SUGGESTED_BY,
   };
-  return { patch: { faceTags: [...photo.faceTags, tag], ...(addedPerson ? { people: [...photo.people, name], ...marks(Boolean(input.unconfirmed)) } : {}) }, tag };
+  return { patch: { faceTags: [...photo.faceTags, tag], ...(addedPerson ? { people: [...photo.people, name] } : {}), ...(addedPerson || input.unconfirmed ? marks(Boolean(input.unconfirmed)) : {}) }, tag };
 };
 
 export type WithdrawField = 'date' | 'location' | 'description';
 const WITHDRAW_FIELDS: Record<WithdrawField, SuggestableField> = { date: 'dateOfPhoto', location: 'location', description: 'description' };
 
 /** Removes Claude's own pending suggestion from a photo. Confirmed values are never touched. */
-export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: WithdrawField; faceTagId?: string }): PhotoPatch => {
+export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: WithdrawField; faceTagId?: string }, tree?: FamilyTreeData): PhotoPatch => {
   if (input.field) {
     const field = WITHDRAW_FIELDS[input.field];
     if (!isSuggestedValue(photo, field)) throw new Error(`There is no pending ${input.field} suggestion on this photo (it may have been confirmed or edited).`);
@@ -331,8 +333,11 @@ export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: With
     if (tag.suggestedBy !== SUGGESTED_BY) throw new Error('That face tag was suggested by the app, not by Claude; leave it to the family.');
     const faceTags = photo.faceTags.filter(candidate => candidate.id !== tag.id);
     const dropName = tag.aiAddedPerson && !faceTags.some(candidate => personNameKey(candidate.name) === personNameKey(tag.name));
-    const marks = setUnconfirmedPerson(photo, tag, false);
-    return { faceTags, ...(dropName ? { people: photo.people.filter(name => personNameKey(name) !== personNameKey(tag.name)), ...(marks !== photo ? { 'unconfirmed.people': marks.unconfirmed!.people } : {}) } : {}) };
+    // Someone with the name of another person on the photo is there only through the tag, too.
+    const resolver = tree && personResolver(tree), { key, personId } = resolver?.faceOf(tag, photo) ?? {};
+    const gone = dropName || Boolean(personId && !resolver!.peopleOn({ ...photo, faceTags }).some(person => person.key === key));
+    const marks = gone ? setUnconfirmedPerson(photo, tag, false) : photo;
+    return { faceTags, ...(dropName ? { people: photo.people.filter(name => personNameKey(name) !== personNameKey(tag.name)) } : {}), ...(marks !== photo ? { 'unconfirmed.people': marks.unconfirmed!.people } : {}) };
   }
   throw new Error('Say what to withdraw: a field or a faceTagId.');
 };

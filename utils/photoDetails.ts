@@ -16,6 +16,18 @@ export const withPhotoDetail = (photo: Photo, field: DetailField, value: string)
   return next;
 };
 
+/** While a date or place is typed: one that is again what it was when the typing began is also as sure as it was, and suggested if it was. */
+export const withTypedBack = (photo: Photo, began: Photo): Photo => {
+  let next = photo;
+  for (const field of DETAIL_FIELDS) {
+    if (photo[field] !== began[field]) continue;
+    const suggestion = began.aiMetadata?.[field], mark = MARKS[field], marked = began.unconfirmed?.[mark];
+    if (suggestion && !next.aiMetadata?.[field]) next = { ...next, aiMetadata: { ...next.aiMetadata, [field]: suggestion } };
+    if (marked && !next.unconfirmed?.[mark]) next = { ...next, unconfirmed: { ...next.unconfirmed, [mark]: marked } };
+  }
+  return next;
+};
+
 /** What to enter on several photos at once. A field left out stays as it is on each; an empty value removes it. */
 export type BulkEdit = Partial<Record<DetailField, { value: string; unconfirmed: boolean }>>;
 

@@ -57,14 +57,14 @@ import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
 import type { JoinChoices } from './utils/joinPhotos';
 import type { ScanChanges } from './hooks/useScanChange';
 import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
-import { familyMarks, loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
+import { familyMarks, loadReviewTypes, needsReview, withoutMark, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
 import { DuplicatesDialog, JobsPopup } from './components/lazyDialogs';
 import { currentPhotoId, matchesToKeep, validCheck, waitingPairs, withoutSeparate, withSeparate, type DuplicatePair } from './utils/duplicatePairs';
 import { forgetAddress, openSignInLink, SignInGate, type LinkState } from './components/SignInGate';
 import { SelectionBar } from './components/SelectionBar';
-import { applyBulkEdit, photoDetails, undoBulkEdit, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
+import { applyBulkEdit, photoDetails, undoBulkEdit, withTypedBack, type BulkEdit, type PhotoDetails } from './utils/photoDetails';
 import { useEscapeKey, usePageScrollLock } from './hooks/useOverlay';
 import { AppPartError, loadOnDemand } from './utils/lazyLoad';
 import { reloadPage, trackWork } from './utils/unsavedWork';
@@ -495,6 +495,8 @@ const App: React.FC = () => {
     if (previous && previous.originalUrl === updated.originalUrl) {
       updated = asManualEdit(previous, { ...updated, originalRevision: previous.originalRevision, similarityIndex: previous.similarityIndex, duplicateCheck: previous.duplicateCheck });
     }
+    const began = typing && typedPhotos.current.get(updated.id)?.from;
+    if (began) updated = withTypedBack(updated, began);
     if (previous && displaySource(previous) !== displaySource(updated)) {
       updated = { ...updated, thumbnailUrl: undefined, thumbnailSource: undefined };
     }
@@ -652,6 +654,8 @@ const App: React.FC = () => {
       const { left, failure } = await changePhotos([currentPhotoId(photosRef.current)(suggestion.targetId)], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current, { certain, index: directory.index })); }, () => {});
       if (left.length) throw failure;
       if (!found) throw new TargetGone();
+      const { field } = suggestion, id = currentPhotoId(photosRef.current)(suggestion.targetId);
+      if (suggestion.unsure && !certain && (field === 'date' || field === 'location')) setReviewMarks(marks => withoutMark(marks, id, field === 'date' ? 'dateOfPhoto' : field));
     } else if (suggestion.kind === 'document') {
       try { await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion, certain)); }
       catch (error) { throw (error as { cause?: { code?: string } }).cause?.code === 'not-found' ? new TargetGone() : error; }
@@ -1276,6 +1280,7 @@ const App: React.FC = () => {
         if (JSON.stringify(photo.faceTags) === JSON.stringify(result.before.faceTags) && JSON.stringify(photo.people) === JSON.stringify(result.before.people)) {
           next.faceTags = result.photo.faceTags;
           next.people = result.photo.people;
+          if (result.photo.unconfirmed?.people) next.unconfirmed = { ...next.unconfirmed, people: result.photo.unconfirmed.people };
         }
         for (const field of ['dateOfPhoto', 'location'] as const) {
           if (photo[field] !== result.before[field]) continue;

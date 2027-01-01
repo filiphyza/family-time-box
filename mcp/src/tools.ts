@@ -649,7 +649,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
         return json({ withdrawn: true, treeSuggestionId, ...(alsoWithdrawn.length ? { alsoWithdrawn } : {}) });
       }
       if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
-      const { photo } = await changePhoto(open, photoId, stored => planWithdrawFromPhoto(stored, { field, faceTagId }));
+      const tree = faceTagId ? await open.source.loadFamilyTree() : undefined;
+      const { photo } = await changePhoto(open, photoId, stored => planWithdrawFromPhoto(stored, { field, faceTagId }, tree));
       return json({ withdrawn: true, ...photo, ...(field ? { field } : { faceTagId }) });
     } catch (error) { return failure(error); }
   });
