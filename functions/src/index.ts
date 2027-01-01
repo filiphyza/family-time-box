@@ -4,12 +4,13 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentDeleted, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { onRequest } from 'firebase-functions/v2/https';
+import { onCall, onRequest } from 'firebase-functions/v2/https';
 import { getAuth } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import { createRemoteApp } from '../../mcp/src/remote/app';
 import { analyzePhoto, applyPendingSuggestions, loadIndexedPhoto, pendingPhotoIds, worthARun } from './archive';
 import { analyzeImage } from './browser';
+import { copyScan as copy } from './copyScan';
 import { catchUp, recordChange } from './history';
 import { newImageLinks, removeUnused } from './images';
 
@@ -71,6 +72,9 @@ export const renewImageLinks = onDocumentDeleted({ region, memory: '512MiB', doc
 export const cleanUpImages = onSchedule({ region, memory: '512MiB', schedule: 'every day 04:23', timeZone: 'Europe/Bratislava', timeoutSeconds: 540, maxInstances: 1, retryCount: 0 }, async () => {
   console.log(`${await removeUnused(db, getStorage().bucket())} unused image file(s) deleted.`);
 });
+
+// Called by the app when two photos become one (see copyScan.ts).
+export const copyScan = onCall({ region, memory: '256MiB', timeoutSeconds: 60, maxInstances: 3 }, ({ auth, data }) => copy(db, getStorage().bucket(), auth, data));
 
 // The Family Time Box connector for Claude (claude.ai custom connector), with OAuth sign-in through
 // Google and the member records. See mcp/README.md, "Hosted connector". Its address is the

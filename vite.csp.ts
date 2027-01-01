@@ -14,7 +14,7 @@ import type { Plugin } from 'vite';
  *   the headers of its own file, and there are none. workers/sameOriginOnly.ts narrows the analysis workers.
  * - frame-ancestors and report-uri are ignored in a <meta> tag.
  */
-const directives = (scriptHashes: string[], authDomain?: string): Record<string, string[]> => ({
+const directives = (scriptHashes: string[], authDomain?: string, functionsHost?: string): Record<string, string[]> => ({
   // Whatever is not listed below is refused.
   'default-src': ["'none'"],
   'script-src': [
@@ -50,6 +50,8 @@ const directives = (scriptHashes: string[], authDomain?: string): Record<string,
     'https://securetoken.googleapis.com',
     'https://firestore.googleapis.com',
     'https://firebasestorage.googleapis.com',
+    // The function copyScan of the built-in project. In other projects the app does without it.
+    ...(functionsHost ? [`https://${functionsHost}`] : []),
     // The sign-in library reports its loading times to the host it came from.
     'https://apis.google.com',
     // Gemini, Claude and FLUX (fal.ai), called with the family's own keys.
@@ -80,7 +82,15 @@ const authDomainOf = (firebaseConfig?: string): string | undefined => {
   } catch { return undefined; }
 };
 
-export const contentSecurityPolicy = (firebaseConfig?: string): Plugin => ({
+/** Of the built-in project only. */
+const functionsHostOf = (firebaseConfig?: string, region = 'us-central1'): string | undefined => {
+  try {
+    const { projectId } = JSON.parse(firebaseConfig || '{}') ?? {};
+    return [projectId, region].every(part => typeof part === 'string' && /^[a-z0-9-]+$/.test(part)) ? `${region}-${projectId}.cloudfunctions.net` : undefined;
+  } catch { return undefined; }
+};
+
+export const contentSecurityPolicy = (firebaseConfig?: string, functionsRegion?: string): Plugin => ({
   name: 'content-security-policy',
   apply: 'build',
   transformIndexHtml: {
@@ -90,7 +100,7 @@ export const contentSecurityPolicy = (firebaseConfig?: string): Plugin => ({
       const hashes = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(([, code]) =>
         // Browsers hash the text with LF line ends, whatever the file has.
         `'sha256-${createHash('sha256').update(code.replace(/\r\n?/g, '\n')).digest('base64')}'`);
-      const policy = Object.entries(directives(hashes, authDomainOf(firebaseConfig)))
+      const policy = Object.entries(directives(hashes, authDomainOf(firebaseConfig), functionsHostOf(firebaseConfig, functionsRegion || undefined)))
         .map(([name, values]) => `${name} ${values.join(' ')}`).join('; ');
       // First in <head>, but the charset has to stay within the first 1024 bytes.
       const charset = /<meta charset="[^"]*"\s*\/?>/i;

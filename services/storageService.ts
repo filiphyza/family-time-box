@@ -11,6 +11,7 @@ import { documentRelinker, relinker, takeBackDocumentNames, takeBackPhotoNames, 
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import type { ShowStored } from './movePage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, EditRefusedError, FolderDocumentBackend, NotSentError, sendEdit, type DocumentBackend, type ResultChange } from './documentStorage';
+import { pictureSize } from '../utils/pictureSize';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
 import { parseTree, treeRecords, type TreeChange, type TreePart, type TreeWritten } from './treeStorage';
 import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser, isPermissionDenied, signedInUser } from './firebaseApp';
@@ -27,7 +28,7 @@ import { permissionsOf, type Member } from '../utils/roles';
 import { PHOTO_FILES, PHOTO_NOTES, withFiles, withNotes } from '../utils/privateNotes';
 import { adoptPhoto, applyPhotoChanges, PhotoChangedElsewhere, photoChanges, rebasePhoto, sameValue, type PhotoChange } from '../utils/photoChanges';
 import { PHOTO_INDEX_COLLECTION, applyStoredChanges, indexesOf, keepCompared, putScanIndex, withIndexes, withoutIndexes, type PhotoIndexes, type ScanIndex } from '../utils/photoIndexes';
-import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
+import { getStorage, ref, uploadBytes, uploadString, getDownloadURL, getMetadata, deleteObject, listAll } from 'firebase/storage';
 import type { JoinChoices } from '../utils/joinPhotos';
 import type { NewScan, ScanTurn, ShowOptions } from './scanStorage';
 
@@ -94,6 +95,8 @@ export interface StorageAdapter {
   saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes?: boolean): Promise<PhotoChange[]>;
   /** Copies the pictures into the photo's own files and returns their stored addresses. Changes no record. */
   storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
+  /** Of the file at a stored address, when the archive keeps checksums: two files with the same one are identical. Undefined when it cannot tell. Fails when the file is lost. */
+  checksum?(stored: string): Promise<string | undefined>;
   /** An address the page can show, for a stored one. */
   scanAddress(stored: string): Promise<string>;
   /** Reads the photos with their file details as they are stored now, and writes the details that `change` gives them, in one step. Photos that are gone are left out. */
@@ -153,6 +156,9 @@ export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<s
 };
 
 /** Joining and changing scans is rare and only for the owner, so its code is loaded when it is first needed. */
+/** Where the functions run (functions/.env, ANALYSIS_REGION). */
+export const FUNCTIONS_REGION = import.meta.env.VITE_FUNCTIONS_REGION || 'us-central1';
+const loadFunctions = loadOnDemand(() => import('firebase/functions'));
 const loadScanStorage = loadOnDemand(() => import('./scanStorage'));
 const loadPageTools = loadOnDemand(() => import('./movePage'));
 
@@ -176,6 +182,28 @@ export const readPicture = async (url: string): Promise<Blob> => {
   if (!response.ok) throw new PictureUnavailable(`A picture could not be read (${response.status}).`);
   if (!blob.size) throw new PictureLost('A picture is empty.');
   return blob;
+};
+/** More than all the texts and colour tables that usually stand before the size. */
+const MOST_OF_START = 1 << 18;
+/** Width and height of the picture, for which only the start of it is loaded. Null when that does not tell. */
+export const readPictureSize = async (url: string, signal?: AbortSignal): Promise<{ width: number; height: number } | null> => {
+  let response: Response;
+  try { response = await fetch(url, { signal }); }
+  catch (cause) { throw new PictureUnavailable('A picture could not be read.', { cause }); }
+  const reader = response.body?.getReader();
+  try {
+    if (response.status === 404) throw new PictureLost('A picture is not there.');
+    if (!response.ok) throw new PictureUnavailable(`A picture could not be read (${response.status}).`);
+    for (let start = new Uint8Array(); reader && start.length < MOST_OF_START;) {
+      const { value, done } = await reader.read().catch(cause => { throw new PictureUnavailable('A picture could not be read.', { cause }); });
+      if (done) break;
+      const longer = new Uint8Array(start.length + value.length);
+      longer.set(start); longer.set(value, start.length);
+      const size = pictureSize(start = longer);
+      if (size) return size;
+    }
+    return null;
+  } finally { void reader?.cancel().catch(() => {}); } // the rest is not needed
 };
 const extensionOf = (blob: Blob): string => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blob.type] || 'png';
 
@@ -967,8 +995,44 @@ class CloudStorageAdapter implements StorageAdapter {
   readonly notesApart = true;
   async scanAddress(stored: string): Promise<string> { return stored; }
 
+  /** Its path, for a file of this archive in the cloud. */
+  private pathOf(address: string): string | undefined {
+    if (!address.startsWith('https://firebasestorage.googleapis.com/')) return undefined;
+    try { const file = ref(this.storage, address); return file.bucket === ref(this.storage).bucket ? file.fullPath : undefined; }
+    catch { return undefined; }
+  }
+  /** Lets the function copyScan copy pictures that are in the cloud already. Undefined when it cannot, as in a project without the functions: this device does it then. */
+  private async copyInCloud(photoId: string, originalUrl: string, restoredUrl?: string): Promise<ScanPictures | undefined> {
+    const original = this.pathOf(originalUrl), restored = restoredUrl && this.pathOf(restoredUrl);
+    if (!original || restoredUrl && !restored) return undefined;
+    try {
+      const { getFunctions, httpsCallable } = await loadFunctions();
+      const copy = httpsCallable<object, ScanPictures>(getFunctions(this.storage.app, FUNCTIONS_REGION), 'copyScan', { timeout: 30_000 });
+      return (await copy({ photoId, original, ...(restored ? { restored } : {}) })).data;
+    } catch (cause) {
+      if ((cause as { details?: { lost?: boolean } }).details?.lost) throw new PictureLost('A picture is not there.', { cause });
+      console.warn('The cloud could not copy a scan, so this device does it.', (cause as { code?: string }).code);
+      return undefined;
+    }
+  }
+  async checksum(stored: string): Promise<string | undefined> {
+    const path = this.pathOf(stored);
+    if (!path) return undefined;
+    let timeout: number | undefined;
+    try {
+      // Firebase would go on trying for two minutes.
+      const found = await Promise.race([getMetadata(ref(this.storage, path)), new Promise<undefined>(resolve => { timeout = window.setTimeout(resolve, 10_000); })]);
+      return found?.md5Hash && `${found.md5Hash} ${found.size}`;
+    } catch (cause) {
+      if ((cause as { code?: string }).code === 'storage/object-not-found') throw new PictureLost('A picture is not there.', { cause });
+      return undefined;
+    } finally { clearTimeout(timeout); }
+  }
+
   async storeScan(photoId: string, { originalUrl, restoredUrl }: ScanPictures): Promise<ScanPictures> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    const copied = await this.copyInCloud(photoId, originalUrl, restoredUrl);
+    if (copied) return copied;
     const name = `photos/${photoId}/original-scan-${crypto.randomUUID()}`, uploaded: ReturnType<typeof ref>[] = [];
     const copy = async (address: string, path: string) => {
       const blob = await readPicture(address), file = ref(this.storage, path);

@@ -944,7 +944,7 @@ test('the texts fit the number in both languages', async ({ page }) => {
 test.describe('joining in the cloud', () => {
   const link = path => `https://firebasestorage.googleapis.com/v0/b/x/o/${encodeURIComponent(path)}?alt=media&token=token`;
   /** Two scans of one print, with notes, search data and files of their own. `portrait`: the family tree shows a face of the second one. */
-  const openPair = async (page, { portrait = true } = {}) => {
+  const openPair = async (page, { portrait = true, before, sizes = [/400 × \d+/, /300 × \d+/] } = {}) => {
     await page.goto('/');
     const version = await page.evaluate(async () => (await import('/utils/duplicateSearch.ts')).DUPLICATE_VERSION);
     const photos = {}, photoIndexes = {}, photoNotes = {}, contents = {}, faces = {};
@@ -961,10 +961,10 @@ test.describe('joining in the cloud', () => {
     if (portrait) Object.assign(tree.people[0], { avatarPhotoId: 'two', avatarCrop: { ...middle(faces.two[1]), zoom: 3 } });
     const opened = await openCloudApp(page, { role: 'owner', data: archive({ photos, photoIndexes, photoNotes, archive: { familyTree: tree } }), waitFor: false });
     for (const [name, body] of Object.entries(contents)) { opened.server.files.add(name); opened.server.contents.set(name, { type: 'image/jpeg', body }); }
+    await before?.(opened);
     await page.goto('/?page=photos&edit&duplicates');
     await button(dialog(page), 'Same picture').click();
-    await expect(joining(page)).toContainText(/400 × \d+/);
-    await expect(joining(page)).toContainText(/300 × \d+/);
+    for (const size of sizes) await expect(joining(page)).toContainText(size);
     return { ...opened, faces, contents };
   };
   const person = records => records.archive.familyTree.people[0];
@@ -973,6 +973,50 @@ test.describe('joining in the cloud', () => {
     const { storageService } = await import('/services/storageService.ts'), edit = storageService.editFamilyTree, answer = new Promise(resolve => { window.treeAnswers = resolve; });
     window.treeEdits = 0;
     storageService.editFamilyTree = async (...args) => { window.treeEdits++; args[1]?.progress?.(false); await answer; return edit.apply(storageService, args); };
+  });
+
+  test('the sizes are there while the pictures are still on their way, and nothing is started twice', async ({ page }) => {
+    const started = [];
+    // The pictures never arrive; the beginning of a file can be read.
+    await page.route(url => url.hostname === 'firebasestorage.googleapis.com' && /original/.test(url.pathname), route => {
+      if (route.request().resourceType() !== 'image') return route.fallback();
+      started.push(route.request().url());
+    });
+    await openPair(page); // expects both sizes
+    await expect(joining(page).getByRole('radio', { name: /one\.png/ })).toBeChecked(); // the larger one
+    await expect(button(joining(page), 'Join photos')).not.toHaveAttribute('aria-disabled', 'true');
+    await button(joining(page), 'Back').click();
+    await button(dialog(page), 'Same picture').click();
+    await expect(joining(page)).toContainText(/400 × \d+/);
+    expect(started.length).toBe(new Set(started).size);
+    expect(started).toHaveLength(2);
+  });
+
+  test('a scan that cannot be loaded does not make the other one the better one', async ({ page }) => {
+    await openPair(page, { before: () => page.route(url => url.hostname === 'firebasestorage.googleapis.com' && decodeURIComponent(url.pathname).endsWith('photos/one/original'), route => route.abort()), sizes: [/This scan could not be loaded/, /300 × \d+/] });
+    const join = button(joining(page), 'Join photos');
+    await expect(joining(page).getByRole('group', { name: 'Which scan should be shown?' }).locator('input:checked')).toHaveCount(0);
+    await expect(joining(page)).toContainText('Choose the scan that should be shown.');
+    await expect(join).toHaveAttribute('aria-disabled', 'true');
+    await joining(page).getByRole('radio', { name: /two\.png/ }).check();
+    await expect(joining(page)).not.toContainText('Choose the scan that should be shown.');
+    await expect(join).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  test('the cloud copies the scan itself: no picture goes through this device', async ({ page }) => {
+    const moved = [];
+    const { records, server, contents } = await openPair(page);
+    server.copies = [];
+    page.on('request', request => { const url = new URL(request.url()); if (url.hostname === 'firebasestorage.googleapis.com' && (request.method() === 'POST' || request.resourceType() !== 'image' && url.searchParams.get('alt') === 'media')) moved.push(`${request.method()} ${decodeURIComponent(url.pathname.split('/o/')[1] ?? url.searchParams.get('name'))}`); });
+    await button(joining(page), 'Join photos').click();
+    await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
+    expect(server.copies).toEqual([{ photoId: 'one', original: 'photos/two/original' }]);
+    expect(moved).toEqual(['GET photos/two/original']); // only its beginning, for the size
+    const copy = decodeURIComponent(new URL(records.photos.one.otherScans[0].originalUrl).pathname.split('/o/')[1]);
+    expect(copy).toMatch(/^photos\/one\/original-scan-/);
+    expect(server.contents.get(copy).body.equals(contents['photos/two/original'])).toBe(true);
+    expect(records.photos.one.otherScans[0]).toMatchObject({ width: 300 });
+    expect(Object.keys(records.photos)).toEqual(['one']);
   });
 
   test('everything of both photos is in one, and nothing of the other is left', async ({ page }) => {

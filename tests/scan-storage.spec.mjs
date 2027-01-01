@@ -153,7 +153,8 @@ const briefly = async (page, kind, name, { after = 0, always = false }, work) =>
 
 for (const kind of ['folder', 'cloud']) {
   test(`a picture that cannot be read just now is not taken for a bad copy (${kind})`, async ({ page }) => {
-    const { pictures } = await open(page, kind, pair());
+    const { server, pictures } = await open(page, kind, pair());
+    if (server) server.checksums = false; // or nothing would have to be read
     const enhanced = await enhanceJoinedScan(page), before = await look(page), name = await nameOf(page, 'a', 'restoredUrl', 0);
     // Whichever time it is read, up to the last one before anything is saved.
     for (const after of [0, 1]) {
@@ -190,6 +191,63 @@ for (const kind of ['folder', 'cloud']) {
     }
   });
 }
+
+/** The pictures that this device reads whole or sends while `work` runs. */
+const transfers = async (page, work) => {
+  const seen = [], note = request => { const url = new URL(request.url()); if (url.hostname === 'firebasestorage.googleapis.com' && (request.method() === 'POST' || url.searchParams.get('alt') === 'media')) seen.push(`${request.method()} ${url.searchParams.get('name') || decodeURIComponent(url.pathname.split('/o/')[1])}`); };
+  page.on('request', note);
+  const result = await work();
+  page.off('request', note);
+  return { result, seen };
+};
+test.describe('the cloud copies the scans itself', () => {
+  test('also the enhanced version, and both are compared by their checksums', async ({ page }) => {
+    const { server, pictures } = await open(page, 'cloud', pair());
+    server.copies = [];
+    const { result, seen } = await transfers(page, () => join(page, 'a', 'b'));
+    expect(result).toBe('done');
+    expect(server.copies).toEqual([{ photoId: 'a', original: 'photos/b/original', restored: 'photos/b/restored' }]);
+    expect(seen).toEqual(['GET photos/b/original']); // the beginning, for the size
+    const { a, b } = await look(page);
+    expect(b).toBeUndefined();
+    expect(a.otherScans).toEqual([expect.objectContaining({ id: 'b-legacy-v1', width: 80, height: 60, original: pictures.b.original, restored: pictures.b.restored })]);
+    expect([...server.files].filter(name => name.startsWith('photos/b/'))).toEqual([]);
+  });
+
+  test('a copy that is not the same does not replace the other photo', async ({ page }) => {
+    const { server, pictures } = await open(page, 'cloud', pair());
+    server.copies = [];
+    await page.evaluate(() => { const { adapter } = storage, copy = adapter.storeScan; adapter.storeScan = async (...args) => { adapter.storeScan = copy; window.made = await copy.apply(adapter, args); return window.made; }; failOnce('deletePhoto', 'before'); });
+    expect(await join(page, 'a', 'b')).toBe('Test failure');
+    const name = decodeURIComponent(new URL(await page.evaluate(() => made.restoredUrl)).pathname.split('/o/')[1]);
+    server.contents.set(name, { type: 'image/png', body: server.contents.get(name).body.subarray(0, 90) });
+    await look(page);
+    expect(await join(page, 'a', 'b')).toBe('done'); // copied again
+    expect(server.copies).toHaveLength(2);
+    const { a } = await look(page);
+    expect(a.otherScans).toEqual([expect.objectContaining({ original: pictures.b.original, restored: pictures.b.restored })]);
+  });
+
+  test('a lost picture stops the join, and nothing changes', async ({ page }) => {
+    const { server } = await open(page, 'cloud', pair());
+    server.copies = [];
+    server.files.delete('photos/b/restored');
+    const before = await look(page);
+    expect(await join(page, 'a', 'b')).toBe('PictureLost');
+    expect(await look(page)).toEqual(before);
+  });
+
+  test('without the function, or without checksums, this device does it', async ({ page }) => {
+    const { server, pictures } = await open(page, 'cloud', { ...pair(), ...pair(1) });
+    for (const [n, checksums] of [['', true], ['1', false]]) {
+      server.checksums = checksums;
+      const { result, seen } = await transfers(page, () => join(page, `a${n}`, `b${n}`));
+      expect(result).toBe('done');
+      expect(seen.filter(item => item.startsWith('POST'))).toHaveLength(2);
+      expect((await look(page))[`a${n}`].otherScans).toEqual([expect.objectContaining({ original: pictures[`b${n}`].original, restored: pictures[`b${n}`].restored })]);
+    }
+  });
+});
 
 for (const kind of KINDS) {
   test(`joining keeps both scans and removes the other photo (${kind})`, async ({ page }) => {
@@ -338,8 +396,8 @@ for (const kind of KINDS) {
       const arm = async () => { adapter[step] = async (...args) => { adapter[step] = original; const result = step !== 'deletePhoto' && await original.apply(adapter, args); await elsewhere(id, details); return result || original.apply(adapter, args); }; };
       return outcome(() => storage.joinPhotos(archiveKey, shown(`a${n}`), shown(`b${n}`), match, { fields: {}, faces: {} }, arm)).finally(() => { adapter[step] = original; });
     }, { n, step, id, details, match: SAME });
-    // In the browser the pictures are in the record, so only reading it takes time.
-    expect(await during('', kind === 'browser' ? 'saveResult' : 'scanAddress', 'b', { location: 'Nitra' })).toBe('PhotoChangedElsewhere');
+    // In the browser the pictures are in the record, so only reading it takes time. The cloud knows the checksums.
+    expect(await during('', { browser: 'saveResult', folder: 'scanAddress', cloud: 'checksum' }[kind], 'b', { location: 'Nitra' })).toBe('PhotoChangedElsewhere');
     expect(await during(1, 'deletePhoto', 'b1', { location: 'Nitra', notes: 'Attic' })).toBe('PhotoChangedElsewhere');
     // The scan was taken out of the kept photo, so the other photo is the only one that has it.
     expect(await during(2, 'deletePhoto', 'a2', { otherScans: [] })).toBe('PhotoChangedElsewhere');

@@ -6,7 +6,7 @@ import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChange
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
 import { turnPositions } from '../utils/restoredFrame';
 import { createThumbnail } from '../utils/thumbnails';
-import { PhotoChangedElsewhere, PictureLost, readPicture, rotatePicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
+import { PhotoChangedElsewhere, PictureLost, readPicture, readPictureSize, rotatePicture, ScanUnreadable, storedAddress, type PhotoResultDecision, type ScanPictures, type StorageAdapter } from './storageService';
 
 // Several scans in one photo. The pictures are copied first, then a record names them, and only then something is
 // removed: whatever fails, or if the page closes, a scan is in two places for a while, but never in none.
@@ -107,7 +107,12 @@ const sizeOf = async (picture: Blob): Promise<{ width: number; height: number }>
     return { width: image.naturalWidth, height: image.naturalHeight };
   } finally { URL.revokeObjectURL(url); }
 };
-const asRef = async (adapter: StorageAdapter, scan: ScanRef): Promise<ScanRef> => ({ ...scan, ...(scan.width && scan.height ? {} : await sizeOf(await pictureAt(adapter, scan.originalUrl))) });
+const sizeAt = async (adapter: StorageAdapter, address: string): Promise<{ width: number; height: number }> => {
+  const url = await adapter.scanAddress(address);
+  try { const size = await readPictureSize(url); if (size) return size; } finally { if (url !== address) URL.revokeObjectURL(url); }
+  return sizeOf(await pictureAt(adapter, address));
+};
+const asRef = async (adapter: StorageAdapter, scan: ScanRef): Promise<ScanRef> => ({ ...scan, ...(scan.width && scan.height ? {} : await sizeAt(adapter, scan.originalUrl)) });
 
 const startsWith = async (picture: Blob, part: Blob): Promise<boolean> => {
   const [a, b] = await Promise.all([picture, part].map(async blob => new Uint8Array(await blob.arrayBuffer())));
@@ -118,6 +123,10 @@ const nullIfLost = (error: unknown): null => { if (error instanceof PictureLost)
 /** Whether the copy has the very bytes of the picture. A lost picture is an error, a lost copy is no copy. */
 const isCopy = async (adapter: StorageAdapter, copy: string | undefined, picture: string | undefined): Promise<boolean> => {
   if (!picture || copy === picture) return true;
+  if (adapter.checksum) {
+    const [expected, found] = await Promise.all([adapter.checksum(picture), copy ? adapter.checksum(copy).catch(nullIfLost) : null]);
+    if (expected && found !== undefined) return found === expected;
+  }
   const original = await pictureAt(adapter, picture), other = copy && await pictureAt(adapter, copy).catch(nullIfLost);
   return Boolean(other) && other!.size === original.size && startsWith(original, other!);
 };
