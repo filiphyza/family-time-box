@@ -41,6 +41,8 @@ jobs:
           # Firebase web config (repository variable). It is not a secret: the
           # Firestore/Storage rules allow only people with access to see data.
           VITE_FIREBASE_CONFIG: ${{ vars.FIREBASE_CONFIG }}
+          # Where the functions run: the same as ANALYSIS_REGION in functions/.env.
+          VITE_FUNCTIONS_REGION: ${{ vars.FUNCTIONS_REGION || 'europe-west1' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

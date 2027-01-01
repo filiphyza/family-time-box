@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Stands in for the Firestore and Storage servers, for tests with the real client: nothing leaves the computer.
 const chunk = value => { const text = JSON.stringify(value); return `${text.length}\n${text}`; };
 const encode = value => value === null ? { nullValue: null } : Array.isArray(value) ? { arrayValue: { values: value.map(encode) } }
@@ -60,7 +61,7 @@ const matching = ({ where, orderBy = [], startAt, limit }, records) => {
  */
 export const serveFirestore = async (context, data = {}, { writes = false, role = 'owner', personId = 'me' } = {}) => {
   const archive = archiveOf(data);
-  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], cutRecords: [], listed: null, links: [], refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
+  const server = { online: true, denied: false, deniedLists: [], deniedRecords: [], cutRecords: [], listed: null, links: [], checksums: true, copies: null, refuse: null, loseCommit: null, delay: 0, blocked: new Set(), commits: [], written: [], sent: [], files: archive.files, contents: archive.contents };
   server.openLink = link => { const url = new URL(link.returnTo); for (const [key, value] of Object.entries({ apiKey: 'x', mode: 'signIn', oobCode: link.code, lang: 'en' })) url.searchParams.set(key, value); return url.href; };
   const channels = new Map();
   const place = name => { const [, project] = name.split('/'), [collection, id] = name.split('/').slice(-2); return { records: (data[project] ||= {})[collection] ||= {}, id }; };
@@ -111,7 +112,9 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
     const request = route.request(), url = new URL(request.url());
     const accounts = writes && url.hostname === 'identitytoolkit.googleapis.com';
     const storage = writes && url.hostname === 'firebasestorage.googleapis.com';
-    if (!server.online || server.blocked.has(request.frame().page()) || !storage && !accounts && url.hostname !== 'firestore.googleapis.com') return route.abort();
+    // The function copyScan (functions/src/copyScan.ts), once `server.copies` is a list: it notes what was asked.
+    const copying = writes && server.copies && url.hostname.endsWith('.cloudfunctions.net') && url.pathname === '/copyScan';
+    if (!server.online || server.blocked.has(request.frame().page()) || !storage && !accounts && !copying && url.hostname !== 'firestore.googleapis.com') return route.abort();
     if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
     const headers = { 'access-control-allow-origin': request.headers().origin || '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, DELETE',
       'access-control-allow-headers': request.headers()['access-control-request-headers'] || '*', 'access-control-expose-headers': '*' };
@@ -132,6 +135,13 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       if (url.pathname.endsWith(':signInWithCustomToken')) return json({ idToken: idToken(token), refreshToken: token, expiresIn: '360000' });
       return json({ users: [{ localId: userOf(known), email: `${userOf(known)}@example.invalid`, emailVerified: true }] });
     }
+    if (copying) {
+      const { photoId, bucket: _bucket, ...pictures } = request.postDataJSON().data, made = `photos/${photoId}/original-scan-${crypto.randomUUID()}`;
+      server.copies.push({ photoId, ...pictures });
+      if (Object.values(pictures).some(name => !server.files.has(name))) return json({ error: { status: 'NOT_FOUND', message: 'A picture is not there.', details: { lost: true } } }, 404);
+      const copy = (from, to) => { server.files.add(to); if (server.contents.has(from)) server.contents.set(to, server.contents.get(from)); return `https://firebasestorage.googleapis.com/v0/b/x/o/${encodeURIComponent(to)}?alt=media&token=token`; };
+      return json({ result: { originalUrl: copy(pictures.original, made), ...(pictures.restored ? { restoredUrl: copy(pictures.restored, `${made}-restored`) } : {}) } });
+    }
     if (storage) {
       const name = url.searchParams.get('name') || decodeURIComponent(url.pathname.split('/o/')[1] || '');
       if (request.method() === 'GET' && url.searchParams.has('prefix')) return json({ prefixes: [], items: [...server.files].filter(file => file.startsWith(url.searchParams.get('prefix'))).map(file => ({ name: file, bucket: 'x' })) });
@@ -140,7 +150,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       if (request.method() === 'DELETE') { server.files.delete(name); server.contents.delete(name); return route.fulfill({ status: 204, headers }); }
       const { type, body } = server.contents.get(name) ?? { type: 'image/png', body: PIXEL };
       return url.searchParams.get('alt') === 'media' ? route.fulfill({ headers: { ...headers, 'content-type': type }, body })
-        : json({ name, bucket: 'x', downloadTokens: 'token', contentType: 'image/png', size: '1' });
+        : json({ name, bucket: 'x', downloadTokens: 'token', contentType: type, size: String(body.length), ...(server.checksums ? { md5Hash: createHash('md5').update(body).digest('base64') } : {}) });
     }
     if (server.denied && /:(batchGet|commit)$/.test(url.pathname)) return json({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Denied' } }, 403);
     if (writes && url.pathname.endsWith(':batchGet')) {

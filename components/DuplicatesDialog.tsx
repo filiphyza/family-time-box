@@ -9,7 +9,7 @@ import { translations } from '../utils/translations';
 import type { JoinChoices } from '../utils/joinPhotos';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import { useLinedUp } from '../hooks/useLinedUp';
-import { useScan } from '../hooks/useScan';
+import { useScan, type Scan } from '../hooks/useScan';
 import { PHONE_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { FaceCutout } from './FaceCutout';
 import { JoinPhotos } from './JoinPhotos';
@@ -36,7 +36,7 @@ const LETTER = 'before:pointer-events-none before:absolute before:left-2 before:
 const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-3 text-sm font-semibold sm:px-4 hover:border-ink-soft disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
 const strong = 'min-h-[44px] rounded bg-action px-3 text-sm font-semibold sm:px-4 text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:opacity-45 sm:min-h-[36px]';
 
-const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; betterScan: boolean; language: Language }> = ({ photo, scan, betterScan, language }) => {
+const Details: React.FC<{ photo: Photo; scan: Scan; betterScan: boolean; language: Language }> = ({ photo, scan, betterScan, language }) => {
   const d = duplicateTranslations[language];
   const date = photo.dateOfPhoto ? markUnconfirmed(formatPartialDate(photo.dateOfPhoto, language), photo.unconfirmed?.date) : d.noDate;
   const place = markUnconfirmed(photo.location?.trim() || '', photo.unconfirmed?.location);
@@ -50,9 +50,11 @@ const Details: React.FC<{ photo: Photo; scan: ReturnType<typeof useScan>; better
   </div>;
 };
 
-const Comparison: React.FC<{ pair: DuplicatePair; match: ScanMatch | null; language: Language }> = ({ pair: { first, second, rescan }, match, language }) => {
+/** Both steps use the same pictures, so a download goes on from one to the other. */
+const Scans: React.FC<{ pair: DuplicatePair; children: (scans: Scan[]) => React.ReactNode }> = ({ pair: { first, second }, children }) => <>{children([useScan(first), useScan(second)])}</>;
+
+const Comparison: React.FC<{ pair: DuplicatePair; scans: Scan[]; match: ScanMatch | null; language: Language }> = ({ pair: { first, second, rescan }, scans, match, language }) => {
   const d = duplicateTranslations[language];
-  const scans = [useScan(first), useScan(second)];
   const side = useMediaQuery(PHONE_QUERY) ? 50 : 72;
   const moves = [useRef<MoveStage | null>(null), useRef<MoveStage | null>(null)];
   const spots = useMemo(() => match ? faceSpots(first.faceRecognition?.faces ?? [], second.faceRecognition?.faces ?? [], match) : [], [first.faceRecognition, second.faceRecognition, match]);
@@ -115,8 +117,8 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
   const once = (act: () => void) => (event: React.MouseEvent) => { if (event.detail < 2) act(); };
 
   return <ModalDialog title={joining ? d.joinTitle : d.title} note={pair && <span role="status" className="tabular-nums">{d.position(left + 1, all.length)}</span>} language={language} busy={saving} wide={Boolean(pair)} onClose={onClose}>
-    {joining ? <JoinPhotos key={key} pair={pair} linedUp={linedUp} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : pair ? <>
-      <Comparison key={key} pair={pair} match={match} language={language} />
+    {pair ? <Scans key={key} pair={pair}>{scans => joining ? <JoinPhotos pair={pair} scans={scans} linedUp={linedUp} language={language} directory={directory} onBack={() => setJoiningKey(undefined)} onJoin={join} /> : <>
+      <Comparison pair={pair} scans={scans} match={match} language={language} />
       <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
         {failed && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{d.saveFailed}</p>}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -127,7 +129,7 @@ export const DuplicatesDialog: React.FC<DuplicatesDialogProps> = ({ pairs, only,
           {!canJoin && !owner && <p id={noteId} className="text-sm text-ink-soft">{d.ownerJoins}</p>}
         </div>
       </div>
-    </> : <>
+    </>}</Scans> : <>
       <p role="status">{state === 'loading' ? d.loading : state === 'unread' ? d.unread : left ? d.leftForLater(left) : d.none}</p>
       <button type="button" autoFocus onClick={onClose} className={quiet}>{translations[language].close}</button>
     </>}

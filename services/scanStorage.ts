@@ -1,4 +1,5 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
+import { readPictureSize } from './readPictureSize';
 import { hasScan, shownScanId } from '../utils/fileSource';
 import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, withoutJoin, withoutOwnRescan, type JoinChoices } from '../utils/joinPhotos';
 import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, keepPrint, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
@@ -107,7 +108,15 @@ const sizeOf = async (picture: Blob): Promise<{ width: number; height: number }>
     return { width: image.naturalWidth, height: image.naturalHeight };
   } finally { URL.revokeObjectURL(url); }
 };
-const asRef = async (adapter: StorageAdapter, scan: ScanRef): Promise<ScanRef> => ({ ...scan, ...(scan.width && scan.height ? {} : await sizeOf(await pictureAt(adapter, scan.originalUrl))) });
+/** Reads only the beginning of the picture. Fails when its address does not open. */
+const readStart = async (adapter: StorageAdapter, address: string) => {
+  const url = await adapter.scanAddress(address);
+  try { return await readPictureSize(url); } finally { if (url !== address) URL.revokeObjectURL(url); }
+};
+const sizeAt = async (adapter: StorageAdapter, address: string): Promise<{ width: number; height: number }> => {
+  return await readStart(adapter, address) ?? sizeOf(await pictureAt(adapter, address));
+};
+const asRef = async (adapter: StorageAdapter, scan: ScanRef): Promise<ScanRef> => ({ ...scan, ...(scan.width && scan.height ? {} : await sizeAt(adapter, scan.originalUrl)) });
 
 const startsWith = async (picture: Blob, part: Blob): Promise<boolean> => {
   const [a, b] = await Promise.all([picture, part].map(async blob => new Uint8Array(await blob.arrayBuffer())));
@@ -118,6 +127,14 @@ const nullIfLost = (error: unknown): null => { if (error instanceof PictureLost)
 /** Whether the copy has the very bytes of the picture. A lost picture is an error, a lost copy is no copy. */
 const isCopy = async (adapter: StorageAdapter, copy: string | undefined, picture: string | undefined): Promise<boolean> => {
   if (!picture || copy === picture) return true;
+  if (adapter.checksum) {
+    const [expected, found] = await Promise.all([adapter.checksum(picture), copy ? adapter.checksum(copy).catch(nullIfLost) : null]);
+    if (expected && found !== undefined) {
+      if (!copy || found !== expected) return false;
+      await readStart(adapter, copy); // the file is there, but its link could have ended
+      return true;
+    }
+  }
   const original = await pictureAt(adapter, picture), other = copy && await pictureAt(adapter, copy).catch(nullIfLost);
   return Boolean(other) && other!.size === original.size && startsWith(original, other!);
 };

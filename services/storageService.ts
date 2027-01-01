@@ -94,6 +94,8 @@ export interface StorageAdapter {
   saveResult(id: string, images: Partial<Photo>, decide: PhotoResultDecision, resetIndexes?: boolean): Promise<PhotoChange[]>;
   /** Copies the pictures into the photo's own files and returns their stored addresses. Changes no record. */
   storeScan(photoId: string, pictures: ScanPictures): Promise<ScanPictures>;
+  /** Of the file at a stored address, when the archive keeps checksums: two files with the same one are identical. Undefined when it cannot tell. Fails when the file is lost. */
+  checksum?(stored: string): Promise<string | undefined>;
   /** An address the page can show, for a stored one. */
   scanAddress(stored: string): Promise<string>;
   /** Reads the photos with their file details as they are stored now, and writes the details that `change` gives them, in one step. Photos that are gone are left out. */
@@ -153,6 +155,7 @@ export const rotatePicture = async (url: string, turns: QuarterTurns): Promise<s
 };
 
 /** Joining and changing scans is rare and only for the owner, so its code is loaded when it is first needed. */
+const loadCloudScans = loadOnDemand(() => import('./cloudScans'));
 const loadScanStorage = loadOnDemand(() => import('./scanStorage'));
 const loadPageTools = loadOnDemand(() => import('./movePage'));
 
@@ -967,8 +970,16 @@ class CloudStorageAdapter implements StorageAdapter {
   readonly notesApart = true;
   async scanAddress(stored: string): Promise<string> { return stored; }
 
+  /** Undefined when it cannot tell, or when the code for it cannot be loaded. */
+  async checksum(stored: string): Promise<string | undefined> {
+    const scans = await loadCloudScans().catch(() => null);
+    return scans?.checksum(this.storage, stored);
+  }
+
   async storeScan(photoId: string, { originalUrl, restoredUrl }: ScanPictures): Promise<ScanPictures> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
+    const copied = await (await loadCloudScans().catch(() => null))?.copyInCloud(this.storage, photoId, { originalUrl, restoredUrl });
+    if (copied) return copied;
     const name = `photos/${photoId}/original-scan-${crypto.randomUUID()}`, uploaded: ReturnType<typeof ref>[] = [];
     const copy = async (address: string, path: string) => {
       const blob = await readPicture(address), file = ref(this.storage, path);

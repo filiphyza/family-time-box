@@ -34,6 +34,11 @@ week, daily at 04:23; `node scripts/unused-files.mjs --key <service-account.json
 The same codebase also contains `mcp`, the hosted connector for Claude. Its setup is in `mcp/README.md` ("Hosted
 connector"). Deploying everything also deploys it; once its sign-in is set up, deploy it on its own with `--only functions:analysis:mcp`.
 
+**Joining photos.** `copyScan` copies a scan into the folder of another photo when an editor or the owner makes one photo of two, so
+the device does not download and upload it again. Without this function the app copies through the device. The app looks for it in the
+region of its build variable `VITE_FUNCTIONS_REGION` (for GitHub Pages: the repository variable `FUNCTIONS_REGION`, `europe-west1` if it is
+not set), which must be the same as `ANALYSIS_REGION`. To deploy it on its own: `--only functions:analysis:copyScan`.
+
 ## Deploy (about 15 minutes, once)
 
 Run these from the app folder (`E:\Photos\ancestrylens-app`) after `npm install`. Installing also prepares the

@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_ANTHROPIC_API_KEY': JSON.stringify(anthropicKey),
       'import.meta.env.VITE_FAL_KEY': JSON.stringify(falKey),
     },
-    plugins: [react(), contentSecurityPolicy(env.VITE_FIREBASE_CONFIG)],
+    plugins: [react(), contentSecurityPolicy(env.VITE_FIREBASE_CONFIG, env.VITE_FUNCTIONS_REGION)],
     // Vite's dependency scan does not follow `new Worker(new URL(...))`. Without the workers listed
     // here, their packages are found on first use, and the dev server then reloads the open page.
     optimizeDeps: { entries: ['index.html', 'workers/*.ts'] },

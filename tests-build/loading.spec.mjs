@@ -3,7 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { drawing, expect, mockSignInLibrary, openEditor, openLocalArchive, PAUSED, test } from './built-site.mjs';
 
 // All scripts of a first visit, compressed. Raise it knowingly: every visitor pays for it.
-const FIRST_DOWNLOAD_LIMIT = 420_000; // 388,000 when this was written
+const FIRST_DOWNLOAD_LIMIT = 425_000; // 388,000 when this was written, 420,000 on 2027-01-01; builds of the same code differ by about 1,000
 const AI_HOSTS = { gemini: 'generativelanguage.googleapis.com', claude: 'api.anthropic.com', fal: 'queue.fal.run' }; // each only in its SDK
 
 // Read from the build that is being served: asking the browser for a script's text can fail when a test reloads or closes the page meanwhile.

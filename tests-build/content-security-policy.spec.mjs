@@ -189,6 +189,13 @@ test('photos kept in Firebase Storage are shown, scaled and analysed', async ({ 
   expect(await page.evaluate(url => fetch(url, { method: 'POST', body: 'x' }).then(response => response.status), STORAGE_IMAGE)).toBe(200);
 });
 
+test('only the functions of the built-in project can be called', async ({ page, outside }) => {
+  await mockSignInLibrary(outside);
+  await page.goto('.');
+  const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content'), connect = policy.split('; ').find(part => part.startsWith('connect-src'));
+  expect(connect.split(' ').filter(source => source.includes('cloudfunctions'))).toEqual(['https://us-central1-demo-ftb.cloudfunctions.net']);
+});
+
 test('injected code, foreign requests, frames and forms are refused', async ({ page, violations, outside }) => {
   await mockSignInLibrary(outside);
   // Everything here would be answered if the policy let it out.
