@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import UTIF from 'utif2';
 import { deflateSync } from 'node:zlib';
+import { curv, iccProfile } from '../mcp/test/iccProfile.ts';
 
 function fixture(orientation = 1) {
   const width = 48, height = 32;
@@ -134,4 +135,13 @@ test('multi-page TIFF imports its first page', async ({ page }) => {
   expect([result.width, result.height]).toEqual([48, 32]);
   expect(result.topLeft[0]).toBeGreaterThan(220);
   expect(result.topLeft[1]).toBeLessThan(30);
+});
+
+test('a scan keeps its colours: the brightness curve of the scanner is followed', async ({ page }) => {
+  // Its grey 128 is 146 on the web, as the curve of this profile is 1.8.
+  const grey = profile => Buffer.from(UTIF.encodeImage(new Uint8Array(Array.from({ length: 48 * 32 }, () => [128, 128, 128, 255]).flat()), 48, 32, profile ? { t34675: Array.from(profile) } : {}));
+  UTIF._types.basic.rest[34675] = 7;
+  const [withProfile, without] = [await prepare(page, grey(iccProfile(curv(1.8))), 'scan.tif'), await prepare(page, grey(), 'scan.tif')];
+  expect(Math.abs(withProfile.topLeft[0] - 146)).toBeLessThan(3);
+  expect(Math.abs(without.topLeft[0] - 128)).toBeLessThan(3);
 });
