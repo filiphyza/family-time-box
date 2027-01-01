@@ -136,7 +136,7 @@ export const serveFirestore = async (context, data = {}, { writes = false, role 
       return json({ users: [{ localId: userOf(known), email: `${userOf(known)}@example.invalid`, emailVerified: true }] });
     }
     if (copying) {
-      const { photoId, ...pictures } = request.postDataJSON().data, made = `photos/${photoId}/original-scan-${crypto.randomUUID()}`;
+      const { photoId, bucket: _bucket, ...pictures } = request.postDataJSON().data, made = `photos/${photoId}/original-scan-${crypto.randomUUID()}`;
       server.copies.push({ photoId, ...pictures });
       if (Object.values(pictures).some(name => !server.files.has(name))) return json({ error: { status: 'NOT_FOUND', message: 'A picture is not there.', details: { lost: true } } }, 404);
       const copy = (from, to) => { server.files.add(to); if (server.contents.has(from)) server.contents.set(to, server.contents.get(from)); return `https://firebasestorage.googleapis.com/v0/b/x/o/${encodeURIComponent(to)}?alt=media&token=token`; };

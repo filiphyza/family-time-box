@@ -992,8 +992,8 @@ test.describe('joining in the cloud', () => {
     expect(started).toHaveLength(2);
   });
 
-  test('a scan that cannot be loaded does not make the other one the better one', async ({ page }) => {
-    await openPair(page, { before: () => page.route(url => url.hostname === 'firebasestorage.googleapis.com' && decodeURIComponent(url.pathname).endsWith('photos/one/original'), route => route.abort()), sizes: [/This scan could not be loaded/, /300 × \d+/] });
+  for (const damaged of [false, true]) test(`a scan that ${damaged ? 'is damaged after its beginning is not the better one, and' : 'cannot be loaded'} does not make the other one the better one`, async ({ page }) => {
+    await openPair(page, { before: () => page.route(url => url.hostname === 'firebasestorage.googleapis.com' && decodeURIComponent(url.pathname).endsWith('photos/one/original'), route => damaged && route.request().resourceType() !== 'image' ? route.fallback() : route.abort()), sizes: [/This scan could not be loaded/, /300 × \d+/] });
     const join = button(joining(page), 'Join photos');
     await expect(joining(page).getByRole('group', { name: 'Which scan should be shown?' }).locator('input:checked')).toHaveCount(0);
     await expect(joining(page)).toContainText('Choose the scan that should be shown.');
@@ -1011,7 +1011,8 @@ test.describe('joining in the cloud', () => {
     await button(joining(page), 'Join photos').click();
     await expect(dialog(page)).toContainText('No photos are waiting', { timeout: 15000 });
     expect(server.copies).toEqual([{ photoId: 'one', original: 'photos/two/original' }]);
-    expect(moved).toEqual(['GET photos/two/original']); // only its beginning, for the size
+    // Only beginnings are read: for the size, and to see that the link of the copy opens.
+    expect(moved.filter(item => !item.startsWith('GET photos/one/original-scan-'))).toEqual(['GET photos/two/original']);
     const copy = decodeURIComponent(new URL(records.photos.one.otherScans[0].originalUrl).pathname.split('/o/')[1]);
     expect(copy).toMatch(/^photos\/one\/original-scan-/);
     expect(server.contents.get(copy).body.equals(contents['photos/two/original'])).toBe(true);

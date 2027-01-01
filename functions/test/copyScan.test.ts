@@ -23,7 +23,7 @@ const world = () => {
 let w: ReturnType<typeof world>;
 const caller = (email: string, verified = true) => ({ token: { email, email_verified: verified } }) as any;
 const copy = (data: unknown, auth: any = caller('owner@example.com')) => copyScan(w.db, w.bucket, auth, data);
-const both = { photoId: 'a', original: 'photos/b/original', restored: 'photos/b/restored-1' };
+const both = { bucket: 'demo.app', photoId: 'a', original: 'photos/b/original', restored: 'photos/b/restored-1' };
 beforeEach(() => {
   w = world();
   w.files.set('photos/b/original', { md5Hash: 'one', size: '20', contentType: 'image/jpeg', cacheControl: 'private, max-age=31536000', metadata: { firebaseStorageDownloadTokens: 'old' } });
@@ -45,7 +45,7 @@ describe('copying a scan into another photo', () => {
   });
 
   it('without an enhanced version there is one file', async () => {
-    expect(await copy({ photoId: 'a', original: 'photos/b/original' })).toEqual({ originalUrl: expect.any(String) });
+    expect(await copy({ ...both, restored: undefined })).toEqual({ originalUrl: expect.any(String) });
     expect(w.files.size).toBe(3);
   });
 
@@ -59,10 +59,14 @@ describe('copying a scan into another photo', () => {
   });
 
   it('takes only the pictures of a photo, and writes only into a photo', async () => {
-    for (const data of [null, {}, { photoId: 'a' }, { ...both, photoId: 'a/b' }, { ...both, photoId: '..' }, { ...both, photoId: '' }, { ...both, original: 'documents/d/1_original' }, { ...both, original: 'photos/b/x/original' },
+    for (const data of [null, {}, { bucket: 'demo.app', photoId: 'a' }, { ...both, bucket: undefined }, { ...both, photoId: 'a/b' }, { ...both, photoId: '..' }, { ...both, photoId: '' }, { ...both, original: 'documents/d/1_original' }, { ...both, original: 'photos/b/x/original' },
       { ...both, original: 'photos/b/thumbnail' }, { ...both, restored: 'other/file' }, { ...both, original: 7 }])
       await expect(copy(data), JSON.stringify(data)).rejects.toMatchObject({ code: 'invalid-argument' });
     expect(w.files.size).toBe(2);
+  });
+
+  it('does not call a picture lost that is in another bucket', async () => {
+    await expect(copy({ ...both, bucket: 'another.app', original: 'photos/c/original' })).rejects.toMatchObject({ code: 'invalid-argument' });
   });
 
   it('says when a picture is lost, and leaves nothing behind', async () => {

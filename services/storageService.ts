@@ -189,7 +189,10 @@ const MOST_OF_START = 1 << 18;
 export const readPictureSize = async (url: string, signal?: AbortSignal): Promise<{ width: number; height: number } | null> => {
   let response: Response;
   try { response = await fetch(url, { signal }); }
-  catch (cause) { throw new PictureUnavailable('A picture could not be read.', { cause }); }
+  catch (cause) {
+    if (url.startsWith('data:')) throw new PictureLost('A picture is damaged.', { cause });
+    throw new PictureUnavailable('A picture could not be read.', { cause });
+  }
   const reader = response.body?.getReader();
   try {
     if (response.status === 404) throw new PictureLost('A picture is not there.');
@@ -1008,7 +1011,7 @@ class CloudStorageAdapter implements StorageAdapter {
     try {
       const { getFunctions, httpsCallable } = await loadFunctions();
       const copy = httpsCallable<object, ScanPictures>(getFunctions(this.storage.app, FUNCTIONS_REGION), 'copyScan', { timeout: 30_000 });
-      return (await copy({ photoId, original, ...(restored ? { restored } : {}) })).data;
+      return (await copy({ bucket: ref(this.storage).bucket, photoId, original, ...(restored ? { restored } : {}) })).data;
     } catch (cause) {
       if ((cause as { details?: { lost?: boolean } }).details?.lost) throw new PictureLost('A picture is not there.', { cause });
       console.warn('The cloud could not copy a scan, so this device does it.', (cause as { code?: string }).code);

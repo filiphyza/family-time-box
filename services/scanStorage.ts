@@ -107,10 +107,13 @@ const sizeOf = async (picture: Blob): Promise<{ width: number; height: number }>
     return { width: image.naturalWidth, height: image.naturalHeight };
   } finally { URL.revokeObjectURL(url); }
 };
-const sizeAt = async (adapter: StorageAdapter, address: string): Promise<{ width: number; height: number }> => {
+/** Reads only the beginning of the picture. Fails when its address does not open. */
+const readStart = async (adapter: StorageAdapter, address: string) => {
   const url = await adapter.scanAddress(address);
-  try { const size = await readPictureSize(url); if (size) return size; } finally { if (url !== address) URL.revokeObjectURL(url); }
-  return sizeOf(await pictureAt(adapter, address));
+  try { return await readPictureSize(url); } finally { if (url !== address) URL.revokeObjectURL(url); }
+};
+const sizeAt = async (adapter: StorageAdapter, address: string): Promise<{ width: number; height: number }> => {
+  return await readStart(adapter, address) ?? sizeOf(await pictureAt(adapter, address));
 };
 const asRef = async (adapter: StorageAdapter, scan: ScanRef): Promise<ScanRef> => ({ ...scan, ...(scan.width && scan.height ? {} : await sizeAt(adapter, scan.originalUrl)) });
 
@@ -125,7 +128,11 @@ const isCopy = async (adapter: StorageAdapter, copy: string | undefined, picture
   if (!picture || copy === picture) return true;
   if (adapter.checksum) {
     const [expected, found] = await Promise.all([adapter.checksum(picture), copy ? adapter.checksum(copy).catch(nullIfLost) : null]);
-    if (expected && found !== undefined) return found === expected;
+    if (expected && found !== undefined) {
+      if (!copy || found !== expected) return false;
+      await readStart(adapter, copy); // the file is there, but its link could have ended
+      return true;
+    }
   }
   const original = await pictureAt(adapter, picture), other = copy && await pictureAt(adapter, copy).catch(nullIfLost);
   return Boolean(other) && other!.size === original.size && startsWith(original, other!);

@@ -44,7 +44,7 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, r
   const suggested = () => {
     if (rescan && !second.needsRescan) return second; // it was added for this
     if (Boolean(first.needsRescan) !== Boolean(second.needsRescan)) return first.needsRescan ? second : first;
-    const [one, two] = scans.map(({ size }) => size && size.width * size.height);
+    const [one, two] = scans.map(({ size, failed }) => !failed && size && size.width * size.height);
     return one && two ? two > one ? second : first : null;
   };
   // Joining began, and only has to be finished: what is shown is decided.

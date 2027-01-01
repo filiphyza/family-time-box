@@ -207,7 +207,8 @@ test.describe('the cloud copies the scans itself', () => {
     const { result, seen } = await transfers(page, () => join(page, 'a', 'b'));
     expect(result).toBe('done');
     expect(server.copies).toEqual([{ photoId: 'a', original: 'photos/b/original', restored: 'photos/b/restored' }]);
-    expect(seen).toEqual(['GET photos/b/original']); // the beginning, for the size
+    // Only beginnings are read: for the size, and to see that the links of the copies open.
+    expect(seen.filter(item => !item.startsWith('GET photos/a/original-scan-'))).toEqual(['GET photos/b/original']);
     const { a, b } = await look(page);
     expect(b).toBeUndefined();
     expect(a.otherScans).toEqual([expect.objectContaining({ id: 'b-legacy-v1', width: 80, height: 60, original: pictures.b.original, restored: pictures.b.restored })]);
@@ -226,6 +227,18 @@ test.describe('the cloud copies the scans itself', () => {
     expect(server.copies).toHaveLength(2);
     const { a } = await look(page);
     expect(a.otherScans).toEqual([expect.objectContaining({ original: pictures.b.original, restored: pictures.b.restored })]);
+  });
+
+  test('the other photo stays when the copies are there but their links do not open', async ({ page }) => {
+    const { server, pictures } = await open(page, 'cloud', pair());
+    server.copies = [];
+    let ended = '-restored'; // the link of this copy has ended, as when somebody was removed from the archive meanwhile
+    await page.route(url => url.hostname === 'firebasestorage.googleapis.com' && url.searchParams.get('alt') === 'media' && /original-scan-/.test(url.pathname) && decodeURIComponent(url.pathname).endsWith('-restored') === Boolean(ended) && ended !== null,
+      route => route.fulfill({ status: 403, headers: { 'access-control-allow-origin': '*' }, body: '' }));
+    for (ended of ['-restored', '']) expect(await join(page, 'a', 'b')).toBe('PictureUnavailable');
+    ended = null;
+    expect((await look(page)).b).toMatchObject({ original: pictures.b.original, restored: pictures.b.restored });
+    expect(await join(page, 'a', 'b')).toBe('done');
   });
 
   test('a lost picture stops the join, and nothing changes', async ({ page }) => {
@@ -419,6 +432,12 @@ for (const kind of KINDS) {
     expect(a.otherScans.map(({ original, restored }) => [original, restored])).toEqual(expect.arrayContaining([[pictures.b.original, enhanced], [pictures.b.original, pictures.b.restored]]));
     expect(a.otherScans).toHaveLength(2);
     expect(new Set(a.otherScans.map(({ id }) => id)).size).toBe(2);
+  });
+
+  if (kind === 'browser') test('another scan can be shown although the present one is no proper address', async ({ page }) => {
+    await open(page, kind, { a: { fileName: 'a.tif', description: 'Garden' } });
+    await page.evaluate(async () => { await storage.adapter.saveResult('a', {}, stored => ({ ...stored, originalUrl: 'data:image/png;base64,*' })); await storage.loadPhotos(); });
+    expect(await page.evaluate(match => outcome(() => storage.addScan(archiveKey, shown('a'), { dataUrl: picture('better'), fileName: 'better.tif' }, match, { keepUnreadable: true })), SAME)).toBe('done');
   });
 
   test(`another scan can be shown although the present one cannot be read, if the caller says so (${kind})`, async ({ page }) => {
