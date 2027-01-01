@@ -11,7 +11,6 @@ import { documentRelinker, relinker, takeBackDocumentNames, takeBackPhotoNames, 
 import { BrowserPhotoStorage } from './browserPhotoStorage';
 import type { ShowStored } from './movePage';
 import { BrowserDocumentBackend, CloudDocumentBackend, DocumentStore, EditRefusedError, FolderDocumentBackend, NotSentError, sendEdit, type DocumentBackend, type ResultChange } from './documentStorage';
-import { pictureSize } from '../utils/pictureSize';
 import { ArchiveFile, hasImage, loadArchiveHandle, PHOTO_ORIGINAL, saveArchiveHandle, writeFile, type ArchiveDirectoryHandle } from './archiveFolder';
 import { parseTree, treeRecords, type TreeChange, type TreePart, type TreeWritten } from './treeStorage';
 import { firebaseAppFor, hostedFirebaseConfig, isHosted, needsNewPage, currentFirebaseUser, isPermissionDenied, signedInUser } from './firebaseApp';
@@ -183,10 +182,12 @@ export const readPicture = async (url: string): Promise<Blob> => {
   if (!blob.size) throw new PictureLost('A picture is empty.');
   return blob;
 };
+const loadPictureSize = loadOnDemand(() => import('../utils/pictureSize'));
 /** More than all the texts and colour tables that usually stand before the size. */
 const MOST_OF_START = 1 << 18;
 /** Width and height of the picture, for which only the start of it is loaded. Null when that does not tell. */
 export const readPictureSize = async (url: string, signal?: AbortSignal): Promise<{ width: number; height: number } | null> => {
+  const reading = await loadPictureSize().catch(() => null); // without it the picture has to be opened
   let response: Response;
   try { response = await fetch(url, { signal }); }
   catch (cause) {
@@ -197,12 +198,13 @@ export const readPictureSize = async (url: string, signal?: AbortSignal): Promis
   try {
     if (response.status === 404) throw new PictureLost('A picture is not there.');
     if (!response.ok) throw new PictureUnavailable(`A picture could not be read (${response.status}).`);
-    for (let start = new Uint8Array(); reader && start.length < MOST_OF_START;) {
+    for (let start = new Uint8Array(); reading && reader && start.length < MOST_OF_START;) {
       const { value, done } = await reader.read().catch(cause => { throw new PictureUnavailable('A picture could not be read.', { cause }); });
       if (done) break;
       const longer = new Uint8Array(start.length + value.length);
       longer.set(start); longer.set(value, start.length);
-      const size = pictureSize(start = longer);
+      start = longer;
+      const size = reading.pictureSize(start);
       if (size) return size;
     }
     return null;
