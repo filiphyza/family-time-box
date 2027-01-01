@@ -206,6 +206,10 @@ describe.skipIf(!emulated)('security rules', () => {
     const create = (extra = {}): Attempt => (db, me, _files, role) => setDoc(doc(db, 'suggestions/new'), suggestion(me, role, extra));
     row('suggest', everyone, create({ reason: 'I was there' }));
     row('suggest a person', everyone, create({ field: 'person', personId: 'a' }));
+    row('suggest what one is not sure about', everyone, create({ unsure: true }));
+    row('suggest an unsure person', everyone, create({ field: 'person', unsure: true }));
+    row('suggest an unsure description', nobody, create({ field: 'description', unsure: true }));
+    row('suggest with something else than yes', nobody, create({ unsure: 'yes' }));
     row('suggest in another name', nobody, create({ by: 'other@example.com' }));
     row('suggest as another person', nobody, create({ byPersonId: 'someone else' }));
     row('suggest with an unknown key', nobody, create({ extra: 1 }));
@@ -218,6 +222,7 @@ describe.skipIf(!emulated)('security rules', () => {
     row('list all', editors, db => getDocs(collection(db, 'suggestions')));
     row('decide', editors, (db, me) => updateDoc(doc(db, 'suggestions/other'), { status: 'confirmed', decidedBy: me, decidedAt: 2 }));
     row('decide in another name', nobody, db => updateDoc(doc(db, 'suggestions/other'), { status: 'confirmed', decidedBy: 'x@example.com', decidedAt: 2 }));
+    row('make a suggestion certain', nobody, (db, me) => updateDoc(doc(db, 'suggestions/other'), { unsure: true, status: 'confirmed', decidedBy: me, decidedAt: 2 }));
     row('change what was suggested', nobody, (db, me) => updateDoc(doc(db, 'suggestions/other'), { value: '1960', status: 'confirmed', decidedBy: me, decidedAt: 2 }));
     row('take back one\'s own', everyone, db => deleteDoc(doc(db, 'suggestions/mine')));
     row('take back one that was used', nobody, db => deleteDoc(doc(db, 'suggestions/used')));

@@ -57,7 +57,7 @@ import { flipMatch, movePortraits, portraitPlace } from './utils/scanPlacement';
 import type { JoinChoices } from './utils/joinPhotos';
 import type { ScanChanges } from './hooks/useScanChange';
 import { applyStoredChanges, putScanIndex, withIndexes, type ScanIndex } from './utils/photoIndexes';
-import { loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
+import { familyMarks, loadReviewTypes, needsReview, saveReviewTypes, type ReviewType } from './utils/photoReview';
 import { useRecognizedFaces } from './hooks/useRecognizedFaces';
 import { ReviewButton } from './components/ReviewButton';
 import { DuplicatesDialog, JobsPopup } from './components/lazyDialogs';
@@ -101,6 +101,7 @@ const App: React.FC = () => {
   const [photoSequence, setPhotoSequence] = useState<string[]>([]);
   // Review mode: the open photo belongs to a looping queue of photos with something to confirm.
   const [reviewing, setReviewing] = useState(false);
+  const [reviewMarks, setReviewMarks] = useState<ReadonlySet<string>>(); // what the family was unsure about when the review began
   const [reviewTypes, setReviewTypes] = useState<readonly ReviewType[]>(loadReviewTypes);
   // Slideshow: the filtered gallery's photo ids when Play was pressed, or null when closed.
   const [presenting, setPresenting] = useState(false); // opened with Play, whichever mode the gallery is in
@@ -203,7 +204,7 @@ const App: React.FC = () => {
   const [documentFilters, setDocumentFilters] = useState<FilterState>(emptyFilters);
   const documents = useDocuments();
   const currentId = useMemo(() => currentPhotoId(photos), [photos]);
-  const relatives = useFamilySuggestions(suggestion => applySuggestion(suggestion), currentId);
+  const relatives = useFamilySuggestions((suggestion, certain) => applySuggestion(suggestion, certain), currentId);
 
   // PWA Install Prompt Listener
   useEffect(() => {
@@ -642,17 +643,17 @@ const App: React.FC = () => {
     return { saved, left, failure };
   });
   /** Saves what a relative suggested, the way an edit by hand is saved. Fails when it was not saved. */
-  const applySuggestion = async (suggestion: FamilySuggestion) => {
+  const applySuggestion = async (suggestion: FamilySuggestion, certain: boolean) => {
     if (suggestion.kind === 'photo') {
       // The person may have been renamed since, or be gone from the tree.
       const person = familyTree?.people.find(item => item.id === suggestion.personId);
       const current = { ...suggestion, personId: person?.id, value: person?.name ?? suggestion.value };
       let found = false;
-      const { left, failure } = await changePhotos([currentPhotoId(photosRef.current)(suggestion.targetId)], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current)); }, () => {});
+      const { left, failure } = await changePhotos([currentPhotoId(photosRef.current)(suggestion.targetId)], stored => { found = true; return asManualEdit(stored, applyToPhoto(stored, current, { certain, index: directory.index })); }, () => {});
       if (left.length) throw failure;
       if (!found) throw new TargetGone();
     } else if (suggestion.kind === 'document') {
-      try { await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion)); }
+      try { await documents.updateStored(suggestion.targetId, document => applyToDocument(document, suggestion, certain)); }
       catch (error) { throw (error as { cause?: { code?: string } }).cause?.code === 'not-found' ? new TargetGone() : error; }
     }
     else await tree.save(applyToPerson(tree.shown!, suggestion), tree.shown!);
@@ -1081,7 +1082,7 @@ const App: React.FC = () => {
     .map(id => photosById.get(id))
     .filter((photo): photo is Photo => Boolean(photo))
     // Reviewed photos leave the queue once you move on from them.
-    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested, seriesFor));
+    .filter(photo => !reviewing || photo.id === selectedPhoto?.id || needsReview(photo, directory.index, reviewTypes, recognized, suggested, seriesFor, reviewMarks));
   const selectedIndex = navigationPhotos.findIndex(photo => photo.id === selectedPhoto?.id);
   const navigatePhoto = (direction: -1 | 1) => {
     const total = navigationPhotos.length;
@@ -1109,6 +1110,7 @@ const App: React.FC = () => {
   const startReview = () => {
     if (!reviewQueue.length) return;
     setPhotoSequence(reviewQueue.map(photo => photo.id));
+    setReviewMarks(familyMarks(photos, directory.index));
     setReviewing(true);
     setSelectedPhoto(reviewQueue[0]);
   };
@@ -1403,6 +1405,7 @@ const App: React.FC = () => {
     const among = (review ? reviewQueue : shownPhotos).map(item => item.id);
     setPhotoSequence(among.includes(photo.id) ? among : review ? [photo.id, ...among] : photos.map(item => item.id));
     setReviewing(review);
+    if (review) setReviewMarks(familyMarks(photos, directory.index));
     setPresenting(opening.mode === 'play');
     setSelectedPhoto(photo);
   });
@@ -1775,6 +1778,7 @@ const App: React.FC = () => {
                     onToolChange={setPhotoTool}
                     getCurrentPhoto={getCurrentPhoto}
                     reviewOthersLeft={reviewing ? navigationPhotos.length - 1 : undefined}
+                    reviewMarks={reviewMarks}
                     reviewTypes={reviewTypes}
                     recognized={recognized}
                     seriesFor={seriesFor}

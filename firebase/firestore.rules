@@ -125,7 +125,7 @@ service cloud.firestore {
       function validSuggestion() {
         let suggestion = request.resource.data;
         return suggestion.keys().hasAll(['id', 'kind', 'targetId', 'field', 'value', 'by', 'byPersonId', 'createdAt', 'status'])
-          && suggestion.keys().hasOnly(['id', 'kind', 'targetId', 'field', 'value', 'by', 'byPersonId', 'createdAt', 'status', 'personId', 'reason'])
+          && suggestion.keys().hasOnly(['id', 'kind', 'targetId', 'field', 'value', 'by', 'byPersonId', 'createdAt', 'status', 'personId', 'reason', 'unsure'])
           && suggestion.id == suggestionId
           && suggestion.kind in ['photo', 'document', 'person']
           && suggestion.targetId is string && suggestion.targetId.size() <= 200
@@ -133,6 +133,7 @@ service cloud.firestore {
           && suggestion.value is string && suggestion.value.size() > 0 && suggestion.value.size() <= 2000
           && suggestion.get('reason', '') is string && suggestion.get('reason', '').size() <= 500
           && suggestion.get('personId', '') is string && suggestion.get('personId', '').size() <= 200
+          && (!('unsure' in suggestion) || suggestion.unsure == true && suggestion.field in ['date', 'location', 'person'])
           && suggestion.createdAt is number
           && suggestion.status == 'waiting';
       }

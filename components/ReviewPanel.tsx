@@ -7,6 +7,7 @@ import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { reviewFace, type ReviewItem } from '../utils/photoReview';
 import { choiceKey, isUnconfirmedPerson, type PeopleDirectory } from '../utils/personDirectory';
 import { AiSuggestionBadge, aiPersonTag } from './AiSuggestionBadge';
+import { ConfirmSuggestion } from './ConfirmSuggestion';
 import { FaceCutout } from './FaceCutout';
 import { FamilySuggestionList } from './lazyDialogs';
 import { SeriesReview, type SeriesAnswers } from './SeriesReview';
@@ -25,7 +26,7 @@ interface ReviewPanelProps {
   notice?: React.ReactNode;
   language: Language;
   othersLeft: number; // photos still waiting, besides this one
-  onConfirm: (item: ReviewItem) => void;
+  onConfirm: (item: ReviewItem, certain: boolean) => void;
   onReject: (item: ReviewItem & { field: 'face' }) => void; // this face is someone else
   onNext: () => void;
   onDone: () => void;
@@ -41,6 +42,9 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
     : item.field === 'location' ? { label: t.location, value: photo.location || '' }
     : { label: t.description, value: photo.description };
   const suggestedBy = (item: Exclude<ReviewItem, { field: 'suggestion' | 'series' }>) => item.field === 'person' ? aiPersonTag(photo, item.person, directory.index)?.suggestedBy : item.field === 'face' ? undefined : photo.aiMetadata?.[item.field]?.suggestedBy;
+  const isUnsure = (item: ReviewItem) => item.source === 'ai' && (item.field === 'person' ? isUnconfirmedPerson(photo, item.person)
+    : item.field === 'dateOfPhoto' ? Boolean(photo.unconfirmed?.date) : item.field === 'location' && Boolean(photo.unconfirmed?.location));
+  const button = 'flex min-h-[36px] shrink-0 items-center gap-1.5 rounded border border-edge px-3 text-sm font-semibold text-ink hover:border-ink-soft';
   return <section aria-label={t.review} className="space-y-3 rounded border border-edge bg-paper p-3">
     <div className="flex items-baseline justify-between gap-2">
       <h3 className="font-display text-lg italic text-ink">{t.review}</h3>
@@ -53,23 +57,20 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ photo, items: waiting,
       <p className="text-xs text-ink-soft">{t.reviewHelp}</p>
       <ul className="divide-y divide-hairline">
         {items.map(item => {
-          const { label, value } = describe(item), face = reviewFace(photo, item, directory.index);
-          return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' ? 'flex-wrap' : ''}`}>
+          const { label, value } = describe(item), face = reviewFace(photo, item, directory.index), unsure = isUnsure(item);
+          return <li key={item.field === 'person' ? item.person.key : item.field === 'face' ? `face:${item.face.id}` : item.field} className={`flex items-center justify-between gap-3 py-2 ${item.field === 'face' || unsure ? 'flex-wrap' : ''}`}>
             {face && <FaceCutout src={photo.originalUrl} {...face} side={72} />}
             <div className={`min-w-0 space-y-1 ${face ? 'flex-1' : ''}`}>
               <p className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{label}{item.source === 'ai' ? <AiSuggestionBadge by={suggestedBy(item)} language={language} compact /> : <UnconfirmedBadge language={language} />}
-                {item.source === 'ai' && item.field === 'person' && isUnconfirmedPerson(photo, item.person) && <UnconfirmedBadge language={language} compact />}</p>
+                {unsure && <UnconfirmedBadge language={language} compact />}</p>
               <p className="line-clamp-3 break-words text-sm text-ink">{value}</p>
             </div>
-            <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : 'contents'}>
-            {item.field === 'face' && <button type="button" aria-label={`${t.notThisPerson}: ${value}`} onClick={() => onReject(item)}
-              className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded border border-edge px-3 text-sm font-semibold text-ink hover:border-ink-soft">
+            <div className={item.field === 'face' ? 'flex w-full gap-2 [&>button]:flex-1 [&>button]:justify-center' : unsure ? 'flex w-full flex-wrap gap-2 [&>button]:flex-1 [&>button]:justify-center [&>button]:whitespace-nowrap' : 'contents'}>
+            {item.field === 'face' && <button type="button" aria-label={`${t.notThisPerson}: ${value}`} onClick={() => onReject(item)} className={button}>
               <X size={16} aria-hidden="true" />{t.notThisPerson}
             </button>}
-            <button type="button" aria-label={`${t.reviewConfirm}: ${label}, ${value}`} onClick={() => onConfirm(item)}
-              className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded border border-edge px-3 text-sm font-semibold text-ink hover:border-ink-soft">
-              <Check size={16} aria-hidden="true" />{t.reviewConfirm}
-            </button>
+            <ConfirmSuggestion label={t.reviewConfirm} name={`${t.reviewConfirm}: ${label}, ${value}`} unsure={unsure} what={`${label}, ${value}`} language={language}
+              className={button} icon={unsure ? undefined : <Check size={16} aria-hidden="true" />} onConfirm={certain => onConfirm(item, certain)} />
             </div>
           </li>;
         })}

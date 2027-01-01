@@ -180,7 +180,7 @@ test('an unsure name is shown with its mark in the suggestion and in the review,
   const photo = await settled(page);
   expect(photo).toMatchObject({ people: ['Eva Vzorová'], faceTags: [{ name: 'Eva Vzorová', suggestedBy: 'file' }], unconfirmed: { people: [{ name: 'Eva Vzorová', personId: 'eva' }] } });
   await page.goto(`/?photo=${photo.id}&edit`);
-  const confirm = editor(page).getByRole('button', { name: /^Confirm name: Eva Vzorová/ });
+  const confirm = editor(page).getByRole('button', { name: /^Confirm as unsure: Eva Vzorová/ });
   await expect(confirm.locator('xpath=..').getByRole('note', { name: 'Unconfirmed', exact: true })).toBeVisible();
   await page.goto('/');
   await page.getByRole('button', { name: /^Review \(\d+\)$/ }).click();
