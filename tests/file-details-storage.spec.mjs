@@ -102,15 +102,38 @@ test('the first details of a photo make their record', async ({ page }) => {
   expect(records.photos.two).not.toHaveProperty('fileDetails');
 });
 
-test('two pages that edit different fields both survive', async ({ page, context }) => {
-  const { records } = await openCloudApp(page, { role: 'editor', data: kept() });
-  const other = await context.newPage(); await other.goto('/');
-  await other.locator('.rk-gallery img').first().waitFor();
+/** Tabs of one browser share their reads, so only another browser is like another device. */
+const secondDevice = async (browser, data) => {
+  const { baseURL, storageState } = test.info().project.use;
+  const other = await (await browser.newContext({ baseURL, storageState })).newPage();
+  await openCloudApp(other, { role: 'editor', data });
+  return other;
+};
+
+test('two devices that edit different fields both survive', async ({ page, browser }) => {
+  const data = kept(), { records } = await openCloudApp(page, { role: 'editor', data });
+  const other = await secondDevice(browser, data);
   await read(page); await read(other);
   await save(page, { scan: SCAN, details: { back: 'To Eva' } });
   await save(other, { scan: SCAN, details: { path: 'Archive/1975/img100.tif' } });
   expect(records.photoFiles.one.scans[SCAN]).toEqual({ ...DETAILS, back: 'To Eva', path: 'Archive/1975/img100.tif' });
   expect((await read(page)).fileDetails[SCAN]).toMatchObject({ back: 'To Eva', path: 'Archive/1975/img100.tif' });
+});
+
+test('reading a photo again does not settle for an older read that is still under way', async ({ page, browser }) => {
+  const data = kept(), { server } = await openCloudApp(page, { role: 'editor', data });
+  const other = await secondDevice(browser, data);
+  await read(page); await read(other);
+  let asked, release;
+  const isAsked = new Promise(resolve => { asked = resolve; }), released = new Promise(resolve => { release = resolve; });
+  server.late = collection => { if (collection !== 'photoFiles') return undefined; server.late = null; asked(); return released; };
+  await save(page, { scan: SCAN, details: { back: 'To Eva' } });
+  await isAsked; // the page renews its offline copy
+  await save(other, { scan: SCAN, details: { path: 'Archive/1975/img100.tif' } });
+  const again = read(page);
+  await page.waitForTimeout(300);
+  release();
+  expect((await again).fileDetails[SCAN]).toMatchObject({ back: 'To Eva', path: 'Archive/1975/img100.tif' });
 });
 
 test('saving the notes or a description leaves the details alone', async ({ page }) => {

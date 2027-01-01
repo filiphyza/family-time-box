@@ -706,7 +706,10 @@ class CloudStorageAdapter implements StorageAdapter {
     for (const read of reads) read.catch(() => {});
   }
 
-  private refreshPhotoCopies(ids: string[]) { for (const id of ids) for (const name of ['photos', PHOTO_FILES]) getDocFromServer(doc(this.db, name, id)).catch(() => {}); }
+  private photoCopies: Promise<unknown> = Promise.resolve(); // the reads below that are still under way
+  private refreshPhotoCopies(ids: string[]) {
+    this.photoCopies = Promise.allSettled([this.photoCopies, ...ids.flatMap(id => ['photos', PHOTO_FILES].map(name => getDocFromServer(doc(this.db, name, id))))]);
+  }
 
   async loadSharedAiSettings(): Promise<SharedAiSettings> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
@@ -852,6 +855,8 @@ class CloudStorageAdapter implements StorageAdapter {
   async loadPhoto(known: Photo): Promise<Photo | null> {
     if (!this.initialized) throw new Error('Cloud storage is not initialized');
     // Never from the device's cache: the point is to see what others saved.
+    // Firestore answers two reads of a record at once with the first one, which may be older than what was saved since.
+    await this.photoCopies;
     const [snapshot, notes, files] = await Promise.all([getDocFromServer(doc(this.db, 'photos', known.id)), this.readsNotes().then(yes => yes ? getDocFromServer(doc(this.db, PHOTO_NOTES, known.id)) : null), this.refreshFileDetails(known)]);
     if (!snapshot.exists()) return null;
     const record = withFiles(withNotes(unsigned(snapshot.data()) as Photo, notes?.data()), files);
