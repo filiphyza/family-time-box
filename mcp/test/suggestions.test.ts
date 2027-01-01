@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { toArchivePhoto, type ArchivePhoto } from '../src/archive';
 import { confirmedValue, photoDetail, searchPhotos } from '../src/queries';
-import { planFaceName, planMarkUnconfirmed, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, SUGGESTED_BY, type TreeSuggestionInput } from '../src/suggestions';
+import { isClaudesParagraph, planAddNotes, planEditNote, planFaceName, planFileDetails, planMarkUnconfirmed, planNeedsRescan, planPhotoDetails, planTreeSuggestion, planWithdrawFromPhoto, planWithdrawTreeSuggestion, slovakToday, SUGGESTED_BY, type TreeSuggestionInput } from '../src/suggestions';
 import type { FamilyTreeSuggestions } from '../../types';
 import { applyTreeSuggestion, applyTreeSuggestions, describeTreeSuggestion, projectTree, suggestionBranch, treeSuggestionProblem, validateTreeSuggestions, withNeeds } from '../../utils/treeSuggestions';
 import { emptyTreeSuggestions } from '../../utils/treeSuggestions';
+import { MOST_LETTERS } from '../../utils/fileSource';
 import { rawPhotos, tree } from './fixtures';
 
 const photos = () => rawPhotos.map(photo => toArchivePhoto(structuredClone(photo)));
@@ -219,5 +220,196 @@ describe('family tree suggestions', () => {
       null,
     ] }).suggestions.map(item => [item.id, item.details])).toEqual([['c', { birthDate: '1989' }]]);
     expect(validateTreeSuggestions(undefined)).toEqual({ suggestions: [] });
+  });
+});
+
+describe('file details', () => {
+  const withDetails = (details: object, more: object = {}) => ({ ...photo('p1'), ...more, fileDetails: { 'p1-legacy-v1': details } }) as ArchivePhoto;
+  const path = (field: string, scan = 'p1-legacy-v1') => `fileDetails.${scan}.${field}`;
+
+  it('has only what changes, for the scan that is shown', () => {
+    expect(planFileDetails(photo('p1'), { path: ' Album\\img1.tif ', back: 'Na rube: Ján Vzor' })).toEqual({ [path('path')]: 'Album\\img1.tif', [path('back')]: 'Na rube: Ján Vzor' });
+    expect(planFileDetails({ ...photo('p1'), originalRevision: 'rev.2' }, { originalScan: 'img7' })).toEqual({ [path('originalScan', 'rev.2')]: 'img7' });
+    expect(planFileDetails(withDetails({ back: 'x', path: 'y' }), { back: 'x', path: 'z' }, true)).toEqual({ [path('path')]: 'z' });
+    expect(planFileDetails(withDetails({ back: 'x' }), { back: 'x' })).toEqual({});
+  });
+
+  it('removes a detail with an empty text, and a typed print size is not a calculated one', () => {
+    const calculated = withDetails({ printSize: '9 × 13 cm', printSizeCalculated: true, back: 'x' });
+    const cleared = planFileDetails(calculated, { back: '  ' }, true);
+    expect(Object.entries(cleared)).toEqual([[path('back'), undefined]]);
+    expect(planFileDetails(photo('p1'), { back: '' })).toEqual({});
+    for (const [printSize, stored] of [['9 × 13 cm', {}], ['10 × 15 cm', { [path('printSize')]: '10 × 15 cm' }], ['', { [path('printSize')]: undefined }]] as const) {
+      const patch = planFileDetails(calculated, { printSize });
+      expect(patch).toStrictEqual({ ...stored, [path('printSizeCalculated')]: undefined });
+    }
+  });
+
+  it('replaces or removes a value only with replace, and names what is there', () => {
+    const full = withDetails({ path: 'Album\\img1.tif', originalScan: 'img7', printSize: '9 × 13 cm', back: 'Ján Vzor 1950' });
+    for (const [field, value] of [['path', 'Album\\img1.tif'], ['originalScan', 'img7'], ['printSize', '9 × 13 cm'], ['back', 'Ján Vzor 1950']] as const) {
+      for (const next of ['iné', ' ']) {
+        expect(() => planFileDetails(full, { [field]: next })).toThrow(new RegExp(`Nothing was saved.*${field} \\("${value.replace(/\\/g, '\\\\')}"\\).*replace: true`));
+        expect(planFileDetails(full, { [field]: next }, true)).toHaveProperty([path(field)]);
+      }
+      expect(planFileDetails(full, { [field]: ` ${value} ` })).toEqual({});
+    }
+    // One that is empty does not go through beside one that is refused, and each of these is named.
+    expect(() => planFileDetails(withDetails({ back: 'a', path: 'b' }), { back: 'x', path: 'y', printSize: 'z' })).toThrow(/path \("b"\); back \("a"\)/);
+    expect(planFileDetails(withDetails({ printSize: '9 × 13 cm', printSizeCalculated: true }), { printSize: '10 × 15 cm' })).toHaveProperty([path('printSize')], '10 × 15 cm');
+  });
+
+  it('refuses what is too long, nothing at all, and the texts of the file itself', () => {
+    expect(planFileDetails(photo('p1'), { back: 'x'.repeat(MOST_LETTERS) })).toHaveProperty([path('back')]);
+    expect(() => planFileDetails(photo('p1'), { back: 'x'.repeat(MOST_LETTERS + 1) })).toThrow(String(MOST_LETTERS));
+    expect(() => planFileDetails(photo('p1'), {})).toThrow('at least one');
+    expect(() => planFileDetails(photo('p1'), { comment: 'x' } as any)).toThrow(/file's own texts/);
+  });
+});
+
+it('sets the rescan mark, and clears it to false, which the automatic check respects', () => {
+  expect(planNeedsRescan(photo('p1'), true)).toEqual({ needsRescan: true });
+  expect(planNeedsRescan({ ...photo('p1'), needsRescan: true }, true)).toBeNull();
+  expect(planNeedsRescan({ ...photo('p1'), needsRescan: true }, false)).toStrictEqual({ needsRescan: false });
+  expect(planNeedsRescan({ ...photo('p1'), needsRescan: false }, false)).toBeNull();
+  expect(planNeedsRescan(photo('p1'), false)).toStrictEqual({ needsRescan: false }); // no mark yet: the check may still set one
+});
+
+describe('internal notes', () => {
+  const today = '3. 1. 2027', OWN = 'Poznámka (Claude, 22. 12. 2026):\nNa fotke je dvor.';
+  const having = (notes: string) => ({ ...photo('p1'), notes });
+  const edit = (notes: string, paragraph: string, replacement: string | null) => planEditNote(having(notes), { paragraph, replacement, today }).notes;
+  const add = (notes: string, text: string) => planAddNotes(having(notes), text, today).notes;
+
+  it('the day is the one in Slovakia', () => {
+    expect(slovakToday(new Date('2026-12-31T22:59:00Z'))).toBe('31. 12. 2026');
+    expect(slovakToday(new Date('2026-12-31T23:00:00Z'))).toBe('1. 1. 2027');
+    expect(slovakToday(new Date('2027-07-05T22:00:00Z'))).toBe('6. 7. 2027'); // summer time
+  });
+
+  it.each(['Poznámka (Claude, 22. 12. 2026):\nDvor', 'Metadáta zo súboru (doplnil Claude, 22. 12. 2026):', '(Claude 5.1.2027)', '(Claude 5.1.2027) Dvor', 'Je to dvor (Claude, 5. 1. 2027)', '\n Kontext (z albumu) (doplnil Claude 1. 2. 2026):\r\nDvor'])('%j is Claude\'s', text => {
+    expect(isClaudesParagraph(text)).toBe(true);
+  });
+  it.each(['Claude hovorí, že je to dvor.', 'Je to dvor (podľa Claude)', 'Claude, 22. 12. 2026: dvor', 'Dvor\nPoznámka (Claude, 22. 12. 2026):', 'Claude (22. 12. 2026): dvor', 'Pani (Claudette, 22. 12. 2026)', 'Pani (Claude\u0301, 22. 12. 2026)', 'Dvor (Claude, 1975)', 'Dvor (Claude) (22. 12. 2026)', 'Dvor (Claude, 45. 13. 2026)', ''])('%j is not', text => {
+    expect(isClaudesParagraph(text)).toBe(false);
+  });
+
+  it('replaces one paragraph with today\'s date in its heading, and nothing else', () => {
+    const before = '  Babka:  dvor \r\n\r\n\r\nDedo \n \n', after = '\n\n\n  Teta\t\n';
+    expect(edit(before + OWN + after, OWN, 'Na fotke je záhrada.')).toBe(`${before}Poznámka (Claude, 3. 1. 2027):\nNa fotke je záhrada.${after}`);
+    expect(edit('Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Metadáta zo súboru (doplnil Claude, 22.12.2026): Dvor', 'Záhrada $& $1')).toBe('Metadáta zo súboru (doplnil Claude, 3. 1. 2027): Záhrada $& $1');
+    expect(edit('(Claude 5.1.2027) Dvor', '(Claude 5.1.2027) Dvor', 'Záhrada')).toBe('(Claude 3. 1. 2027) Záhrada');
+  });
+
+  it('finds the paragraph whatever its line ends and outer spaces, but not with other words', () => {
+    const windows = `Babka\r\n\r\n${OWN.replace('\n', '\r\n')}\r\n\r\nDedo`;
+    expect(edit(windows, `\n ${OWN}  `, 'Záhrada')).toBe('Babka\r\n\r\nPoznámka (Claude, 3. 1. 2027):\r\nZáhrada\r\n\r\nDedo');
+    expect(edit(windows, OWN, null)).toBe('Babka\r\n\r\nDedo');
+    for (const other of [OWN.replace('dvor', 'Dvor'), OWN.replace('je dvor', 'je  dvor'), OWN.slice(0, -1), 'Na fotke je dvor.']) expect(() => edit(windows, other, 'x')).toThrow(/no such paragraph/);
+  });
+
+  it('a first line that is a sentence is replaced as a whole, and the result has a normal heading', () => {
+    for (const old of ['Je to dvor (Claude, 5. 1. 2027)', 'Je to dvor (Claude, 5. 1. 2027)\nVľavo Ján', 'Dvor (Claude, 5. 1. 2027), asi v lete.',
+      'Je to dvor, vraví Eva (Claude, 5. 1. 2027):\nJán', 'Dvor (Claude) a plot (Claude, 5. 1. 2027):\nJán', 'Dvor (5. 1. 2027, Claude):\nJán', 'Dvor (Claude o liste z 1. 5. 1975, 5. 1. 2027):\nJán'])
+      expect(edit(`Babka\n\n${old}\n\nDedo`, old, 'Je to záhrada')).toBe('Babka\n\nPoznámka (Claude, 3. 1. 2027):\nJe to záhrada\n\nDedo');
+  });
+
+  it('keeps the whole heading, and changes only the date that Claude wrote it', () => {
+    for (const [old, now] of [
+      ['Kontext z listu (list z 1. 5. 1975, Claude 22. 12. 2026):', 'Kontext z listu (list z 1. 5. 1975, Claude 3. 1. 2027):'], ['Poznámka (Claude, 22. 12. 2026) k fotke:', 'Poznámka (Claude, 3. 1. 2027) k fotke:'],
+      ['Kontext (z albumu) (doplnil Claude 1.2.2026):', 'Kontext (z albumu) (doplnil Claude 3. 1. 2027):'], ['(Claude 5.1.2027)', '(Claude 3. 1. 2027)'], ['(Claude, 5. 1. 2027):', '(Claude, 3. 1. 2027):'],
+    ]) expect(edit(`${old}\nDvor.`, `${old}\nDvor.`, 'Záhrada')).toBe(`${now}\nZáhrada`);
+  });
+
+  it('keeps the wording of a heading whose text begins on the same line', () => {
+    for (const [old, now] of [
+      ['Text na rube (Claude, 22. 12. 2026): Ján 1950', 'Text na rube (Claude, 3. 1. 2027): Ján 1951'], ['Poznámka (Claude, 5. 1. 2027): je to dvor a vľavo:\nJán', 'Poznámka (Claude, 3. 1. 2027): Ján 1951'],
+      ['Kontext (z albumu) (Claude, 5. 1. 2027) : dvor, plot.\nJán', 'Kontext (z albumu) (Claude, 3. 1. 2027) : Ján 1951'], ['Je to dvor, vraví Eva (Claude, 5. 1. 2027): plot', 'Poznámka (Claude, 3. 1. 2027):\nJán 1951'],
+    ]) expect(edit(old, old, 'Ján 1951')).toBe(now);
+    expect(add('', 'Text na rube (Claude, 1. 1. 2027): Ján 1950')).toBe('Text na rube (Claude, 3. 1. 2027):\nJán 1950');
+  });
+
+  it('leaves no stray sign of a bold heading, and keeps lists and signs that belong together', () => {
+    for (const old of ['**Poznámka (Claude, 5. 1. 2027):**\nDvor', '**Poznámka (Claude, 5. 1. 2027):** Dvor']) expect(edit(old, old, 'Záhrada')).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
+    expect(edit(OWN, OWN, 'Poznámka (Claude, 3. 1. 2027):\n* Dvor\n* Plot')).toBe('Poznámka (Claude, 3. 1. 2027):\n* Dvor\n* Plot');
+    for (const [old, now] of [['**Poznámka** k img_100 (Claude, 5. 1. 2027):', '**Poznámka** k img_100 (Claude, 3. 1. 2027):'], ['**Poznámka (Claude, 5. 1. 2027)**:', '**Poznámka (Claude, 3. 1. 2027)**:']])
+      expect(edit(`${old}\nDvor`, `${old}\nDvor`, 'Záhrada')).toBe(`${now}\nZáhrada`);
+  });
+
+  it('replaces one clear heading that the new text brings', () => {
+    for (const heading of ['Poznámka (Claude, 3. 1. 2027):\n', 'Oprava (doplnil Claude, 1. 1. 2027):\n', '(Claude 1.1.2027)\n', 'Oprava (Claude, 1. 1. 2027): ']) expect(edit(OWN, OWN, `${heading}Záhrada`)).toBe('Poznámka (Claude, 3. 1. 2027):\nZáhrada');
+    expect(() => edit(OWN, OWN, 'Poznámka (Claude, 3. 1. 2027):')).toThrow('empty');
+  });
+
+  it.each(['Oprava (upravil Claude):\nZáhrada', 'Kontext (doplnil Claude)\nZáhrada', 'Poznámka (Claude):\nZáhrada', 'Poznámka (Claude, 2027-01-03):\nZáhrada', 'Záhrada\n\nPoznámka (Claude, 1. 1. 2027):\nPlot', 'Záhrada (Claude, 3. 1. 2027)\nVľavo Ján', 'Záhrada (Claude, 3. 1. 2027)',
+    'Kontext (zo skenu, Claude):\nZ', 'Prvá (Claude, 1. 1. 2027):\nDvor\n\nDruhá (Claude, 1. 1. 2027):\nPlot', 'Oprava {Claude, 1. 1. 2027}:\nZáhrada', 'Oprava (Claude, 1. 1. 2027): Záhrada (Claude)', 'Dvor (podľa Claude)', 'Oprava (Claude (3. 1. 2027)):\nZáhrada', 'Oprava [Claude, 3. 1. 2027]:\nZáhrada',
+    '**Poznámka (Claude, 3. 1. 2027):**\nZáhrada', '**Poznámka (Claude, 3. 1. 2027):** Záhrada', '__(Claude, 3. 1. 2027):__\nZáhrada', '*Poznámka (Claude, 3. 1. 2027): Záhrada*'])('refuses new text with an unclear or second heading: %j', text => {
+    expect(() => edit(OWN, OWN, text)).toThrow(/text without a heading/);
+    expect(() => add('Babka', text)).toThrow(/text without a heading/);
+  });
+
+  it('whatever the notes look like, the rest stays, the old text goes, and there is one heading', () => {
+    let seed = 7;
+    const pick = <T,>(items: T[]) => items[(seed = seed * 48271 % 2147483647) % items.length];
+    const heads = ['Poznámka (Claude, 22. 12. 2026):\n', '(Claude 5.1.2027) ', '(Claude 5.1.2027)\r\n', 'Kontext (list z 1. 5. 1975, Claude 22. 12. 2026) k fotke:\n', 'STARÉ (Claude, 5. 1. 2027)\n', 'STARÉ (Claude, 5. 1. 2027), ', 'Poznámka (Claude, 5. 1. 2027): STARÉ:\n', 'Kontext (5. 1. 2027, Claude):\n'];
+    const persons = ['Babka: dvor ', '  Dedo (1950)\r\nEva', 'Vraví Claude', 'Dvor (podľa Claude)', '\tTeta\n Ján'], gaps = ['\n\n', '\r\n\r\n', '\n \t\n\n', '\r\n  \r\n'], texts = ['NOVÉ', 'NOVÉ\n\nNOVÉ: áno', '(NOVÉ) 1. 5. 1975:\r\nNOVÉ', 'Oprava (Claude, 1. 1. 2027):\nNOVÉ'];
+    for (let run = 0; run < 2000; run++) {
+      const own = `${pick(heads)}STARÉ${pick(['', '\nSTARÉ:', '\r\nSTARÉ (1960)'])}`, before = pick(['', pick(persons) + pick(gaps), pick(persons) + pick(gaps) + pick(persons) + pick(gaps)]), after = pick(['', pick(gaps), pick(gaps) + pick(persons)]);
+      const notes = edit(before + own + after, own, pick(texts)), result = notes.slice(before.length, notes.length - after.length);
+      expect(notes).toBe(before + result + after);
+      expect(result).not.toMatch(/STARÉ|\n\s*\n|Oprava/);
+      expect(result.match(/Claude/g)).toHaveLength(1);
+      expect(result.split(/\r?\n/)[0]).toMatch(/\([^()]*Claude,? 3\. 1\. 2027\)/);
+      expect(isClaudesParagraph(result)).toBe(true);
+      expect(edit(notes, result, 'INÉ')).toBe(before + result.replace(/NOVÉ[^]*|\(NOVÉ[^]*/, 'INÉ') + after); // it can be changed again
+    }
+  });
+
+  it('a text with empty lines stays one paragraph, so that it can be changed again', () => {
+    const once = edit(`Babka\n\n${OWN}`, OWN, 'Záhrada\n\n \r\n\r\nA plot');
+    expect(once).toBe('Babka\n\nPoznámka (Claude, 3. 1. 2027):\nZáhrada\nA plot');
+    expect(edit(once, once.slice('Babka\n\n'.length), null)).toBe('Babka');
+    expect(add('Babka', 'Dvor\n\nPlot')).toBe('Babka\n\nPoznámka (Claude, 3. 1. 2027):\nDvor\nPlot');
+  });
+
+  it('removing leaves no double empty lines', () => {
+    expect(edit(`Babka \n\n${OWN}\n\nDedo`, OWN, null)).toBe('Babka \n\nDedo');
+    expect(edit(`Babka\n\n${OWN}\n\n\n\nDedo`, OWN, null)).toBe('Babka\n\nDedo');
+    expect(edit(`Babka\n\n\n\n${OWN}\n\nDedo`, OWN, null)).toBe('Babka\n\nDedo');
+    expect(edit(`${OWN}\n\nDedo\n`, OWN, null)).toBe('Dedo\n');
+    expect(edit(`Babka\n\n${OWN}\n\n`, OWN, null)).toBe('Babka');
+    expect(edit(OWN, OWN, null)).toBe('');
+  });
+
+  it('refuses what a person wrote, what is there twice, and what is not one paragraph', () => {
+    for (const persons of ['Písala babka', 'Claude hovorí, že je to dvor.', 'Je to dvor (podľa Claude)']) expect(() => edit(`${persons}\n\n${OWN}`, persons, 'x')).toThrow(/first line.*brackets/);
+    // The second part of a block of Claude's cannot be told from what a person wrote below it.
+    expect(() => edit(`${OWN}\n\nA plot.`, 'A plot.', null)).toThrow(/after an empty line/);
+    expect(() => edit(`${OWN}\n\nA plot.`, `${OWN}\n\nA plot.`, null)).toThrow(/one paragraph/);
+    expect(() => edit(`${OWN}\n\nBabka\n\n${OWN}`, OWN, 'x')).toThrow(/2 times/);
+    expect(() => edit(`${OWN} Podľa mňa záhrada. Eva`, OWN, 'x')).toThrow(/no such paragraph/);
+    expect(() => edit('', OWN, null)).toThrow(/no such paragraph/);
+    expect(() => edit(OWN, ' \n ', null)).toThrow(/empty/);
+    expect(() => edit(OWN, OWN, ' \n ')).toThrow(/empty/);
+    expect(() => edit(OWN, OWN, 'x'.repeat(4001))).toThrow('4000');
+    expect(() => edit(OWN, OWN, 'Na fotke je dvor.')).toThrow(/says that already/);
+  });
+
+  it('says so when an earlier call already made the change', () => {
+    expect(() => edit(edit(OWN, OWN, 'Záhrada'), OWN, 'Záhrada')).toThrow(/new text is already there/);
+  });
+
+  it('adds under a heading with the date, unless the text has one', () => {
+    expect(add('', ' Dvor ')).toBe('Poznámka (Claude, 3. 1. 2027):\nDvor');
+    expect(add('Babka', 'Metadáta (doplnil Claude, 1. 1. 2027):\nDvor')).toBe('Babka\n\nMetadáta (doplnil Claude, 3. 1. 2027):\nDvor'); // written today
+  });
+
+  it('refuses the same text twice, from any day and also from before there were headings', () => {
+    for (const notes of [OWN, 'Babka\n\nNa fotke je dvor.', 'Metadáta (doplnil Claude, 1. 1. 2020): Na fotke je dvor.'])
+      for (const text of ['Na fotke je dvor.', 'Poznámka (Claude, 3. 1. 2027):\nNa fotke je dvor.']) expect(() => add(notes, text)).toThrow('already contain');
+    for (const notes of ['Dvor\n\nPlot', 'Dvor\r\n\r\nPlot', add('', 'Dvor\n\nPlot')]) expect(() => add(notes, 'Dvor\n\nPlot')).toThrow('already contain');
+    expect(() => add('Va\u0301za', 'V\u00e1za')).toThrow('already contain');
+    expect(add('Va\u0301za', 'Dvor')).toMatch(/^Va\u0301za\n/); // compared so, not stored so
+    for (const empty of [' ', 'Poznámka (Claude, 3. 1. 2027):']) expect(() => add('Babka', empty)).toThrow('empty');
   });
 });

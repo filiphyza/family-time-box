@@ -23,6 +23,13 @@ describe('archive photos', () => {
   });
 });
 
+/** p1 and p2 are in a series; p1 also has a second scan, file details and has to be scanned again. */
+const inSeries = photos.map(photo => photo.id === 'p1' ? { ...photo, series: { id: 's1', name: 'Výlet do Vzorova', cover: true }, needsRescan: true, originalRevision: 'rev.1',
+  originalUrl: 'https://storage.example/shown?token=secret',
+  otherScans: [{ id: 'scan-2', fileName: 'druhy.jpg', width: 800, height: 600, originalUrl: 'https://storage.example/other?token=secret', restoredUrl: 'https://storage.example/restored?token=secret' }, { id: 'scan-3', fileName: 'treti.jpg', needsRescan: true, originalUrl: 'https://storage.example/third?token=secret' }],
+  fileDetails: { 'rev.1': { comment: 'Na lyžiach vo Vzorove' }, 'scan-2': { back: 'Na rube: Ján Vzor' }, gone: { comment: 'zabudnuté' } } }
+  : photo.id === 'p2' ? { ...photo, series: { id: 's1', name: 'Výlet do Vzorova' }, needsRescan: false } : photo);
+
 describe('searchPhotos', () => {
   const ids = (result: ReturnType<typeof searchPhotos>) => result.photos.map(photo => photo.id);
 
@@ -56,6 +63,31 @@ describe('searchPhotos', () => {
     expect(ids(searchPhotos(photos, tree, { withPendingSuggestions: true }))).toEqual(['p2']);
   });
 
+  it('filters by series and by scans to be made again', () => {
+    expect(ids(searchPhotos(inSeries, tree, { series: 's1' }))).toEqual(['p2', 'p1']);
+    expect(ids(searchPhotos(inSeries, tree, { series: 'vylet do VZOROVA' }))).toEqual(['p2', 'p1']);
+    expect(() => searchPhotos(inSeries, tree, { series: 'Svadba' })).toThrow('no series "Svadba"'); // not the photos without a series
+    expect(ids(searchPhotos(inSeries, tree, { needsRescan: true }))).toEqual(['p1']);
+    expect(ids(searchPhotos(inSeries, tree, { needsRescan: false }))).toEqual(['p2', 'p4', 'p3']);
+    const twice = inSeries.map(photo => photo.id === 'p4' ? { ...photo, series: { id: 's2', name: 'Výlet do Vzorova' } } : photo);
+    expect(() => searchPhotos(twice, tree, { series: 'Výlet do Vzorova' })).toThrow(/s1.*s2.*Use the id/);
+    expect(ids(searchPhotos(twice, tree, { series: 's2' }))).toEqual(['p4']);
+  });
+
+  it('says the series and the need of a new scan in the summaries', () => {
+    const [p2, p1] = searchPhotos(inSeries, tree, { series: 's1' }).photos;
+    expect(p1).toMatchObject({ series: { id: 's1', name: 'Výlet do Vzorova', cover: true }, needsRescan: true });
+    expect(p2.series).toEqual({ id: 's1', name: 'Výlet do Vzorova', cover: false });
+    expect(p2).not.toHaveProperty('needsRescan');
+  });
+
+  it('finds what the files of its scans say, but not of a scan that is gone', () => {
+    const found = (text: string) => ids(searchPhotos(inSeries, tree, { text }));
+    expect(found('lyziach vzorove')).toEqual(['p1']); // comment
+    expect(found('na rube')).toEqual(['p1']); // of the other scan
+    expect(found('zabudnute')).toEqual([]);
+  });
+
   it('sorts by date with undated last, and pages', () => {
     expect(ids(searchPhotos(photos, tree, {}))).toEqual(['p2', 'p1', 'p4', 'p3']);
     expect(ids(searchPhotos(photos, tree, { sort: 'date_desc' }))).toEqual(['p4', 'p1', 'p2', 'p3']);
@@ -78,6 +110,23 @@ describe('photoDetail', () => {
       faces: [{ faceTagId: 't4', name: 'Ján Hyža', label: 'Ján Hyža (1960 - ?)', personId: 'jan', position: { xPercent: 20, yPercent: 50 } }],
     });
     expect(detail.images).toMatchObject({ restored: true, thumbnail: false, original: true });
+  });
+
+  it('has the series, the scans and their file details, without addresses', () => {
+    const detail = JSON.parse(JSON.stringify(photoDetail(inSeries.find(({ id }) => id === 'p1')!, tree)));
+    expect(detail).toMatchObject({ series: { id: 's1', name: 'Výlet do Vzorova', cover: true }, needsRescan: true, fileDetails: { comment: 'Na lyžiach vo Vzorove' } });
+    expect(detail.otherScans).toEqual([
+      { scanId: 'scan-2', fileName: 'druhy.jpg', width: 800, height: 600, needsRescan: false, fileDetails: { back: 'Na rube: Ján Vzor' } },
+      { scanId: 'scan-3', fileName: 'treti.jpg', needsRescan: true },
+    ]);
+    expect(JSON.stringify(detail)).not.toMatch(/https?:|secret/);
+    const plain = photoDetail(byId('p3'), tree);
+    expect(plain.needsRescan).toBe(false);
+    for (const field of ['series', 'fileDetails', 'otherScans']) expect(plain).not.toHaveProperty(field);
+  });
+
+  it('finds the details of an old photo, whose scan has no name of its own', () => {
+    expect(photoDetail({ ...byId('p3'), fileDetails: { 'p3-legacy-v1': { title: 'Vzorov' } } }, tree).fileDetails).toEqual({ title: 'Vzorov' });
   });
 
   it('counts unnamed faces', () => {

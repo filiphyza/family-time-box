@@ -219,6 +219,224 @@ test.describe('joining', () => {
     expect((await stored(page)).b).toMatchObject({ people: ['Anna'], faceTags: [] });
   });
 
+  test.describe('a better scan', () => {
+    const rejected = [{ x: 60, y: 60, name: 'Cyril' }];
+    /** b was added as a better scan of a. `apart`: it shows another print, so the two cannot be lined up. */
+    const rescanned = (page, { apart = true, changes = {}, ...options } = {}) => start(page, { prints: apart ? [['a'], ['c', 'b']] : [['a', 'b']], matches: {}, ...options,
+      changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))], rejectedFaces: rejected, ...changes.a }, b: { rescanOf: 'a', ...changes.b } }) });
+    const open = async page => { await button(dialog(page), 'Same picture').click(); await expect(joining(page)).toContainText(/900 × 620/); await expect(joining(page)).toContainText(/700 × \d+/); await expect(joining(page)).not.toContainText('Comparing', { timeout: 15000 }); };
+    const choose = (page, name) => joining(page).getByRole('radio', { name }).check();
+
+    test('that cannot be lined up can be joined: the faces without a place are said before, and the names stay', async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await expect(joining(page)).toContainText('Added as a better scan');
+      await choose(page, /a\.png/);
+      await expect(joining(page)).not.toContainText('no place'); // the faces of a stay on a
+      await choose(page, /b\.png/);
+      await expect(joining(page)).toContainText('These two pictures could not be lined up');
+      await expect(joining(page)).toContainText('no place on the chosen scan: Anna. The people stay on the photo.');
+      await expect(joining(page)).toContainText('1 note that a face is not a certain person');
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { a, b } = await stored(page);
+      expect(a).toBeUndefined();
+      expect(b).toMatchObject({ people: ['Anna'], faceTags: [], mergedIds: ['a'], otherScans: [{ fileName: 'a.png' }] });
+      expect(b).not.toHaveProperty('rescanOf');
+      await page.goto('/?page=photos&edit');
+      await expect(tile(page, 'b')).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Duplicates/ })).toHaveCount(0);
+    });
+
+    test('is not named any more when the other photo is kept', async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await choose(page, /a\.png/);
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { a, b } = await stored(page);
+      expect(b).toBeUndefined();
+      expect(a).toMatchObject({ mergedIds: ['b'], faceTags: [{ name: 'Anna' }] });
+      expect(a).not.toHaveProperty('rescanOf');
+    });
+
+    test('that nobody has compared yet is lined up first, so its faces go along', async ({ page }) => {
+      const faces = await rescanned(page, { apart: false });
+      await open(page);
+      await choose(page, /b\.png/);
+      await expect(joining(page)).not.toContainText('could not be lined up');
+      await expect(joining(page)).not.toContainText('chosen scan: Anna');
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      near((await stored(page)).b.faceTags[0], middle(faces.b[1]));
+    });
+
+    for (const [kept, removed] of [['a', 'b'], ['b', 'a']]) test(`stays a pair when joining broke off, and can be finished after a reload (${kept} is kept)`, async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await choose(page, new RegExp(`${kept}\\.png`));
+      await failOnce(page, 'deletePhoto');
+      await button(joining(page), 'Join photos').click();
+      await expect(joining(page).getByRole('alert')).toContainText('Nothing was lost');
+      expect((await stored(page)).b.rescanOf).toBe('a');
+      await page.reload();
+      await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+      await expect(dialog(page)).toContainText('Added as a better scan');
+      await open(page);
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const photos = await stored(page);
+      expect(photos[removed]).toBeUndefined();
+      expect(photos[kept]).toMatchObject({ people: ['Anna'], mergedIds: [removed] });
+      expect(photos[kept]).not.toHaveProperty('rescanOf');
+    });
+
+    test('stays a pair when the other photo was changed after joining broke off', async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await choose(page, /b\.png/);
+      await failOnce(page, 'deletePhoto');
+      await button(joining(page), 'Join photos').click();
+      await expect(joining(page).getByRole('alert')).toContainText('Nothing was lost');
+      await elsewhere(page, 'a', { location: 'Trnava' });
+      await button(joining(page), 'Try again').click();
+      await expect(joining(page).getByRole('alert')).toContainText('changed elsewhere');
+      // The next try notices that the joined photo misses something and takes the join back, the one after it is new.
+      await button(joining(page), 'Join photos').click();
+      await expect.poll(async () => { const { b } = await stored(page); return [b.mergedIds ?? [], b.rescanOf]; }).toEqual([[], 'a']);
+      await expect(joining(page).getByRole('alert')).toContainText('changed elsewhere');
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      expect((await stored(page)).b).toMatchObject({ location: 'Trnava', mergedIds: ['a'] });
+    });
+
+    test('is preselected, unless it needs rescanning', async ({ page }) => {
+      await rescanned(page);
+      await open(page);
+      await expect(joining(page).getByRole('radio', { name: /b\.png/ })).toBeChecked(); // though a is larger
+      await elsewhere(page, 'b', { needsRescan: true });
+      await page.reload();
+      await open(page);
+      await expect(joining(page).getByRole('radio', { name: /a\.png/ })).toBeChecked();
+    });
+
+    test('gives only the picture: every answer of the old photo is preselected, and can be changed', async ({ page }) => {
+      const trip = { id: 't', name: 'Výlet', cover: true }, person = (name, face) => ({ people: [name], faceTags: [tag(name, name, middle(face))] });
+      await rescanned(page, { apart: false, changes: {} });
+      await elsewhere(page, 'a', { dateOfPhoto: '1974', location: 'Vzorov', description: 'Dvor', series: trip });
+      const [face] = (await stored(page)).a.faceTags;
+      await elsewhere(page, 'b', { dateOfPhoto: '1975', unconfirmed: { date: true }, location: 'Dolný Vzorov', description: 'Dom', series: { id: 'w', name: 'Svadba' } });
+      expect(face.name).toBe('Anna');
+      await page.reload();
+      await open(page);
+      const group = name => joining(page).getByRole('group', { name, exact: true });
+      await expect(joining(page).getByRole('radio', { name: /b\.png/ })).toBeChecked();
+      const preselected = async () => { for (const [name, value] of [['Date Taken', /1974/], ['Location', /^Vzorov$/], ['Description', /Dvor/], ['Series', /Výlet/]]) await expect(group(name).getByRole('radio', { name: value })).toBeChecked(); };
+      await preselected();
+      await choose(page, /a\.png/);
+      await preselected();
+      await choose(page, /b\.png/);
+      await group('Location').getByRole('radio', { name: /Dolný/ }).check();
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { a, b } = await stored(page);
+      expect(a).toBeUndefined();
+      expect(b).toMatchObject({ mergedIds: ['a'], dateOfPhoto: '1974', location: 'Dolný Vzorov', description: 'Dvor', series: trip, people: ['Anna'] });
+      expect(b.unconfirmed?.date).toBeUndefined();
+    });
+
+    test('leaves the name of a face as it was, unless another one is chosen', async ({ page }) => {
+      await start(page, { matches: {}, changes: faces => ({ a: { people: ['Anna'], faceTags: [tag('t1', 'Anna', middle(faces.a[1]))] }, b: { rescanOf: 'a', people: ['Eva'], faceTags: [tag('t2', 'Eva', middle(faces.b[1]))] } }) });
+      await open(page);
+      await expect(joining(page).getByRole('group', { name: 'Who is this?', exact: true }).getByRole('radio', { name: /Anna/ })).toBeChecked();
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const { b } = await stored(page);
+      expect(b.faceTags.map(({ name }) => name)).toEqual(['Anna']);
+      expect(b.people.sort()).toEqual(['Anna', 'Eva']);
+    });
+
+    /** Another job keeps the queue, as when its download stands still. */
+    const blocked = async page => {
+      await page.evaluate(async () => { const { runImageInference } = await import('/services/inferenceScheduler.ts'); void runImageInference(() => new Promise(resolve => { window.goOn = resolve; }), { priority: 100 }); });
+      await page.waitForFunction(() => Boolean(window.goOn));
+      await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+    };
+    const FAILED = 'could not be compared just now';
+
+    test('that waits for another job can be left, and joined after a while', async ({ page }) => {
+      test.slow();
+      await rescanned(page, { apart: false, address: '?page=photos&edit' });
+      await blocked(page);
+      const since = Date.now();
+      await startJoining(page);
+      await expect(joining(page)).toContainText('Comparing the two scans');
+      await expect(button(joining(page), 'Join photos')).toHaveAttribute('aria-disabled', 'true');
+      await button(joining(page), 'Back').click();
+      await button(dialog(page), 'Close').first().click();
+      await expect(dialog(page)).toHaveCount(0);
+      await page.getByRole('button', { name: /^Duplicates \(\d+\)$/ }).click();
+      await startJoining(page);
+      await expect(joining(page)).toContainText(FAILED, { timeout: 25000 });
+      expect(Date.now() - since).toBeLessThan(35000);
+      await expect(joining(page)).not.toContainText('could not be lined up');
+      await expect(joining(page)).toContainText('no place on the chosen scan: Anna');
+      await button(joining(page), 'Back').click();
+      await startJoining(page);
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      expect((await stored(page)).b).toMatchObject({ people: ['Anna'], faceTags: [], mergedIds: ['a'] });
+    });
+
+    test('that could not be compared in time is compared again, and its faces go along', async ({ page }) => {
+      test.slow();
+      const faces = await rescanned(page, { apart: false, address: '?page=photos&edit' });
+      await blocked(page);
+      await startJoining(page);
+      await expect(joining(page)).toContainText(FAILED, { timeout: 25000 });
+      await page.evaluate(() => window.goOn());
+      await button(joining(page), 'Compare again').click();
+      await expect(joining(page)).not.toContainText(FAILED);
+      await expect(joining(page)).toContainText('Two photos become one', { timeout: 15000 });
+      await expect(joining(page)).not.toContainText('Anna');
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      near((await stored(page)).b.faceTags[0], middle(faces.b[1]));
+    });
+
+    for (const [language, same, texts, again] of [['en', 'Same picture', FAILED, 'Compare again'], ['sk', 'Tá istá fotografia', 'sa teraz nepodarilo porovnať', 'Znova porovnať']]) test(`an error while comparing is told apart from two different pictures (${language})`, async ({ page }) => {
+      await rescanned(page, { language, address: '?page=photos&edit' });
+      await page.route('**/duplicates.worker*', route => route.abort());
+      await page.reload();
+      await page.getByRole('button', { name: /^(Duplicates|Duplikáty) \(\d+\)$/ }).click();
+      const window = page.locator('dialog[open]');
+      await button(window, same).click();
+      await expect(window).toContainText(texts, { timeout: 15000 });
+      await expect(button(window, again)).toBeVisible();
+      await page.unroute('**/duplicates.worker*');
+      await button(window, again).click();
+      await expect(window).toContainText(language === 'en' ? 'could not be lined up' : 'nepodarilo zarovnať', { timeout: 15000 });
+      await expect(button(window, again)).toHaveCount(0);
+    });
+
+    test('is a pair with the photo that the other one was joined into', async ({ page }) => {
+      await start(page, { prints: [['a', 'c'], ['b']], matches: { a: { c: 0.9 } }, changes: { b: { rescanOf: 'c' } } });
+      await button(dialog(page), 'Later').click();
+      await join(page);
+      await expect(dialog(page).getByRole('status').first()).toHaveText('1 of 1');
+      const { b, c } = await stored(page);
+      expect([b.rescanOf, c]).toEqual(['c', undefined]);
+      await expect(dialog(page)).toContainText('Added as a better scan');
+      await button(dialog(page), 'Same picture').click();
+      await expect(joining(page)).not.toContainText('Comparing', { timeout: 15000 });
+      await button(joining(page), 'Join photos').click();
+      await expect(dialog(page)).toContainText('No photos are waiting');
+      const photos = Object.values(await stored(page));
+      expect(photos).toHaveLength(1);
+      expect(photos[0]).not.toHaveProperty('rescanOf');
+    });
+  });
+
   test('old links and portraits lead to the kept photo', async ({ page }) => {
     const faces = await start(page, { changes: { b: { people: ['Anna'] } },
       tree: faces => ({ rootId: 'anna', people: [{ id: 'anna', name: 'Anna', avatarPhotoId: 'b', avatarCrop: { ...middle(faces.b[2]), zoom: 3 } }], families: [] }) });

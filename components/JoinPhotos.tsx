@@ -1,17 +1,18 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Language, Photo } from '../types';
+import type { LinedUp } from '../hooks/useLinedUp';
 import { useScan } from '../hooks/useScan';
 import { PhotoChangedElsewhere, PictureUnavailable } from '../services/storageService';
 import { duplicateTranslations } from '../utils/duplicateTranslations';
 import type { DuplicatePair } from '../utils/duplicatePairs';
-import { joinQuestions, preselected, type FaceConflict, type JoinChoices, type JoinField } from '../utils/joinPhotos';
+import { joinQuestions, oldPhoto, preselected, type FaceConflict, type JoinChoices, type JoinField } from '../utils/joinPhotos';
 import { formatPartialDate, markUnconfirmed } from '../utils/partialDates';
 import type { PeopleDirectory } from '../utils/personDirectory';
 import { flipMatch, holds } from '../utils/scanPlacement';
 import { translations } from '../utils/translations';
 import { FaceCutout } from './FaceCutout';
 
-interface JoinPhotosProps { pair: DuplicatePair; language: Language; directory: PeopleDirectory; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices) => Promise<void> }
+interface JoinPhotosProps { pair: DuplicatePair; linedUp: LinedUp; language: Language; directory: PeopleDirectory; onBack: () => void; onJoin: (keptId: string, choices: JoinChoices) => Promise<void> }
 
 /** Answers by photo, not by "kept": they stay right when the other scan is chosen. */
 interface Answers { fields: Partial<Record<JoinField, string>>; faces: Record<string, string> }
@@ -25,7 +26,7 @@ const quiet = 'min-h-[44px] rounded border border-edge bg-paper px-4 text-sm fon
 const strong = 'min-h-[44px] rounded bg-action px-4 text-sm font-semibold text-on-action hover:bg-action-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-45 sm:min-h-[36px]';
 
 /** The last step before two photos become one: which scan is shown, and what the two disagree about. */
-export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, match }, language, directory, onBack, onJoin }) => {
+export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, rescan }, linedUp: { match, failed: notCompared, again }, language, directory, onBack, onJoin }) => {
   const d = duplicateTranslations[language], t = translations[language];
   const group = useId(), start = useRef<HTMLDivElement>(null);
   const scans = [useScan(first), useScan(second)];
@@ -39,24 +40,25 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, m
     start.current?.closest('dialog')?.scrollTo(0, 0);
   }, []);
 
-  const measured = scans.every(({ size, failed }) => size || failed);
-  const larger = () => {
+  const measured = scans.every(({ size, failed }) => size || failed), comparing = match === undefined, ready = measured && !comparing;
+  const suggested = () => {
+    if (rescan && !second.needsRescan) return second; // it was added for this
     const pixels = scans.map(({ size }) => size ? size.width * size.height : 0);
     if (Boolean(first.needsRescan) !== Boolean(second.needsRescan)) return first.needsRescan ? second : first;
     return pixels[1] > pixels[0] ? second : first;
   };
   // Joining began, and only has to be finished: what is shown is decided.
   const begun = first.mergedIds?.includes(second.id) ? first : second.mergedIds?.includes(first.id) ? second : null;
-  const kept = begun ?? (chosenId === null ? larger() : chosenId === second.id ? second : first), removed = kept === first ? second : first;
-  const questions = useMemo(() => joinQuestions(kept, removed, kept === first ? match : flipMatch(match)), [kept, removed, match]);
+  const kept = begun ?? (chosenId === null ? suggested() : chosenId === second.id ? second : first), removed = kept === first ? second : first;
+  const questions = useMemo(() => joinQuestions(kept, removed, !match ? null : kept === first ? match : flipMatch(match)), [kept, removed, match]);
   const preset = useMemo(() => preselected(kept, removed, questions.fields), [kept, removed, questions]);
   const idOf = (side?: 'kept' | 'removed' | 'both') => side === 'both' ? BOTH : side === 'removed' ? removed.id : kept.id;
   const sideOf = (id: string) => id === kept.id ? 'kept' : 'removed';
   const fieldAnswer = (field: JoinField) => answers.fields[field] ?? idOf(preset[field]);
-  const faceAnswer = (face: FaceConflict) => answers.faces[faceKey(face)] ?? kept.id;
+  const faceAnswer = (face: FaceConflict) => answers.faces[faceKey(face)] ?? (oldPhoto(kept, removed) ?? kept).id;
 
   const join = async () => {
-    if (saving || !measured) return;
+    if (saving || !ready) return;
     // What was answered before a failure still counts, though it may not be asked any more.
     const before = sent.current?.keptId === kept.id ? sent.current.choices : null;
     const choices: JoinChoices = {
@@ -91,6 +93,7 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, m
               <input type="radio" name={`${group}-scan`} checked={photo === kept} disabled={Boolean(begun)} onChange={() => setChosenId(photo.id)} className={radio} />
               <span className="min-w-0 break-words">{letter(photo)} {photo.fileName}
                 <span className={`block tabular-nums ${failed ? 'text-oxblood' : 'text-ink-soft'}`}>{failed ? d.scanFailed : size ? `${size.width} × ${size.height}` : d.loading}</span>
+                {rescan && photo === second && <span className="block font-semibold">{d.betterScan}</span>}
                 {photo.needsRescan && <span className="block text-oxblood">{t.needsRescan}</span>}
               </span>
             </span>
@@ -129,7 +132,13 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, m
         </fieldset>;
       })}
 
-      {(names.length > 0 || questions.unplacedRejections > 0) && <div role="note" className="space-y-1 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">
+      {notCompared && <div role="note" className="space-y-2 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">
+        <p className="font-semibold">{d.notCompared}</p>
+        <p>{d.notComparedHelp}</p>
+        <button type="button" onClick={() => { start.current?.focus({ preventScroll: true }); again(); }} className={quiet}>{d.compareAgain}</button>
+      </div>}
+      {!comparing && (names.length > 0 || questions.unplacedRejections > 0) && <div role="note" className="space-y-1 border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">
+        {!match && !notCompared && <p className="font-semibold">{d.apart}.</p>}
         {names.length > 0 && <p>{d.joinLosesTags(names)}</p>}
         {questions.unplacedRejections > 0 && <p>{d.rejectionsLost(questions.unplacedRejections)}</p>}
       </div>}
@@ -137,9 +146,9 @@ export const JoinPhotos: React.FC<JoinPhotosProps> = ({ pair: { first, second, m
 
     <div className="sticky -bottom-5 -mx-5 !-mb-5 space-y-3 border-t border-hairline bg-paper px-5 py-3 sm:-bottom-6 sm:-mx-6 sm:!-mb-6 sm:px-6 sm:py-4">
       {failure && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-2 text-sm">{failure === 'elsewhere' ? d.joinElsewhere : failure === 'unavailable' ? d.joinUnavailable : d.joinFailed}</p>}
-      <p role="status" className="text-sm font-semibold">{saving ? d.joining : d.bothKept}</p>
+      <p role="status" className="text-sm font-semibold">{saving ? d.joining : comparing ? d.comparing : d.bothKept}</p>
       <div className="flex flex-wrap gap-2 sm:gap-3">
-        <button type="button" aria-disabled={saving || !measured || undefined} onClick={() => void join()} className={strong}>{failure === 'other' ? t.treeRetry : d.join}</button>
+        <button type="button" aria-disabled={saving || !ready || undefined} onClick={() => void join()} className={strong}>{failure === 'other' ? t.treeRetry : d.join}</button>
         <button type="button" aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={quiet}>{d.back}</button>
       </div>
     </div>

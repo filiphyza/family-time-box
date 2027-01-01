@@ -2,17 +2,23 @@
 //   npm run test:connector-remote
 // The endpoint runs in this process on a local port; Claude's side is played by the MCP SDK's
 // own OAuth client (dynamic registration, PKCE, token refresh), as claude.ai would do it.
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initializeApp, deleteApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import { FirestoreSource, type IdTokenProvider } from '../src/firestoreSource';
 import { createRemoteApp } from '../src/remote/app';
+import { AdminSource } from '../src/remote/adminSource';
 import { COLLECTIONS, LIFETIME } from '../src/remote/oauth';
+import { planEditSeries, planPutInSeries } from '../src/series';
 import { rawPhotos, tree } from './fixtures';
 
 // Runs under emulators:exec (npm run test:connector-remote); skipped in the plain unit run.
@@ -268,6 +274,98 @@ describe.skipIf(!emulated)('hosted connector (emulators)', () => {
       body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: firstRefresh, client_id: provider.info.client_id }) });
     expect(reuse.status).toBe(400);
     await client.close(); await reconnected.close();
+  });
+
+  it('writes file details field by field, and loses nothing when they change meanwhile', async () => {
+    const files = db.doc('photoFiles/p1'), { writer } = new AdminSource(db, MEMBER, 'editor'), scan = '7b.x`y-1', photo = (await db.doc('photos/p1').get()).data();
+    await files.delete();
+    await writer!.updatePhoto('p1', () => ({ [`fileDetails.${scan}.back`]: 'Ján Vzor', [`fileDetails.${scan}.path`]: undefined }));
+    expect((await files.get()).data()).toEqual({ scans: { [scan]: { back: 'Ján Vzor' } }, changedBy: MEMBER, changedVia: 'claude' });
+    // Transactions of the Admin SDK lock what they read, so the other change waits or this one is run again; neither is lost.
+    let other: Promise<unknown> | undefined;
+    await writer!.updatePhoto('p1', () => { other ??= files.update(new FieldPath('scans', scan, 'comment'), 'Vzorov'); return { [`fileDetails.${scan}.back`]: 'Eva Vzorová' }; });
+    await other;
+    expect((await files.get()).data()!.scans).toEqual({ [scan]: { back: 'Eva Vzorová', comment: 'Vzorov' } });
+    expect((await db.doc('photos/p1').get()).data()).toEqual(photo);
+    await files.delete();
+  });
+
+  it('makes, changes and dissolves a series', async () => {
+    const { client } = await authorizeAndConnect(), photo = async (id: string) => (await db.doc(`photos/${id}`).get()).data()!;
+    const before = await photo('p4'), backups = async () => (await db.collection('mcpBackups').get()).size;
+    const { series } = (await call(client, 'create_series', { name: 'Vzorov', photoIds: ['p3', 'p4'], coverPhotoId: 'p4' })).data;
+    expect(series).toMatchObject({ name: 'Vzorov', photos: 2 });
+    expect((await photo('p4')).series).toEqual({ id: series.id, name: 'Vzorov', cover: true });
+    expect((await call(client, 'list_series')).data.series).toMatchObject([{ id: series.id, coverPhotoId: 'p4' }]); // not from the cache
+    const count = await backups();
+    expect((await call(client, 'update_series', { series: series.id, addPhotoIds: ['p3'] })).data.results).toEqual([{ photoId: 'p3', done: true }]);
+    expect(await backups()).toBe(count);
+    await call(client, 'update_series', { series: 'Vzorov', name: 'Výlet', removePhotoIds: ['p3'] });
+    expect([(await photo('p3')).series, (await photo('p3')).notInSeries, (await photo('p4')).series.name]).toEqual([undefined, [series.id], 'Výlet']);
+    expect((await call(client, 'dissolve_series', { series: 'Výlet' })).data).toMatchObject({ saved: true, series: { photos: 0 } });
+    expect(await photo('p4')).toEqual({ ...before, changedBy: MEMBER, changedVia: 'claude' });
+    await client.close();
+  });
+
+  it('saves details, marks and notes of Claude\'s', async () => {
+    const { client } = await authorizeAndConnect(), record = async (path: string) => (await db.doc(path).get()).data();
+    const before = await record('photos/p4');
+    expect((await call(client, 'set_needs_rescan', { photoIds: ['p4', 'nope'], needsRescan: true })).data).toMatchObject({ saved: true, results: [{ done: true }, { done: false }] });
+    expect(await record('photos/p4')).toMatchObject({ needsRescan: true });
+    await call(client, 'set_needs_rescan', { photoIds: ['p4'], needsRescan: false });
+    expect(await record('photos/p4')).toEqual({ ...before, needsRescan: false, changedBy: MEMBER, changedVia: 'claude' });
+    expect((await call(client, 'update_file_details', { photoId: 'p4', back: 'Ján Vzor', path: 'Vzorov\\img4.tif' })).data.saved).toBe(true);
+    expect((await call(client, 'update_file_details', { photoId: 'p4', path: '' })).text).toContain('replace: true');
+    await call(client, 'update_file_details', { photoId: 'p4', path: '', replace: true });
+    expect((await record('photoFiles/p4'))!.scans).toEqual({ 'p4-legacy-v1': { back: 'Ján Vzor' } });
+    const { notes } = (await call(client, 'add_photo_notes', { photoId: 'p4', text: 'Dvor' })).data;
+    await db.doc('photos/p4').update({ mergedIds: ['old'] });
+    expect((await call(client, 'update_file_details', { photoId: 'old', originalScan: 'img7' })).data).toMatchObject({ saved: true, photoId: 'p4', joined: ['old was joined into p4'] });
+    expect((await call(client, 'update_file_details', { photoId: 'nope', originalScan: 'img7' })).text).toBe('No photo with id "nope".');
+    expect((await call(client, 'edit_photo_note', { photoId: 'p4', paragraph: notes, replacement: 'Záhrada' })).data.notes).toMatch(/^Poznámka \(Claude, \d+\. \d+\. \d{4}\):\nZáhrada$/);
+    const { data } = await call(client, 'suggest_photo_details', { photos: [{ photoId: 'p4', location: 'Vzorov' }, { photoId: 'p3', location: 'Vzorov' }] });
+    expect(data.results).toMatchObject([{ done: false }, { done: true, suggested: ['place'] }]);
+    await call(client, 'withdraw_suggestion', { photoId: 'p3', field: 'location' });
+    await Promise.all(['photoFiles/p4', 'photoNotes/p4'].map(path => db.doc(path).delete()));
+    await client.close();
+  });
+
+  it('the local connector writes them under the real rules, and notices a change of any record it read', async () => {
+    const home = process.env.FTB_MCP_HOME = await mkdtemp(path.join(os.tmpdir(), 'ftb-remote-'));
+    const token = await idTokenFor(MEMBER), real = fetch, scan = '7b.x`y\\-1', files = db.doc('photoFiles/p1');
+    let meanwhile: (() => Promise<unknown>) | undefined;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const change = init?.method && meanwhile;
+      if (change) { meanwhile = undefined; await change(); }
+      return real(url.replace('https://firestore.googleapis.com', `http://${process.env.FIRESTORE_EMULATOR_HOST}`), init);
+    });
+    const credentials = { firebaseConfig: { apiKey: 'demo', authDomain: '', projectId: 'demo-ftb', storageBucket: '', messagingSenderId: '', appId: '' }, refreshToken: '', email: MEMBER, referer: '', savedAt: '' };
+    const { writer } = new FirestoreSource(credentials, { email: MEMBER, token: async () => token } as IdTokenProvider);
+    try {
+      await files.delete();
+      await writer.updatePhoto('p1', () => ({ [`fileDetails.${scan}.path`]: undefined })); // creates the record
+      const stored = async () => (await db.doc('photos/p1').get()).data()!, series = { id: 's1', name: 'Vzorov' };
+      await writer.updatePhoto('p1', photo => planPutInSeries(photo, series, false));
+      expect((await stored()).series).toEqual(series);
+      await writer.updatePhoto('p1', photo => planEditSeries(photo, 's1', null));
+      expect(await stored()).not.toHaveProperty('series');
+      const before = (await db.doc('photos/p1').get()).data();
+      for (const [record, other] of [['photos/p1', { description: 'Vzorov' }], ['photoNotes/p1', { notes: 'Vzorov' }], ['photoFiles/p1', { scans: { other: { back: 'Vzorov' } } }], ['photoIndexes/p1', { updatedAt: 1 }]] as const) {
+        let plans = 0;
+        meanwhile = () => db.doc(record).set(other, { merge: true });
+        await writer.updatePhoto('p1', () => ({ [`fileDetails.${scan}.back`]: `Ján Vzor ${++plans}` }));
+        expect([record, plans]).toEqual([record, 2]);
+        expect((await db.doc(record).get()).data()).toMatchObject(other);
+      }
+      expect((await files.get()).data()).toEqual({ scans: { other: { back: 'Vzorov' }, [scan]: { back: 'Ján Vzor 2' } }, changedBy: MEMBER, changedVia: 'claude' });
+      expect((await db.doc('photos/p1').get()).data()).toEqual({ ...before, description: 'Vzorov' });
+    } finally {
+      vi.unstubAllGlobals();
+      delete process.env.FTB_MCP_HOME;
+      await rm(home, { recursive: true, force: true });
+      await Promise.all(['photoFiles/p1', 'photoNotes/p1', 'photoIndexes/p1'].map(record => db.doc(record).delete()));
+      await db.doc('photos/p1').set(JSON.parse(JSON.stringify(rawPhotos.find(({ id }) => id === 'p1'))));
+    }
   });
 
   it('someone made a relative keeps reading, but loses writing and the notes within a minute', async () => {

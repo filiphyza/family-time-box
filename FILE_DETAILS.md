@@ -7,13 +7,13 @@ The file of a scan says more than its date: a title, a comment, a place, names, 
 | Field | Where it comes from |
 |---|---|
 | File name | the name at upload |
-| Path on disk | typed by hand, or filled by the move below. A browser does not tell it |
-| Earlier scan number | the keyword "pôvodný sken: …" or "original scan: …", or typed |
-| Print size | the keyword "Formát: …" or "Print size: …", otherwise pixels and resolution from 150 dpi ("about 9 × 13 cm"), or typed |
+| Path on disk | typed by hand, given through the connector, or filled by the move below. A browser does not tell it |
+| Earlier scan number | the keyword "pôvodný sken: …" or "original scan: …", or typed, also through the connector |
+| Print size | the keyword "Formát: …" or "Print size: …", otherwise pixels and resolution from 150 dpi ("about 9 × 13 cm"), or typed, also through the connector |
 | Title, comment, subject, keywords, author | the Windows tags, XMP, IPTC and EXIF of the file |
 | Taken, camera, GPS position | EXIF, only when it names a camera maker: a scanner's date is not the photo's |
 | Title and comment added by Claude | the file's software tag says "metadata by Claude" |
-| Text on the back | typed, or filled by the move |
+| Text on the back | typed, given through the connector, or filled by the move |
 
 TIFF, JPEG, PNG and WebP are read (`utils/fileMetadata.ts`), a TIFF before it is converted. The file's own texts stay as they were. A text is kept up to 8,000 letters. Path, earlier scan number, print size and text on the back can be changed.
 
@@ -43,6 +43,15 @@ Texts that scanners and cameras write on their own are not used. A comment from 
 **Search** finds the texts of all scans of a photo for those who see them: file name, path, earlier scan number, print size, text on the back, title, comment, subject, keywords, author and camera. Not the time taken or the GPS position.
 
 **When the details cannot be read** (the access rules do not know them yet, or there is no connection and no copy), the photos load without them and the section says so. A photo uploaded then is saved without its details, and they are not read later.
+
+## Through the connector
+
+Claude reads and changes the same details ([mcp/README.md](mcp/README.md)); a relative's Claude gets none of them.
+
+- **`get_photo`** gives the details of each scan of a photo, and **`search_photos`** finds their texts.
+- **`update_file_details`** sets path, earlier scan number, print size and text on the back of the scan that is shown. It saves at once, so Claude uses it only when the user asked for it. The file's own texts cannot be changed.
+- **`upload_photos`** (local connector only) reads a file as the app does and keeps its path. The suggestions from the file are made by the upload itself.
+- File data does not go into the notes any more. Claude's notes are for conclusions and reasons (`add_photo_notes`, `edit_photo_note`).
 
 ## Downloads
 
@@ -152,8 +161,8 @@ In this order:
    ```
    After a change of the labels, `analyzeNewPhoto` and `analyzeArchive` have to be published before the app: they read the same keywords, and would not know the name in a file whose labels are new to them.
 3. **App.** Merging to `main` publishes it. Then the app has to be reloaded on every device, the phones and tablets of the editors as well as your own: a page from before does not take the details along when it turns or joins a scan, and leaves the text on the back behind when it deletes one. Rebuild a local connector with `npm run mcp:build`.
-4. **The move**, last: only the new app shows what leaves the notes. The connector does not see the lines that were moved before its own release, so the move is best made after that one. It adds about two entries per photo to the change history, one for the notes and one for the file details.
+4. **The move**, last: only the new app shows what leaves the notes. A connector before version 2.6.0 does not see the lines that were moved, so the move is best made after that one is published and installed. It adds about two entries per photo to the change history, one for the notes and one for the file details.
 
-The hosted connector is published only with the later connector release. Until then it can replace a suggestion from a file with its own, and name a face before the name in the file was used.
+The hosted connector is published on its own, after the app (`mcp/README.md`). One from before version 2.6.0 can replace a suggestion from a file with its own, and name a face before the name in the file was used.
 
 Tests: `file-metadata`, `file-details`, `file-upload-details`, `file-details-storage`, `file-details-section`, `file-details-move`, `scan-storage`, `download-details`, `write-metadata`, `download-name` and `rotate` in `tests/`, `firebase/rules.test.ts` for the roles and `functions/test/` for the history.

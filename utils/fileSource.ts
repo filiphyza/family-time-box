@@ -8,9 +8,10 @@ export const FROM_FILE = 'file'; // AiMetadataValue.suggestedBy, FaceTag.suggest
 export const MOST_LETTERS = 8_000;
 /** The name of the shown scan. It keeps it when another one is shown, so one scan is never taken for two. */
 export const shownScanId = ({ id, originalRevision }: Pick<Photo, 'id' | 'originalRevision'>) => !originalRevision || originalRevision === 'legacy-v1' ? `${id}-legacy-v1` : originalRevision;
-export const hasScan = (photo: Photo, scanId: string): boolean => shownScanId(photo) === scanId || Boolean(photo.otherScans?.some(({ id }) => id === scanId));
+type WithScans = Pick<Photo, 'id' | 'originalRevision' | 'otherScans' | 'fileDetails'>;
+export const hasScan = (photo: WithScans, scanId: string): boolean => shownScanId(photo) === scanId || Boolean(photo.otherScans?.some(({ id }) => id === scanId));
 /** What a photo is found by, from all its scans; without the times and numbers of a camera. */
-export const fileTexts = (photo: Photo): (string | undefined)[] => Object.entries(photo.fileDetails ?? {}).flatMap(([scanId, details]) => {
+export const fileTexts = (photo: WithScans): (string | undefined)[] => Object.entries(photo.fileDetails ?? {}).flatMap(([scanId, details]) => {
   if (!details || !hasScan(photo, scanId)) return [];
   const { fileName, path, originalScan, printSize, back, title, comment, subject, keywords = [], author, camera } = details;
   return [fileName, path, originalScan, printSize, back, title, comment, subject, ...keywords, author, camera?.make, camera?.model];

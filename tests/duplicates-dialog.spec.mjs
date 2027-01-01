@@ -20,7 +20,7 @@ const check = (version, id, matches) => ({ version, originalRevision: revision(i
 const versionOf = page => page.evaluate(async () => (await import('/utils/duplicateSearch.ts')).DUPLICATE_VERSION);
 
 /** Fills the archive in this browser with a and b, c and d: two prints that were scanned twice each. `changes`: details by photo id; `checked`: false leaves the comparing to the app. */
-const start = async (page, { address = '', changes = {}, faces = ['a'], checked = true, language = 'en', ids = ['a', 'b', 'c', 'd'] } = {}) => {
+const start = async (page, { address = '', changes = {}, faces = ['a'], checked = true, language = 'en', ids = ['a', 'b', 'c', 'd'], matches = { a: { b: 0.9 }, ...(ids.includes('c') ? { c: { d: 0.8 } } : {}) } } = {}) => {
   await page.goto('/');
   const photos = [];
   for (const [index, id] of ids.entries()) {
@@ -28,7 +28,7 @@ const start = async (page, { address = '', changes = {}, faces = ['a'], checked 
     photos.push({ id, fileName: `${id}.png`, originalUrl: painted.url, uploadDate: index + 1, description: `Photo ${id}`,
       ...(faces.includes(id) ? { faceRecognition: { modelId: 'test', faces: painted.faces } } : {}), ...changes[id] });
   }
-  await savePainted(page, photos, checked && { a: { b: 0.9 }, ...(ids.includes('c') ? { c: { d: 0.8 } } : {}) }, language);
+  await savePainted(page, photos, checked && matches, language);
   await page.goto(`/${address}`);
 };
 
@@ -68,6 +68,52 @@ test('separate shots is remembered for everybody', async ({ page }) => {
   await expect(section).toHaveCount(0);
   await page.goto('/');
   await expect(open(page)).toHaveText(/\(1\)/);
+});
+
+test.describe('a better scan', () => {
+  const badge = (page, text = 'Added as a better scan') => dialog(page).getByText(text, { exact: true });
+  // c and d are found by the check, a and b are different prints.
+  const rescanned = { ids: ['c', 'd', 'a', 'x', 'b'], changes: { b: { rescanOf: 'a' } }, matches: { c: { d: 0.9 } } };
+
+  test('stands first and is counted, also when the check found nothing', async ({ page }) => {
+    await start(page, rescanned);
+    await expect(open(page)).toHaveText(/\(2\)/);
+    await open(page).click();
+    await expect(position(page)).toHaveText('1 of 2');
+    for (const id of ['a', 'b']) await expect(dialog(page).getByRole('img', { name: `Photo ${id}`, exact: true })).toBeVisible();
+    await expect(badge(page)).toBeVisible();
+    // The pictures are enlarged together, though not at the same spot.
+    await dialog(page).getByRole('button', { name: 'Zoom in', exact: true }).click();
+    const wide = id => dialog(page).getByRole('img', { name: `Photo ${id}`, exact: true }).evaluate(image => image.getBoundingClientRect().width / image.offsetWidth);
+    for (const id of ['a', 'b']) await expect.poll(() => wide(id)).toBeGreaterThan(1.4);
+    await action(page, 'Later').click();
+    await expect(dialog(page).getByRole('img', { name: 'Photo c', exact: true })).toBeVisible();
+    await expect(badge(page)).toHaveCount(0);
+  });
+
+  test('separate shots ends the pair for good', async ({ page }) => {
+    await start(page, rescanned);
+    await open(page).click();
+    await action(page, 'Separate shots').click();
+    await expect(position(page)).toHaveText('1 of 1');
+    await expect(dialog(page).getByRole('img', { name: 'Photo c', exact: true })).toBeVisible();
+    await page.goto('/');
+    await expect(open(page)).toHaveText(/\(1\)/);
+  });
+
+  test('that the check found, too, is one pair before a more similar one', async ({ page }) => {
+    await start(page, { changes: { d: { rescanOf: 'c' } }, language: 'sk' });
+    await page.getByRole('button', { name: 'Duplikáty (2)', exact: true }).click();
+    const own = page.getByRole('dialog', { name: 'Je to tá istá fotografia?', exact: true });
+    await expect(own.getByRole('img', { name: 'Photo c', exact: true })).toBeVisible();
+    await expect(own.getByText('Pridané ako lepší sken', { exact: true })).toBeVisible();
+  });
+
+  test('that the check has not compared yet is lined up when it is shown', async ({ page }) => {
+    await start(page, { ids: ['a', 'b'], changes: { b: { rescanOf: 'a' } }, checked: false });
+    await open(page).click();
+    await expect(cutouts(page, 'B')).toHaveCount(4, { timeout: 15000 });
+  });
 });
 
 test('later goes on and keeps the pair', async ({ page }) => {
@@ -325,7 +371,7 @@ test.describe('in the cloud', () => {
   });
 
   test('a relative sees nothing of it, and the address opens the gallery', async ({ page }) => {
-    await openCloudApp(page, { role: 'relative', data: await paired(page) });
+    await openCloudApp(page, { role: 'relative', data: await paired(page, { changes: { three: { rescanOf: 'one' } } }) });
     await expect(open(page)).toHaveCount(0);
     await page.goto('/?page=photos&duplicates');
     await expect(tile(page, 'one')).toBeVisible();
@@ -363,6 +409,15 @@ test.describe('in the cloud', () => {
     await open(page).click();
     await expect(position(page)).toHaveText('1 of 1');
     await expect(dialog(page).getByRole('img', { name: 'Photo three', exact: true })).toBeVisible();
+  });
+
+  test('a better scan is there for an editor, once the search data is loaded', async ({ page }) => {
+    const { server } = await openCloudApp(page, { role: 'editor', data: await paired(page, { changes: { three: { rescanOf: 'one' } } }) });
+    await expect(open(page)).toHaveText(/\(3\)/);
+    server.deniedLists.push('photoIndexes');
+    await page.goto('/?page=photos&duplicates');
+    await expect(dialog(page).getByText('Added as a better scan', { exact: true })).toBeVisible(); // the others are not known then
+    await expect(position(page)).toHaveText('1 of 1');
   });
 
   test('comparing again takes back one decision and keeps what others added meanwhile', async ({ page }) => {

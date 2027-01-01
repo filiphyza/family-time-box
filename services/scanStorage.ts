@@ -1,6 +1,6 @@
 import type { FileDetails, Photo, QuarterTurns, ScanMatch, ScanRef } from '../types';
 import { hasScan, shownScanId } from '../utils/fileSource';
-import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, type JoinChoices } from '../utils/joinPhotos';
+import { filled, hasText, joinPhotos as joined, joinTwoTexts, missesDetails, movedToScan, plain, withoutJoin, withoutOwnRescan, type JoinChoices } from '../utils/joinPhotos';
 import { copyAllDetails, copyToSeparate, isAbout, isBaseFrom, isCopied, keepPrint, moveDetails, renameDetails, startRename, startSeparate, withoutEntries } from '../utils/movedDetails';
 import { applyPhotoChanges, photoChanges, sameValue } from '../utils/photoChanges';
 import { applyStoredChanges, indexesOf, withoutIndexes } from '../utils/photoIndexes';
@@ -178,9 +178,9 @@ const tidyDetails = async (work: () => Promise<StoredDetails | undefined>): Prom
 // --- Joining
 
 /** The other photo was changed after its details were joined. So the join is not finished but made anew, with what is new. */
-const joinAnew = async (open: OpenArchive, kept: Photo, removedId: string): Promise<never> => {
+const joinAnew = async (open: OpenArchive, kept: Photo, removed: Photo): Promise<never> => {
   const stored = await readStored(open.adapter, kept.id), latest = await loadLatest(open, kept);
-  if (stored && latest) await saveChange(open, { latest, stored }, now => ({ ...now, mergedIds: (now.mergedIds || []).filter(id => id !== removedId) }));
+  if (stored && latest) await saveChange(open, { latest, stored }, now => withoutJoin(now, removed, kept));
   throw new PhotoChangedElsewhere();
 };
 
@@ -189,6 +189,15 @@ const joinDetails = (adapter: StorageAdapter, keptId: string, otherId: string, n
   const [kept, other] = [photos.get(keptId), photos.get(otherId)];
   return kept && other ? copyAllDetails(kept, other, names) : [kept];
 });
+
+/** Takes the mark "a better scan of the other photo" from the joined one. If that fails it says nothing any more, as a photo is no pair with itself. */
+const endRescan = async (open: OpenArchive, kept: Photo): Promise<void> => {
+  if (withoutOwnRescan(kept) === kept) return;
+  try {
+    const stored = await readStored(open.adapter, kept.id), latest = await loadLatest(open, kept);
+    if (stored && latest) await saveChange(open, { latest, stored }, now => withoutOwnRescan(now));
+  } catch (error) { console.warn('A joined photo is still marked as a better scan of the other one.', error); }
+};
 
 /** `known`: of both photos. */
 export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, known: (Photo | undefined)[], match: ScanMatch | null, choices: JoinChoices, onKept: () => Promise<void>): Promise<Photo> => {
@@ -205,7 +214,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, kn
     const takes = await takesDetails(adapter, removed.id);
     // Notes that are a record of their own may just not be joined yet, which is made up for below.
     const addsNotes = adapter.notesApart && choices.fields.notes !== 'kept' && choices.fields.notes !== 'removed';
-    if (again && missesDetails(addsNotes ? { ...latest, notes: joinTwoTexts(latest.notes, other.notes) } : latest, other, match)) return joinAnew(open, kept, removed.id);
+    if (again && missesDetails(addsNotes ? { ...latest, notes: joinTwoTexts(latest.notes, other.notes) } : latest, other, match)) return joinAnew(open, kept, removed);
 
     const scans: ScanRef[] = [], failed = new Set<string>(), copied: { own: ScanRef; theirs: ScanRef }[] = [];
     /** Its own name, or another one where that is taken by a picture that has to stay. */
@@ -259,7 +268,7 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, kn
     const { adapter, forget, photos, remember } = open, other = await loadLatest(open, removed), present = () => photos().find(({ id }) => id === kept.id) ?? photo;
     let readsFiles = false;
     if (other) {
-      if (!samePhoto(other, removed)) return joinAnew(open, photo, removed.id);
+      if (!samePhoto(other, removed)) return joinAnew(open, kept, removed);
       const stored = await readStored(adapter, kept.id);
       if (!stored?.mergedIds?.includes(removed.id)) throw new PhotoChangedElsewhere();
       const names = new Map<string, string>();
@@ -281,12 +290,13 @@ export const joinPhotos = async (turn: ScanTurn, kept: Photo, removed: Photo, kn
         if (now && readsFiles && !isCopied(keptNow, now, names)) throw new PhotoChangedElsewhere();
       };
       try { await adapter.deletePhoto(removed.id, { otherId: kept.id, readsFiles, check }); }
-      catch (error) { if (changed) return joinAnew(open, photo, removed.id); throw error; }
+      catch (error) { if (changed) return joinAnew(open, kept, removed); throw error; }
     }
     forget(removed.id);
     // Only now, as another try would need to know what was copied.
     const tidied = await tidyDetails(async () => (other ? readsFiles : await takesDetails(adapter, kept.id)) ? changeDetailsOf(adapter, kept.id, item => withoutEntries(item, isBaseFrom(removed.id))) : undefined);
     if (tidied) remember(withStored(present(), tidied));
+    await endRescan(open, present());
     return present();
   });
 };
@@ -430,7 +440,7 @@ export const separateScan = (turn: ScanTurn, photo: Photo, known: Photo | undefi
     const pages = await withPageAddresses(adapter, copy);
     let fileDetails: Photo['fileDetails'];
     if (takes) await changeDetailsOf(adapter, photo.id, item => { const [from, own] = startSeparate(item, scanId, newId); fileDetails = own; return from; });
-    const { otherScans: _scans, mergedIds: _merged, fileDetails: _files, series, ...details } = withoutScan(withoutIndexes(shown.latest) as Photo);
+    const { otherScans: _scans, mergedIds: _merged, rescanOf: _rescan, fileDetails: _files, series, ...details } = withoutScan(withoutIndexes(shown.latest) as Photo);
     const made: Photo = {
       ...details, ...movedToScan(details as Photo, match), id: newId, ...copy, originalRevision: scan.id, fileName: scan.fileName,
       // One photo stands for a series.

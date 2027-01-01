@@ -1,16 +1,19 @@
 import type { Firestore } from 'firebase/firestore';
-import { collection, deleteDoc, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, updateDoc, writeBatch, type Transaction, type WriteBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getDocFromCache, getDocFromServer, getDocs, runTransaction, writeBatch, type Transaction, type WriteBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes, type FirebaseStorage } from 'firebase/storage';
 import type { ArchiveDocument, Correspondent, DocumentPage } from '../types';
 import { applyDocumentEdit, canRepeat, changedFields, DOCUMENT_LISTS, documentEdit, type DocumentEdit, type ListEdit } from '../utils/documentChanges';
 import { sameValue } from '../utils/photoChanges';
+import { loadOnDemand } from '../utils/lazyLoad';
 import { DOCUMENT_NOTES, withNotes } from '../utils/privateNotes';
 import { signedInUser } from './firebaseApp';
-import { deleteSigned, signature, unsigned } from './members';
+import { signature, unsigned } from './members';
 import { ArchiveFile, DOCUMENT_IMAGE, hasImage, writeFile } from './archiveFolder';
 
 /** A record before and after a change, both as the archive had them at that moment. */
 interface Written { before: ArchiveDocument; after: ArchiveDocument }
+
+type RecordChange = (stored: ArchiveDocument | undefined, ...beside: (ArchiveDocument | undefined)[]) => ArchiveDocument | null;
 
 /** No answer from the server. Nothing waits anywhere: whoever has the edit keeps it and tries again. */
 export class NotSentError<Stored = ArchiveDocument> extends Error {
@@ -24,6 +27,12 @@ export class EditRefusedError<Stored = ArchiveDocument> extends Error {
   constructor(readonly stored?: Stored, cause?: unknown) { super('The archive refused the change.', { cause }); }
 }
 
+/** Why a page stays where it is, or where it is now; the texts are in utils/movePageTranslations.ts. */
+export class PageNotMoved extends Error {
+  constructor(readonly reason: 'unchanged' | 'twice' | 'unknown' | 'gone' | 'target' | 'last' | 'only' | 'differs' | 'unsaved', cause?: unknown) { super(`The page stays: ${reason}`, { cause }); }
+}
+const loadPageTools = loadOnDemand(() => import('./movePage'));
+
 /**
  * Where documents are kept. Unlike photos, page images are stored on their own and a record holds
  * only references to them, so changing a caption never rewrites the scans.
@@ -35,6 +44,10 @@ export interface DocumentBackend {
   /** An address the browser can show for a stored image. */
   imageUrl(reference: string): Promise<string>;
   putImage(documentId: string, name: string, image: Blob): Promise<string>;
+  /** The stored image itself; fails when it cannot be read. */
+  readImage(reference: string): Promise<Blob>;
+  /** Copies the images of a stored page into the files of another document. The copy keeps the page's id. */
+  copyPage(page: DocumentPage, to: string): Promise<DocumentPage>;
   createRecord(record: ArchiveDocument): Promise<void>;
   /**
    * Makes the edit in the record as it is stored now; fails when the document is no longer in the archive.
@@ -45,9 +58,10 @@ export interface DocumentBackend {
   /**
    * Changes the record as it is stored now, whatever this page knows. `change` gets undefined for a missing
    * record, and may throw to leave everything as it is. Nothing is written when the record cannot be read.
+   * `beside`: other documents that `change` gets as they are at the same moment. The record is deleted when it returns
+   * null, with its notes in the same step; in the cloud it has to be marked before (see `deletion`), which marks both.
    */
-  changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument): Promise<Written>;
-  deleteRecord(id: string): Promise<void>;
+  changeRecord(id: string, change: RecordChange, beside?: string[]): Promise<Written>;
   /** Images no record points to any more. */
   deleteImages(documentId: string, references: string[] | 'all'): Promise<void>;
 }
@@ -58,9 +72,11 @@ export class DocumentsNotHereError extends Error {
 }
 
 const MISSING = 'This document is no longer in the archive.';
-const IMAGE_FIELDS = ['originalUrl', 'restoredUrl', 'thumbnailUrl'] as const;
-const pageImages = (page: DocumentPage) => IMAGE_FIELDS.map(field => page[field]).filter((value): value is string => Boolean(value));
+export const IMAGE_FIELDS = ['originalUrl', 'restoredUrl', 'thumbnailUrl'] as const;
+export const pageImages = (page: DocumentPage) => IMAGE_FIELDS.map(field => page[field]).filter((value): value is string => Boolean(value));
 const extensionOf = (type: string) => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[type] || 'png';
+/** Errors of the server have one: what was sent may have arrived. */
+export const isCode = (error: unknown) => typeof (error as { code?: unknown }).code === 'string';
 /** Images of removed pages and replaced restorations: only what the record had and has no more, not what this page thinks. */
 const droppedImages = ({ before, after }: Written) => {
   const kept = new Set((after.pages || []).flatMap(pageImages));
@@ -83,7 +99,7 @@ export class DocumentStore {
   private saved = new Map<string, { document: ArchiveDocument; record: ArchiveDocument }>();
   private references = new Map<string, string>(); // browser address to stored reference
 
-  constructor(private backend: DocumentBackend) {}
+  constructor(readonly backend: DocumentBackend) {}
 
   current(): ArchiveDocument[] { return [...this.saved.values()].map(entry => entry.document); }
 
@@ -203,13 +219,23 @@ export class DocumentStore {
       });
     } catch (error) {
       // Only when nothing can point to them: a commit that was sent may have gone through.
-      if (staged.length && !again && typeof (error as { code?: unknown }).code !== 'string') await this.cleanUp(id, staged);
+      if (staged.length && !again && !isCode(error)) await this.cleanUp(id, staged);
       throw error;
     }
     const known = this.saved.get(id);
     if (known) this.saved.set(id, { document: change(known.document, images), record: change(known.record, references) });
     await this.cleanUp(id, droppedImages({ before: before!, after: written.after }));
   }
+
+  /** The document as `record` has it, with the addresses that the page uses already. The notes are not in every record. */
+  async take(record: ArchiveDocument): Promise<ArchiveDocument> {
+    const known = this.saved.get(record.id)?.document, next = { ...record, notes: known?.notes ?? '' };
+    const document = { ...next, pages: await this.openPages(record.pages || [], new Map((known?.pages || []).flatMap(pageImages).map(url => [this.references.get(url)!, url]))) };
+    this.saved.set(record.id, { document, record: next });
+    return document;
+  }
+  known(id: string): ArchiveDocument | undefined { return this.saved.get(id)?.record; }
+  forget(id: string): void { this.saved.delete(id); }
 
   /** Every stored record, whatever this device has read before. */
   records(): Promise<ArchiveDocument[]> { return this.backend.loadRecords(); }
@@ -228,12 +254,6 @@ export class DocumentStore {
   /** The records have this change of the people already; the copies kept here follow. */
   relinked(relink: (document: ArchiveDocument) => ArchiveDocument): void {
     for (const [id, { document, record }] of this.saved) this.saved.set(id, { document: relink(document), record: relink(record) });
-  }
-
-  async delete(id: string): Promise<void> {
-    await this.backend.deleteRecord(id);
-    this.saved.delete(id);
-    await this.cleanUp(id, 'all');
   }
 
   private async cleanUp(id: string, references: string[] | 'all') {
@@ -280,11 +300,13 @@ export class BrowserDocumentBackend implements DocumentBackend {
   }
 
   loadRecords() { return this.run<ArchiveDocument[]>('documents', 'readonly', store => store.getAll()); }
-  async imageUrl(reference: string) {
+  async imageUrl(reference: string) { return URL.createObjectURL(await this.readImage(reference)); }
+  async readImage(reference: string) {
     const image = await this.run<Blob | undefined>('images', 'readonly', store => store.get(reference));
     if (!image) throw new Error('Image not found.');
-    return URL.createObjectURL(image);
+    return image;
   }
+  async copyPage(page: DocumentPage, to: string) { return (await loadPageTools()).copyImages(this, page, to); }
   async putImage(documentId: string, name: string, image: Blob) {
     const reference = `${documentId}/${name}`;
     await this.run('images', 'readwrite', store => store.put(image, reference));
@@ -292,19 +314,18 @@ export class BrowserDocumentBackend implements DocumentBackend {
   }
   async createRecord(record: ArchiveDocument) { await this.run('documents', 'readwrite', store => store.add(record)); }
   editRecord(id: string, edit: DocumentEdit) { return this.changeRecord(id, editing(edit)); }
-  async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument) {
+  async changeRecord(id: string, change: RecordChange, beside: string[] = []) {
     let result: Written;
     // Reads and writes in one transaction, so nothing another tab saves can come in between.
     await this.run('documents', 'readwrite', (store, fail) => {
-      const request = store.get(id);
+      const others = beside.map(other => store.get(other)), request = store.get(id); // answered in this order
       request.onsuccess = () => {
-        try { result = { before: request.result, after: change(request.result) }; store.put(result.after); }
+        try { result = { before: request.result, after: change(request.result, ...others.map(({ result }) => result))! }; if (result.after) store.put(result.after); else store.delete(id); }
         catch (error) { fail(error as Error); }
       };
     });
     return result!;
   }
-  async deleteRecord(id: string) { await this.run('documents', 'readwrite', store => store.delete(id)); }
   async deleteImages(documentId: string, references: string[] | 'all') {
     await this.run('images', 'readwrite', store => {
       if (references === 'all') store.delete(IDBKeyRange.bound(`${documentId}/`, `${documentId}/\uffff`));
@@ -324,9 +345,9 @@ export class FolderDocumentBackend implements DocumentBackend {
 
   loadRecords(): Promise<ArchiveDocument[]> { return this.file.list(); }
   replaceLostRecords() { return this.file.replaceLostList(); }
-  async imageUrl(reference: string) {
-    return URL.createObjectURL(await (await this.folders().images.getFileHandle(reference.split('/').pop()!)).getFile());
-  }
+  async imageUrl(reference: string) { return URL.createObjectURL(await this.readImage(reference)); }
+  async readImage(reference: string): Promise<Blob> { return (await this.folders().images.getFileHandle(reference.split('/').pop()!)).getFile(); }
+  async copyPage(page: DocumentPage, to: string) { return (await loadPageTools()).copyImages(this, page, to); }
   async putImage(documentId: string, name: string, image: Blob) {
     await this.file.list(true);
     const filename = `document_${documentId}_${name}.${extensionOf(image.type)}`;
@@ -335,14 +356,13 @@ export class FolderDocumentBackend implements DocumentBackend {
   }
   async createRecord(record: ArchiveDocument) { await this.file.write([record, ...await this.loadRecords()]); }
   editRecord(id: string, edit: DocumentEdit) { return this.changeRecord(id, editing(edit)); }
-  async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument) {
+  async changeRecord(id: string, change: RecordChange, beside: string[] = []) {
     const records = await this.loadRecords();
     const before = records.find(record => record.id === id);
-    const after = change(before);
-    await this.file.write(records.map(record => record.id === id ? after : record));
+    const after = change(before, ...beside.map(other => records.find(record => record.id === other)))!;
+    await this.file.write(records.flatMap(record => record.id === id ? after ?? [] : record));
     return { before: before!, after };
   }
-  async deleteRecord(id: string) { await this.file.write((await this.loadRecords()).filter(record => record.id !== id)); }
   async deleteImages() { /* Files in the family's own folder are kept, as with photos. */ }
 }
 
@@ -386,6 +406,12 @@ export class CloudDocumentBackend implements DocumentBackend {
     return docs.map(snapshot => withNotes({ notes: '', ...unsigned(snapshot.data()) } as ArchiveDocument, byId.get(snapshot.id)));
   }
   async imageUrl(reference: string) { return reference; }
+  async readImage(reference: string) {
+    const response = await fetch(reference, { cache: 'no-store' }); // what the server has, not this device
+    if (!response.ok) throw new Error(`Image not found (${response.status}).`);
+    return response.blob();
+  }
+  async copyPage(page: DocumentPage, to: string) { return (await loadPageTools()).copyImages(this, page, to); }
   async putImage(documentId: string, name: string, image: Blob) {
     const file = ref(this.storage, `documents/${documentId}/${name}`);
     await uploadBytes(file, image, { contentType: image.type });
@@ -431,31 +457,28 @@ export class CloudDocumentBackend implements DocumentBackend {
       // The first try did not arrive, or someone undid it since. Nobody can tell, so it is made again only where that does no harm.
       if (again && writes && !canRepeat(edit, again, stored!)) throw new EditRefusedError(stored);
       return after;
-    }, 1),
+    }, undefined, 1),
     // A new document may itself still wait in Firestore's queue.
     async error => (error as Error).message === MISSING && await getDocFromCache(doc(this.db, 'documents', id)).then(({ metadata }) => metadata.hasPendingWrites, () => false));
   }
 
   // A transaction reads from the server and is written only if the record is still the same. Offline it fails; nothing is queued.
-  async changeRecord(id: string, change: (stored: ArchiveDocument | undefined) => ArchiveDocument, maxAttempts = 5) {
-    const reference = doc(this.db, 'documents', id);
+  async changeRecord(id: string, change: RecordChange, beside: string[] = [], maxAttempts = 5) {
+    const reference = doc(this.db, 'documents', id), notes = doc(this.db, DOCUMENT_NOTES, id);
     const written = await runTransaction(this.db, async transaction => {
-      const before = unsigned((await transaction.get(reference)).data()) as ArchiveDocument;
-      const after = change(before);
-      const changes = changedFields(before, after);
-      if (Object.keys(changes).length) this.change(transaction, id, changes);
+      const [before, ...others] = await Promise.all([id, ...beside].map(async other => unsigned((await transaction.get(doc(this.db, 'documents', other))).data()) as ArchiveDocument));
+      const after = change(before, ...others)!, changes = after && changedFields(before, after);
+      if (!after) { if (before) transaction.delete(reference).delete(notes); }
+      else if (Object.keys(changes).length) {
+        const marked = 'deletingBy' in changes && (await transaction.get(notes)).exists();
+        this.change(transaction, id, changes);
+        if (marked) transaction.update(notes, this.fields({ deletingBy: changes.deletingBy }));
+      }
       return { before, after };
     }, { maxAttempts });
     // Unlike other writes, a transaction leaves the offline copy as it was.
     void getDocFromServer(reference).catch(() => {});
     return written;
-  }
-  async deleteRecord(id: string) {
-    const record = doc(this.db, 'documents', id);
-    await deleteSigned(fields => updateDoc(record, fields), () => deleteDoc(record));
-    const notes = doc(this.db, DOCUMENT_NOTES, id);
-    try { await deleteSigned(fields => updateDoc(notes, fields), () => deleteDoc(notes)); }
-    catch (error) { console.warn('Could not remove the notes of a deleted document.', error); }
   }
   async deleteImages(documentId: string, references: string[] | 'all') {
     const files = references === 'all' ? (await listAll(ref(this.storage, `documents/${documentId}`))).items : [...new Set(references)].map(url => ref(this.storage, url));

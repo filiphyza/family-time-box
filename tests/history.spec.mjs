@@ -58,6 +58,14 @@ test('photos called separate shots are named, not numbered', async ({ page }) =>
   await expect(items(page).nth(0)).not.toContainText('gone');
 });
 
+test('the photo that another one is a better scan of is named, also after the two were joined', async ({ page }) => {
+  const history = { h1: entry(1, { changes: [change('rescanOf', undefined, 'two')] }), h2: entry(2, { changes: [change('rescanOf', 'old', undefined)] }) };
+  await openCloudApp(page, { data: data(history, { photos: { one: photo('one', { description: 'Garden', mergedIds: ['old'] }), two: photo('two', { description: 'Orchard' }) } }) });
+  await openAll(page);
+  await expect(items(page).nth(1)).toContainText('Better scan of: nothing → Orchard');
+  await expect(items(page).nth(0)).toContainText('Better scan of: Garden → nothing');
+});
+
 test('the scans of a photo are named by their files', async ({ page }) => {
   const scan = (id, fileName) => ({ id, fileName, width: 80, height: 60, originalUrl: `https://example.invalid/${id}` });
   const history = { h1: entry(1, { changes: [change('mergedIds', undefined, ['joined-id']), change('otherScans', undefined, [scan('s1', 'print.tif'), scan('s2', 'better.tif')])] }) };
