@@ -69,6 +69,45 @@ test.describe('what a confirmed suggestion changes', () => {
     expect(after.people[1]).toMatchObject({ name: 'Karol Novák', firstName: 'Karol', lastName: 'Novák' });
   });
 
+  test('an unsure one keeps the doubt, unless the editor says that it is certain', async ({ page }) => {
+    const before = photo('one', { dateOfPhoto: '1950' }), paper = letter('letter', { date: '1940' });
+    const [unsure, certain, letterUnsure, letterCertain] = await run(page, (m, [photo, letter, date, place]) => [
+      m.applyToPhoto(photo, date), m.applyToPhoto(photo, date, { certain: true }), m.applyToDocument(letter, place), m.applyToDocument(letter, place, true)],
+    [before, paper, suggestion('s', { unsure: true }), suggestion('s', { kind: 'document', targetId: 'letter', field: 'location', value: 'Nitra', unsure: true })]);
+    expect(unsure).toMatchObject({ dateOfPhoto: '1951', unconfirmed: { date: true } });
+    expect(certain.dateOfPhoto).toBe('1951');
+    expect(certain.unconfirmed?.date ?? false).toBe(false);
+    expect(letterUnsure).toMatchObject({ location: 'Nitra', unconfirmed: { location: true } });
+    expect(letterCertain).toEqual({ ...paper, location: 'Nitra' });
+  });
+
+  test('an unsure person is marked, but not one whom the family named already, and a namesake is someone else', async ({ page }) => {
+    const people = [{ id: 'a1', name: 'Anna' }, { id: 'a2', name: 'Anna' }, { id: 'eva', name: 'Eva' }];
+    const who = (value, personId) => suggestion('s', { field: 'person', value, personId, unsure: true });
+    const marks = await run(page, (m, [photo, people, list]) => { const index = m.indexPeople(people); return list.map(item => m.applyToPhoto(photo, item, { index }).unconfirmed?.people ?? []); },
+      [photo('one', { people: ['Anna', 'Eva'], personIds: ['a1'] }), people, [who('Ján'), who('Eva', 'eva'), who('Anna', 'a1'), who('Anna', 'a2')]]);
+    expect(marks).toEqual([[{ name: 'Ján' }], [], [], [{ name: 'Anna', personId: 'a2' }]]);
+    const settled = await run(page, (m, [photo, item]) => m.applyToPhoto(photo, item, { certain: true }),
+      [photo('one', { people: ['Ján'], unconfirmed: { people: [{ name: 'Ján' }] } }), who('Ján')]);
+    expect(settled.unconfirmed.people).toEqual([]);
+    const suggestedOnly = photo('one', { people: ['Ján'], faceTags: [{ id: 'f', name: 'Ján', x: 1, y: 1, aiSuggested: true, aiAddedPerson: true }] });
+    expect((await run(page, (m, [photo, item]) => m.applyToPhoto(photo, item), [suggestedOnly, who('Ján')])).unconfirmed.people).toEqual([{ name: 'Ján' }]);
+  });
+
+  test('an unsure one does not put doubt on the same value that the family entered', async ({ page }) => {
+    const entered = photo('one', { dateOfPhoto: '1951' }), paper = letter('letter', { date: '1951' });
+    expect(await run(page, (m, [photo, letter, date]) => [m.applyToPhoto(photo, date) === photo, m.applyToDocument(letter, date) === letter], [entered, paper, suggestion('s', { unsure: true })])).toEqual([true, true]);
+  });
+
+  test('a date entered over a suggestion that was not seen gets neither the suggestion nor its mark', async ({ page }) => {
+    const before = photo('one', { dateOfPhoto: '' });
+    const latest = { ...before, dateOfPhoto: '1975', aiMetadata: { dateOfPhoto: { value: '1975', sourcePhotoIds: [] } }, unconfirmed: { date: true, location: true } };
+    await page.goto('/');
+    const after = await page.evaluate(async args => (await import('/utils/photoChanges.ts')).rebasePhoto(...args), [latest, before, { ...before, dateOfPhoto: '1960' }]);
+    expect(after).toMatchObject({ dateOfPhoto: '1960', aiMetadata: {} });
+    expect(after.unconfirmed).toEqual({ location: true });
+  });
+
   test('a message changes nothing', async ({ page }) => {
     const same = await run(page, (m, [photo, letter, tree, other]) => [m.applyToPhoto(photo, other) === photo, m.applyToDocument(letter, other) === letter, m.applyToPerson(tree, other) === tree],
       [photo('one'), letter('letter'), TREE, suggestion('s', { field: 'other', value: 'Upside down' })]);
@@ -80,6 +119,8 @@ test.describe('what a confirmed suggestion changes', () => {
     const bad = [null, 'x', {}, { ...good, kind: 'member' }, { ...good, field: 'birthDate' }, { ...good, value: '' }, { ...good, value: 'spring' }, { ...good, status: 'x' }, { ...good, by: 1 }, { ...good, targetId: '' }];
     const [parsed, ...refused] = await run(page, (m, list) => list.map(m.parseFamilySuggestion), [good, ...bad]);
     expect(parsed).toEqual(good);
+    const marked = [{ ...good, unsure: true }, { ...good, unsure: 'yes' }, { ...good, field: 'description', unsure: true }];
+    expect(await run(page, (m, list) => list.map(item => m.parseFamilySuggestion(item).unsure), marked)).toEqual([true, undefined, undefined]);
     expect(refused).toEqual(bad.map(() => null));
   });
 });
@@ -120,6 +161,26 @@ test.describe('a relative', () => {
     await expect(sent.filter({ hasText: '1951' })).toContainText('Used');
     await expect(sent.filter({ hasText: 'Nitra' })).toContainText('Not used');
     await expect(form(page).getByRole('button', { name: /^Take back/ })).toHaveCount(0);
+  });
+
+  test('can say that they are not sure, where that makes sense', async ({ page }) => {
+    const { records } = await openCloudApp(page, { ...RELATIVE });
+    await openPhoto(page);
+    await suggest(page);
+    const unsure = form(page).getByRole('checkbox', { name: 'I’m not sure', exact: true });
+    await form(page).getByRole('radio', { name: 'Description', exact: true }).check();
+    await expect(unsure).toHaveCount(0);
+    await form(page).getByRole('radio', { name: 'Who is on it', exact: true }).check();
+    await expect(unsure).toBeVisible();
+    await form(page).getByRole('radio', { name: 'Date', exact: true }).check();
+    await form(page).getByRole('spinbutton', { name: 'It should be year' }).fill('1951');
+    await unsure.check();
+    await form(page).getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(form(page).getByRole('status')).toContainText('Sent.');
+    expect(list(records)).toEqual([expect.objectContaining({ field: 'date', value: '1951', unsure: true })]);
+    await expect(form(page).getByRole('list', { name: 'Your suggestions' })).toContainText('1951 (?)');
+    await form(page).getByRole('radio', { name: 'Place', exact: true }).check();
+    await expect(unsure).not.toBeChecked();
   });
 
   test('names someone on the photo', async ({ page }) => {
@@ -203,6 +264,18 @@ test.describe('an editor', () => {
     await expect.poll(() => records.suggestions.s).toMatchObject({ status: 'confirmed', decidedBy: addressOf('anna'), decidedAt: expect.any(Number) });
     expect(records.photos.one.dateOfPhoto).toBe('1951');
     await expect(row(page, '1951')).toHaveCount(0);
+  });
+
+  for (const [name, button, mark, old] of [['keeps the doubt of a relative, and is not asked about it at once', /^Confirm as unsure/, true], ['is not asked either when the old date was in doubt', /^Confirm as unsure/, true, true], ['knows better than an unsure relative', /^It’s certain/, false]]) test(name, async ({ page }) => {
+    const { records } = await openCloudApp(page, { ...EDITOR, data: { ...suggested(suggestion('s', { unsure: true })), ...(old ? { photos: { one: photo('one', { description: 'Garden', dateOfPhoto: '1950', unconfirmed: { date: true } }) } } : {}) } });
+    await review(page);
+    await expect(row(page, '1951').getByRole('button')).toHaveCount(3);
+    await expect(row(page, '1951').getByRole('note', { name: 'Unconfirmed' })).toBeVisible();
+    await row(page, '1951').getByRole('button', { name: button }).click();
+    await expect.poll(() => records.suggestions.s.status).toBe('confirmed');
+    expect(records.photos.one.dateOfPhoto).toBe('1951');
+    expect(records.photos.one.unconfirmed?.date ?? false).toBe(mark);
+    await expect(page.getByRole('region', { name: 'Review', exact: true }).getByRole('button', { name: /^Confirm/ })).toHaveCount(0);
   });
 
   test('dismisses one without changing the photo; the address stands for a person who is gone', async ({ page }) => {

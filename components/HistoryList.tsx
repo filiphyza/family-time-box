@@ -115,7 +115,7 @@ const Entry: React.FC<{ entry: StoredHistoryEntry; words: Describer; language: L
   // A scan that is gone has its name only among the changes.
   const withScan = scanNamer(changes.map(({ field }) => field), scan => { const named = changes.find(({ field }) => field === `scans.${scan}.fileName`); return (record.scans as Scans)?.[scan]?.fileName ?? named?.after ?? named?.before ?? scanFile(record.targetId, scan); });
   const shownLine = (change: HistoryChange) => { const found = line(change); return found && { ...found, label: withScan(change.field, found.label) }; };
-  const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) }]
+  const lines = suggestion ? [{ label: h.fields[String(record.field)] ?? String(record.field), text: words.show(({ date: 'date', birthDate: 'birthDate', deathDate: 'deathDate' } as Record<string, string>)[String(record.field)] ?? 'value', record.value) + (record.unsure === true ? ' (?)' : '') }]
     : changes.flatMap((change, index) => { const shown = shownLine(change);
       // Lines with one name are one thing, as the two of a portrait; under "scans." they may be two scans.
       const told = () => changes.slice(0, index).some(other => { const same = shownLine(other); return same?.label === shown!.label && (!change.field.startsWith('scans.') || same.text === shown!.text); });

@@ -84,6 +84,8 @@ that lead to the same photo count once.
 | `suggest_person_details` | Birth/death dates, places, maiden name, gender | Family tree: **Suggestions** button → Confirm / Dismiss |
 | `withdraw_suggestion` | Takes back one of Claude's own pending suggestions | — |
 
+A date, place or face that Claude is not sure of is suggested with `dateUnconfirmed`, `locationUnconfirmed` or `unconfirmed`. The app then offers two buttons: *Confirm as unsure* keeps the mark, *It's certain* does not. The same suggestion sent again with `true` or `false` changes only the mark.
+
 ### Editing directly
 
 | Tool | What it does |

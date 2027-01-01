@@ -27,7 +27,7 @@ export interface ToolOptions {
   now?: () => number;
 }
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 
 /** Same id format as the app's uploads (App.tsx generateId). */
 export const generatePhotoId = () => Math.random().toString(36).substr(2, 9);
@@ -141,7 +141,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('get_photo', {
     title: 'Get photo details',
-    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, better scans of it that wait under Duplicates in the app ("betterScansWaiting") or the photo this one is a better scan of ("rescanOf"), unconfirmed AI suggestions, and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family. Here as in every other tool, the id of a photo that was joined into another one stands for that one, and "joined" says so.',
+    description: 'All metadata of one photo: date, place, description, confirmed people and face tags with family-tree ids, detected vs named faces, tags, series, whether it needs a better scan, file details (what the file of the shown scan says), other scans of the same print, better scans of it that wait under Duplicates in the app ("betterScansWaiting") or the photo this one is a better scan of ("rescanOf"), unconfirmed AI suggestions ("unsure": whoever suggested it was not sure either), and which image versions exist. "people" are confirmed tags; a person can be tagged without a card in the family tree. "notes" are the family\'s internal notes, "familyUnsureAbout" is what the family itself marked as a guess. "fileDetails" are the file\'s own words, which nobody has checked against the photo, and what is known about the print ("back": text on the back); "byClaude" there means that Claude wrote title and comment, not the family. Here as in every other tool, the id of a photo that was joined into another one stands for that one, and "joined" says so.',
     inputSchema: { photoId: z.string().describe('Photo id from search_photos.') },
     annotations: readOnly,
   }, async ({ photoId }) => {
@@ -341,23 +341,25 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_photo_details', {
     title: 'Suggest photo date, place or description',
-    description: `Proposes a date, place and/or description (caption) for a photo, or for up to ${MAX_PHOTOS} different photos at once with "photos". Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Descriptions should follow the archive's language (usually Slovak) and use people's caption names (nameUsedInCaptions from get_person). File data (path, original scan, print size, text on the back) belongs in update_file_details, not here. With "photos", ${lineForEach}`,
+    description: `Proposes a date, place and/or description (caption) for a photo, or for up to ${MAX_PHOTOS} different photos at once with "photos". Only fills fields that are empty or hold another unconfirmed suggestion; never replaces what the family entered. Mark an estimate with dateUnconfirmed or locationUnconfirmed: the family can then confirm it as unsure or as certain. Descriptions should follow the archive's language (usually Slovak) and use people's caption names (nameUsedInCaptions from get_person). File data (path, original scan, print size, text on the back) belongs in update_file_details, not here. With "photos", ${lineForEach}`,
     inputSchema: {
       photoId: z.string().optional().describe('One photo, with the values beside it.'),
       date: z.string().optional().describe('YYYY, YYYY-MM or YYYY-MM-DD; as precise as the evidence allows.'),
+      dateUnconfirmed: z.boolean().optional().describe('true: the date is an estimate ("about 1975"). Send the same date again to add the mark to your own waiting suggestion, or with false to take it off.'),
       location: z.string().optional(),
+      locationUnconfirmed: z.boolean().optional().describe('The same for the place.'),
       description: z.string().max(MAX_DESCRIPTION).optional(),
       ...evidenceShape,
       // Limits are checked for each photo, so that one that is too long does not stop the others.
       photos: z.array(z.object({
-        photoId: z.string(), date: z.string().optional(), location: z.string().optional(), description: z.string().optional().describe(`At most ${MAX_DESCRIPTION} characters.`),
+        photoId: z.string(), date: z.string().optional(), dateUnconfirmed: z.boolean().optional(), location: z.string().optional(), locationUnconfirmed: z.boolean().optional(), description: z.string().optional().describe(`At most ${MAX_DESCRIPTION} characters.`),
         reason: z.string().optional().describe(`At most ${MAX_REASON} characters.`), basedOnPhotoIds: z.array(z.string()).optional().describe(`At most ${MAX_EVIDENCE}.`),
       })).min(1).max(MAX_PHOTOS).optional().describe('Instead of photoId and all values beside it: several photos, each once with its own values.'),
     },
     annotations: suggests,
-  }, async ({ photos, photoId, date, location, description, reason, basedOnPhotoIds }) => {
+  }, async ({ photos, photoId, date, dateUnconfirmed, location, locationUnconfirmed, description, reason, basedOnPhotoIds }) => {
     try {
-      const beside = [photoId, date, location, description, reason, basedOnPhotoIds].some(value => value !== undefined);
+      const beside = [photoId, date, dateUnconfirmed, location, locationUnconfirmed, description, reason, basedOnPhotoIds].some(value => value !== undefined);
       if (photos ? beside : photoId === undefined) throw new Error('Nothing was saved. Give either photoId with its values, or photos with the values of each, not both.');
       if (photos) {
         return await savingPhotos(async (archive, ids) => {
@@ -379,7 +381,7 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
       const id = ids.one(photoId!), sources = basedOnPhotoIds && ids.list(basedOnPhotoIds);
       let changed: string[] = [];
       const { photo } = await changePhoto(open, id, stored => {
-        const plan = planPhotoDetails(stored, { date, location, description, reason, basedOnPhotoIds: sources }, known);
+        const plan = planPhotoDetails(stored, { date, dateUnconfirmed, location, locationUnconfirmed, description, reason, basedOnPhotoIds: sources }, known);
         changed = plan.changed;
         return plan.patch;
       }).catch(error => { throw ids.inError(error); });
@@ -533,21 +535,22 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
 
   server.registerTool('suggest_face_name', {
     title: 'Suggest who a face is',
-    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages of the original scan (view_photo with version "original"; the restored version and its thumbnail may be cropped). Use a family-tree person when possible so the tag links to their card.',
+    description: 'Proposes a name for a face on a photo. Prefer a faceId from get_photo\'s facesWithoutTag; otherwise give the face centre as x/y percentages of the original scan (view_photo with version "original"; the restored version and its thumbnail may be cropped). Use a family-tree person when possible so the tag links to their card. When you think so but are not sure, say it with unconfirmed: true.',
     inputSchema: {
       photoId: z.string(),
       person: z.string().describe('Family-tree name or id, or a name not yet in the tree.'),
       faceId: z.string().optional(),
       x: z.number().min(0).max(100).optional(),
       y: z.number().min(0).max(100).optional(),
+      unconfirmed: z.boolean().optional().describe('true: not sure that it is this person. Send the same person and face again to add the mark to your own waiting suggestion, or with false to take it off.'),
     },
     annotations: suggests,
-  }, async ({ photoId, person, faceId, x, y }) => {
+  }, async ({ photoId, person, faceId, x, y, unconfirmed }) => {
     try {
       const open = await writerFor(), tree = await open.source.loadFamilyTree();
       let tagId = '', name = '';
       const { photo } = await changePhoto(open, photoId, stored => {
-        const plan = planFaceName(stored, tree, { person, faceId, x, y });
+        const plan = planFaceName(stored, tree, { person, faceId, x, y, unconfirmed });
         tagId = plan.tag.id; name = plan.tag.name;
         return plan.patch;
       });
@@ -646,7 +649,8 @@ export const createServer = (archive: () => Promise<CachedArchive>, options: Too
         return json({ withdrawn: true, treeSuggestionId, ...(alsoWithdrawn.length ? { alsoWithdrawn } : {}) });
       }
       if (!photoId) throw new Error('Give photoId with field or faceTagId, or a treeSuggestionId.');
-      const { photo } = await changePhoto(open, photoId, stored => planWithdrawFromPhoto(stored, { field, faceTagId }));
+      const tree = faceTagId ? await open.source.loadFamilyTree() : undefined;
+      const { photo } = await changePhoto(open, photoId, stored => planWithdrawFromPhoto(stored, { field, faceTagId }, tree));
       return json({ withdrawn: true, ...photo, ...(field ? { field } : { faceTagId }) });
     } catch (error) { return failure(error); }
   });

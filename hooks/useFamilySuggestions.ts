@@ -10,7 +10,7 @@ import { trackWork } from '../utils/unsavedWork';
 export interface SuggestionTargets { photos?: Photo[]; documents?: ArchiveDocument[]; people?: FamilyTreePerson[]; directory: PeopleDirectory }
 
 /** Corrections suggested by relatives, who see their own; editors see and decide them all. `apply` saves what one says. `currentId`: a photo that was joined with another one has its id now. */
-export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion) => Promise<void>, currentId: (photoId: string) => string) => {
+export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion, certain: boolean) => Promise<void>, currentId: (photoId: string) => string) => {
   const [loaded, setSuggestions] = useState<FamilySuggestion[]>([]);
   const suggestions = useMemo(() => loaded.map(item => item.kind === 'photo' && currentId(item.targetId) !== item.targetId ? { ...item, targetId: currentId(item.targetId) } : item), [loaded, currentId]);
   const [member, setMember] = useState<Member | null>(null); // null also when the archive has no relatives
@@ -38,12 +38,12 @@ export const useFamilySuggestions = (apply: (suggestion: FamilySuggestion) => Pr
   });
   const withdraw = (id: string): Promise<void> => trackWork(async () => { await store().withdraw(id); put(id, null); });
 
-  /** Saves the value first: if noting the decision then fails, the suggestion still waits and can be confirmed again. */
-  const decide = (id: string, status: 'confirmed' | 'dismissed'): Promise<void> => trackWork(async () => {
+  /** Saves the value first: if noting the decision then fails, the suggestion still waits and can be confirmed again. `certain`: an unsure one is right. */
+  const decide = (id: string, status: 'confirmed' | 'dismissed', certain = false): Promise<void> => trackWork(async () => {
     if (status === 'confirmed') {
       const stored = await store().get(id);
       if (stored?.status !== 'waiting') return put(id, stored); // someone else was first, or it was taken back
-      await save.current(stored);
+      await save.current(stored, certain);
     }
     put(id, await store().decide(id, status, member!.email));
   });

@@ -33,9 +33,12 @@ const reasonText = (reason?: string) => {
   return value || undefined;
 };
 
+/** Names of the marks in photo.unconfirmed. */
+const MARK = { dateOfPhoto: 'date', location: 'location' } as const;
 const FIELD_LABEL: Record<SuggestableField, string> = { dateOfPhoto: 'date', location: 'place', description: 'description' };
 
-export interface PhotoDetailsInput { date?: string; location?: string; description?: string; reason?: string; basedOnPhotoIds?: string[] }
+/** The marks say that Claude is not sure of its own suggestion. */
+export interface PhotoDetailsInput { date?: string; dateUnconfirmed?: boolean; location?: string; locationUnconfirmed?: boolean; description?: string; reason?: string; basedOnPhotoIds?: string[] }
 
 export const ALREADY_SUGGESTED = 'These values are already suggested on this photo.';
 
@@ -57,6 +60,10 @@ export const suggestedDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
     if (description.length > MAX_DESCRIPTION) throw new Error(`Keep the description under ${MAX_DESCRIPTION} characters.`);
     values.description = description;
   }
+  const unsure: Partial<Record<SuggestableField, boolean>> = { dateOfPhoto: input.dateUnconfirmed, location: input.locationUnconfirmed };
+  for (const field of ['dateOfPhoto', 'location'] as const) {
+    if (unsure[field] !== undefined && values[field] === undefined) throw new Error(`${MARK[field]}Unconfirmed says how sure the ${MARK[field]} beside it is. Give the ${MARK[field]}, too, also when it is suggested already.`);
+  }
   if (!Object.keys(values).length) throw new Error('Give at least one of date, location or description.');
   const sources = [...new Set(input.basedOnPhotoIds || [])];
   if (sources.length > MAX_EVIDENCE) throw new Error(`Give at most ${MAX_EVIDENCE} basedOnPhotoIds.`);
@@ -71,12 +78,22 @@ export const suggestedDetails = (photo: ArchivePhoto, input: PhotoDetailsInput, 
     if (current && !isSuggestedValue(photo, field)) {
       throw new Error(`This photo already has a ${FIELD_LABEL[field]} the family entered ("${current.slice(0, 80)}"). Suggestions never replace it; mention your idea to the user instead.`);
     }
-    if (current === value) continue;
+    const mark = field === 'description' ? undefined : MARK[field], marked = Boolean(mark && photo.unconfirmed?.[mark]);
+    if (current === value) {
+      // Suggested already: only how sure it is can change.
+      if (unsure[field] === undefined || unsure[field] === marked) continue;
+      if (photo.aiMetadata![field]!.suggestedBy !== SUGGESTED_BY) throw new Error(`This ${FIELD_LABEL[field]} was not suggested by Claude, so leave the mark to the family.`);
+      patch[`unconfirmed.${mark}`] = unsure[field];
+      changed.push(FIELD_LABEL[field]);
+      continue;
+    }
     if (current && photo.aiMetadata?.[field]?.suggestedBy === FROM_FILE) {
       throw new Error(`The photo's file itself suggests a ${FIELD_LABEL[field]} ("${current.slice(0, 80)}"). The family has to confirm or dismiss it in the app first; mention your idea to the user instead.`);
     }
     patch[field] = value;
     patch[`aiMetadata.${field}`] = { value, sourcePhotoIds: sources, suggestedBy: SUGGESTED_BY, ...(reason ? { reason } : {}) };
+    // A mark that is there was for the value before.
+    if (mark && marked !== Boolean(unsure[field])) patch[`unconfirmed.${mark}`] = Boolean(unsure[field]);
     changed.push(FIELD_LABEL[field]);
   }
   return { patch, changed };
@@ -219,7 +236,7 @@ export const planMarkUnconfirmed = (photo: ArchivePhoto, tree: FamilyTreeData, i
   for (const [key, field] of [['date', 'dateOfPhoto'], ['location', 'location']] as const) {
     if (!input[key]) continue;
     if (!photo[field]?.trim()) throw new Error(`This photo has no ${FIELD_LABEL[field]} to mark.`);
-    if (isSuggestedValue(photo, field)) throw new Error(`The ${FIELD_LABEL[field]} is still an AI suggestion waiting for the family, so it needs no mark.`);
+    if (isSuggestedValue(photo, field)) throw new Error(`The ${FIELD_LABEL[field]} is still an AI suggestion waiting for the family. To say that it is unsure, send Claude's own suggestion again with ${key}Unconfirmed: true (suggest_photo_details).`);
     if (photo.unconfirmed?.[key]) { alreadyMarked.push(FIELD_LABEL[field]); continue; }
     patch[`unconfirmed.${key}`] = true;
     marked.push(FIELD_LABEL[field]);
@@ -247,7 +264,8 @@ export const planMarkUnconfirmed = (photo: ArchivePhoto, tree: FamilyTreeData, i
   return { patch, marked, alreadyMarked };
 };
 
-export interface FaceInput { person: string; faceId?: string; x?: number; y?: number }
+/** `unconfirmed`: Claude is not sure that it is this person. */
+export interface FaceInput { person: string; faceId?: string; x?: number; y?: number; unconfirmed?: boolean }
 
 const insideBox = (tag: Pick<FaceTag, 'x' | 'y'>, face: { x: number; y: number; width: number; height: number }) =>
   tag.x >= face.x && tag.x <= face.x + face.width && tag.y >= face.y && tag.y <= face.y + face.height;
@@ -271,31 +289,43 @@ export const planFaceName = (photo: ArchivePhoto, tree: FamilyTreeData, input: F
 
   const key = personNameKey(name);
   const existing = photo.faceTags.find(tag => treePerson ? resolver.faceOf(tag, photo).personId === treePerson.id : personNameKey(tag.name) === key);
-  if (existing) throw new Error(`${name} already has ${existing.aiSuggested ? 'a suggested' : 'a'} face tag on this photo.`);
   const face = photo.detectedFaces?.find(candidate => insideBox(point, candidate));
+  const choice = { name, ...(treePerson ? { personId: treePerson.id } : {}) };
+  const marks = (unconfirmed: boolean): PhotoPatch => isUnconfirmedPerson(photo, choice) === unconfirmed ? {} : { 'unconfirmed.people': setUnconfirmedPerson(photo, choice, unconfirmed).unconfirmed!.people };
+  // A namesake may be there instead; this is about the person.
+  const named = treePerson ? resolver.peopleOn(photo).some(person => person.key === idKey(treePerson.id)) : photo.people.some(person => personNameKey(person) === key) && !existing?.aiAddedPerson;
+  // The same suggestion again: only how sure it is can change.
+  if (existing?.aiSuggested && !named && existing.suggestedBy === SUGGESTED_BY && input.unconfirmed !== undefined
+    && (face ? insideBox(existing, face) : Math.hypot(existing.x - point.x, existing.y - point.y) < 3)) {
+    const patch = marks(input.unconfirmed);
+    if (Object.keys(patch).length) return { patch, tag: existing };
+  }
+  if (existing) throw new Error(`${name} already has ${existing.aiSuggested ? 'a suggested' : 'a'} face tag on this photo.`);
   if (face && photo.faceTags.some(tag => insideBox(tag, face))) throw new Error('That face already has a tag.');
   if (!face && photo.faceTags.some(tag => Math.hypot(tag.x - point.x, tag.y - point.y) < 3)) throw new Error('Another tag is already at that spot.');
 
   const addedPerson = !photo.people.some(person => personNameKey(person) === key);
+  if (input.unconfirmed && named) throw new Error(`${name} is already named on this photo, and a suggestion for the face does not make that unsure. Suggest the face without "unconfirmed" only if you are sure of it; otherwise tell the user.`);
   const tag: FaceTag = {
     id: randomUUID(), name, ...(treePerson ? { personId: treePerson.id } : {}),
     x: point.x, y: point.y, aiSuggested: true, ...(addedPerson ? { aiAddedPerson: true } : {}), suggestedBy: SUGGESTED_BY,
   };
-  return { patch: { faceTags: [...photo.faceTags, tag], ...(addedPerson ? { people: [...photo.people, name] } : {}) }, tag };
+  return { patch: { faceTags: [...photo.faceTags, tag], ...(addedPerson ? { people: [...photo.people, name] } : {}), ...(addedPerson || input.unconfirmed ? marks(Boolean(input.unconfirmed)) : {}) }, tag };
 };
 
 export type WithdrawField = 'date' | 'location' | 'description';
 const WITHDRAW_FIELDS: Record<WithdrawField, SuggestableField> = { date: 'dateOfPhoto', location: 'location', description: 'description' };
 
 /** Removes Claude's own pending suggestion from a photo. Confirmed values are never touched. */
-export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: WithdrawField; faceTagId?: string }): PhotoPatch => {
+export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: WithdrawField; faceTagId?: string }, tree?: FamilyTreeData): PhotoPatch => {
   if (input.field) {
     const field = WITHDRAW_FIELDS[input.field];
     if (!isSuggestedValue(photo, field)) throw new Error(`There is no pending ${input.field} suggestion on this photo (it may have been confirmed or edited).`);
     if (photo.aiMetadata?.[field]?.suggestedBy !== SUGGESTED_BY) throw new Error(`That ${input.field} was suggested by the app, not by Claude; leave it to the family.`);
     // Leave no empty aiMetadata map behind when this was its only entry.
     const others = Object.keys(photo.aiMetadata || {}).filter(key => key !== field);
-    return { [field]: '', ...(others.length ? { [`aiMetadata.${field}`]: undefined } : { aiMetadata: undefined }) };
+    const mark = field === 'description' ? undefined : MARK[field];
+    return { [field]: '', ...(mark && photo.unconfirmed?.[mark] ? { [`unconfirmed.${mark}`]: false } : {}), ...(others.length ? { [`aiMetadata.${field}`]: undefined } : { aiMetadata: undefined }) };
   }
   if (input.faceTagId) {
     const tag = photo.faceTags.find(candidate => candidate.id === input.faceTagId);
@@ -303,7 +333,11 @@ export const planWithdrawFromPhoto = (photo: ArchivePhoto, input: { field?: With
     if (tag.suggestedBy !== SUGGESTED_BY) throw new Error('That face tag was suggested by the app, not by Claude; leave it to the family.');
     const faceTags = photo.faceTags.filter(candidate => candidate.id !== tag.id);
     const dropName = tag.aiAddedPerson && !faceTags.some(candidate => personNameKey(candidate.name) === personNameKey(tag.name));
-    return { faceTags, ...(dropName ? { people: photo.people.filter(name => personNameKey(name) !== personNameKey(tag.name)) } : {}) };
+    // Someone with the name of another person on the photo is there only through the tag, too.
+    const resolver = tree && personResolver(tree), { key, personId } = resolver?.faceOf(tag, photo) ?? {};
+    const gone = dropName || Boolean(personId && !resolver!.peopleOn({ ...photo, faceTags }).some(person => person.key === key));
+    const marks = gone ? setUnconfirmedPerson(photo, tag, false) : photo;
+    return { faceTags, ...(dropName ? { people: photo.people.filter(name => personNameKey(name) !== personNameKey(tag.name)) } : {}), ...(marks !== photo ? { 'unconfirmed.people': marks.unconfirmed!.people } : {}) };
   }
   throw new Error('Say what to withdraw: a field or a faceTagId.');
 };

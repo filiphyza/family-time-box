@@ -34,6 +34,16 @@ export const reviewItems = (photo: Photo, index: PeopleIndex, recognized: FaceSu
   return items;
 };
 
+const markOf = (photo: Photo, item: ReviewItem) => `${photo.id}:${item.field === 'person' ? item.person.key : item.field}`;
+/** What the family is unsure about when a review starts. */
+export const familyMarks = (photos: Photo[], index: PeopleIndex): ReadonlySet<string> =>
+  new Set(photos.flatMap(photo => reviewItems(photo, index, () => [], undefined, () => []).filter(item => item.source === 'family').map(item => markOf(photo, item))));
+/** After a relative's unsure value replaced one: its mark is a new one. */
+export const withoutMark = (marks: ReadonlySet<string> | undefined, photoId: string, field: 'dateOfPhoto' | 'location') => marks && new Set([...marks].filter(mark => mark !== `${photoId}:${field}`));
+/** Without what was only marked during this review, such as a suggestion confirmed as unsure: that waits for the next one. */
+export const withoutNewMarks = (photo: Photo, items: ReviewItem[], marks?: ReadonlySet<string>) =>
+  marks ? items.filter(item => item.source !== 'family' || marks.has(markOf(photo, item))) : items;
+
 /** Where on the photo the face of a review item is; undefined for other details, and for people whose face nobody marked. */
 export const reviewFace = (photo: Photo, item: ReviewItem, index: PeopleIndex) => {
   if (item.field === 'face') return { ...faceCenter(item.face), face: item.face };
@@ -56,8 +66,8 @@ export type ReviewType = typeof REVIEW_TYPES[ReviewSource][number];
 export const ALL_REVIEW_TYPES: readonly ReviewType[] = [...REVIEW_TYPES.relative, ...REVIEW_TYPES.ai, ...REVIEW_TYPES.family];
 export const reviewType = (item: ReviewItem) => `${item.source}:${item.field}` as ReviewType;
 
-export const needsReview = (photo: Photo, index: PeopleIndex, types: readonly ReviewType[], recognized: FaceSuggester, suggested: SuggestedFor, seriesFor: SeriesSuggester) =>
-  reviewItems(photo, index, recognized, suggested, seriesFor).some(item => types.includes(reviewType(item)));
+export const needsReview = (photo: Photo, index: PeopleIndex, types: readonly ReviewType[], recognized: FaceSuggester, suggested: SuggestedFor, seriesFor: SeriesSuggester, marks?: ReadonlySet<string>) =>
+  withoutNewMarks(photo, reviewItems(photo, index, recognized, suggested, seriesFor), marks).some(item => types.includes(reviewType(item)));
 
 // The choice is kept per device. What is left out is stored, so a type added later is reviewed.
 const STORAGE_KEY = 'ftb-review-left-out-3';

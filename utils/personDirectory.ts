@@ -115,7 +115,9 @@ export const removePhotoFaceTag = <T extends TaggedPhoto>(photo: T, tagId: strin
   // A tag with a shared name that nobody chose a person for may mean this one too.
   const marked = faceTags.some(tag => [key, nameKey(removed.name)].includes(resolveFaceTag(tag, photo, index).key));
   const named = removed.aiSuggested && !removed.aiAddedPerson;
-  return { ...(marked || named ? photo : removePhotoPerson(photo, key, index)), faceTags };
+  const next = { ...(marked || named ? photo : removePhotoPerson(photo, key, index)), faceTags };
+  // A namesake of somebody on the photo may have been there only through this tag.
+  return resolvePhotoPeople(next, index).some(person => person.key === key) ? next : setUnconfirmedPerson(next, removed, false);
 };
 
 /**

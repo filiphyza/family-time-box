@@ -2,8 +2,9 @@ import React, { useId, useState } from 'react';
 import type { Language } from '../types';
 import type { FamilySuggestionsApi } from '../hooks/useFamilySuggestions';
 import { useUnsavedInput } from '../hooks/useUnsavedInput';
-import { FIELDS_OF, isDateField, type FamilySuggestion, type SuggestionField, type SuggestionKind } from '../utils/familySuggestions';
+import { FIELDS_OF, isDateField, MAY_BE_UNSURE, type FamilySuggestion, type SuggestionField, type SuggestionKind } from '../utils/familySuggestions';
 import { familySuggestionTranslations } from '../utils/familySuggestionTranslations';
+import { markUnconfirmed } from '../utils/partialDates';
 import type { PersonChoice } from '../utils/personDirectory';
 import { translations } from '../utils/translations';
 import { describeTarget, proposedText } from './FamilySuggestionList';
@@ -22,6 +23,7 @@ export const SuggestCorrection: React.FC<Props> = ({ family, kind, targetId, lan
   const [value, setValue] = useState('');
   const [invalid, setInvalid] = useState(false);
   const [person, setPerson] = useState<PersonChoice | null>(null);
+  const [unsure, setUnsure] = useState(false);
   const [reason, setReason] = useState('');
   const [state, setState] = useState<'editing' | 'sending' | 'sent' | 'failed'>('editing');
   const [notTakenBack, setNotTakenBack] = useState<string | null>(null);
@@ -33,14 +35,14 @@ export const SuggestCorrection: React.FC<Props> = ({ family, kind, targetId, lan
   const { title } = describeTarget(kind, targetId, family.targets, language);
   const mine = family.suggestions.filter(item => item.kind === kind && item.targetId === targetId).sort((a, b) => b.createdAt - a.createdAt);
 
-  const choose = (next: SuggestionField) => { setField(next); setValue(''); setInvalid(false); setPerson(null); setState('editing'); };
+  const choose = (next: SuggestionField) => { setField(next); setValue(''); setInvalid(false); setPerson(null); setUnsure(false); setState('editing'); };
   const edit = (next: string) => { setValue(next); setState('editing'); };
   const send = async () => {
     if (!field || !proposed || invalid || sending) return;
     setState('sending');
     try {
-      await family.send({ id, kind, targetId, field, value: proposed, ...(person?.personId ? { personId: person.personId } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}) });
-      setId(crypto.randomUUID()); setField(null); setValue(''); setPerson(null); setReason(''); setState('sent');
+      await family.send({ id, kind, targetId, field, value: proposed, ...(person?.personId ? { personId: person.personId } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}), ...(unsure && MAY_BE_UNSURE.includes(field) ? { unsure: true as const } : {}) });
+      setId(crypto.randomUUID()); setField(null); setValue(''); setPerson(null); setReason(''); setUnsure(false); setState('sent');
     } catch (error) { console.error('Could not send a suggestion', error); setState('failed'); }
   };
   const takeBack = async (item: FamilySuggestion) => {
@@ -66,6 +68,8 @@ export const SuggestCorrection: React.FC<Props> = ({ family, kind, targetId, lan
         : <label className={label}><span>{field === 'other' ? f.message : f.right}</span>
             {field === 'description' || field === 'other' ? <textarea rows={4} maxLength={2000} value={value} onChange={event => edit(event.target.value)} className={`${input} font-normal`} />
               : <input type="text" maxLength={2000} value={value} onChange={event => edit(event.target.value)} className={`${input} font-normal`} />}</label>)}
+      {field && MAY_BE_UNSURE.includes(field) && <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-sm">
+        <input type="checkbox" checked={unsure} onChange={event => { setUnsure(event.target.checked); setState('editing'); }} className="h-4 w-4 accent-[rgb(var(--rk-action))]" />{f.unsure}</label>}
       {field && <label className={label}><span>{f.reason}</span>
         <textarea rows={2} maxLength={500} value={reason} onChange={event => { setReason(event.target.value); setState('editing'); }} className={`${input} font-normal`} /></label>}
       {field && <button type="button" onClick={() => void send()} disabled={!proposed || invalid} className="min-h-[44px] rounded bg-action px-5 text-sm font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-[36px]">{sending ? f.sending : f.send}</button>}
@@ -74,7 +78,7 @@ export const SuggestCorrection: React.FC<Props> = ({ family, kind, targetId, lan
     {state === 'failed' && <p role="alert" className="border-l-[3px] border-oxblood bg-vellum px-4 py-3 text-sm">{f.notSent}</p>}
     {mine.length > 0 && <section className="space-y-1"><h3 className="text-sm font-semibold">{f.mine}</h3>
       <ul aria-label={f.mine} className="divide-y divide-hairline text-sm">
-        {mine.map(item => { const text = proposedText(item, family.targets, language); return <li key={item.id} className="flex items-center justify-between gap-3 py-2">
+        {mine.map(item => { const text = markUnconfirmed(proposedText(item, family.targets, language), item.unsure); return <li key={item.id} className="flex items-center justify-between gap-3 py-2">
           <div className="min-w-0"><p className="line-clamp-3 break-words">{f.fields[item.field]}: {text}</p><p className="text-xs text-ink-soft">{f[item.status]}</p>
             {notTakenBack === item.id && <p role="alert" className="text-xs text-oxblood">{f.notTakenBack}</p>}</div>
           {item.status === 'waiting' && <button type="button" disabled={removing !== null} aria-label={`${f.takeBack}: ${text}`} onClick={() => void takeBack(item)} className="min-h-[40px] shrink-0 px-2 font-semibold underline-offset-4 hover:underline disabled:opacity-45">{f.takeBack}</button>}

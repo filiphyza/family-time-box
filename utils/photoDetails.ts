@@ -1,16 +1,30 @@
 import type { Photo } from '../types';
+import { isAiMetadata } from './aiMetadata';
 import { sameValue } from './photoChanges';
 
 export type DetailField = 'dateOfPhoto' | 'location';
 export const DETAIL_FIELDS: readonly DetailField[] = ['dateOfPhoto', 'location'];
 const MARKS = { dateOfPhoto: 'date', location: 'location' } as const; // names in photo.unconfirmed
 
-/** A date or place entered by hand: no longer the AI's, and an emptied one leaves nothing to be unsure about. */
+/** A date or place entered by hand: no longer the AI's. An emptied one leaves nothing to be unsure about, and neither does a suggestion that was replaced. */
 export const withPhotoDetail = (photo: Photo, field: DetailField, value: string): Photo => {
   const next: Photo = { ...photo, [field]: value, aiMetadata: { ...photo.aiMetadata } };
   delete next.aiMetadata![field];
   if (photo.autoSuggestions) next.autoSuggestions = { ...photo.autoSuggestions, metadata: false };
-  if (!value.trim() && photo.unconfirmed) next.unconfirmed = { ...photo.unconfirmed, [MARKS[field]]: false };
+  const replaced = isAiMetadata(photo, field) && value !== photo[field];
+  if ((!value.trim() || replaced) && photo.unconfirmed) next.unconfirmed = { ...photo.unconfirmed, [MARKS[field]]: false };
+  return next;
+};
+
+/** While a date or place is typed: one that is again what it was when the typing began is also as sure as it was, and suggested if it was. */
+export const withTypedBack = (photo: Photo, began: Photo): Photo => {
+  let next = photo;
+  for (const field of DETAIL_FIELDS) {
+    if (photo[field] !== began[field]) continue;
+    const suggestion = began.aiMetadata?.[field], mark = MARKS[field], marked = began.unconfirmed?.[mark];
+    if (suggestion && !next.aiMetadata?.[field]) next = { ...next, aiMetadata: { ...next.aiMetadata, [field]: suggestion } };
+    if (marked && !next.unconfirmed?.[mark]) next = { ...next, unconfirmed: { ...next.unconfirmed, [mark]: marked } };
+  }
   return next;
 };
 
